@@ -699,15 +699,17 @@ def _uv_workflow_doc_errors(text):
 
 
 def _ops_runbook_command_errors(text):
-    """Return bare script commands in OPS_PLAYBOOK.md that skip uv."""
+    """Return OPS_PLAYBOOK.md Python commands that bypass uv."""
     errors = []
     for line in text.splitlines():
-        if re.search(r"\bpython3?\s+scripts/", line) and (
-            "uv run --locked --no-dev python " not in line
-        ):
+        match = re.search(r"\bpython3?\s+(?:manage\.py|scripts/)", line)
+        if match is None:
+            continue
+        prefix = line[: match.start()]
+        if "uv run " not in prefix:
             errors.append(
-                "OPS_PLAYBOOK.md script commands must use the locked uv "
-                f"environment: {line.strip()}"
+                "OPS_PLAYBOOK.md Python commands must run through uv: "
+                f"{line.strip()}"
             )
     return errors
 
@@ -857,9 +859,7 @@ def _uv_wiring_errors(workflow_text, job_name):
         errors.append(
             f"the {job_name} job must not configure cache-dependency-path"
         )
-    if re.search(r"(?i)\bpip(?:3)?[ \t]+install\b", job) or re.search(
-        r"\bpython3?[ \t]+-m[ \t]+pip\b", job
-    ):
+    if PIP_INSTALL_RE.search(job):
         errors.append(f"the {job_name} job must not run pip installations")
     if "requirements/" in job:
         errors.append(
@@ -2474,15 +2474,24 @@ class UVLocalWorkflowDocsTests(SimpleTestCase):
         text = OPS_PLAYBOOK.read_text(encoding="utf-8")
         self.assertEqual(_ops_runbook_command_errors(text), [])
 
-    def test_ops_runbook_bare_script_command_mutation_is_detected(self):
+    def test_ops_runbook_bare_python_command_mutations_are_detected(self):
         text = OPS_PLAYBOOK.read_text(encoding="utf-8")
-        mutated = text.replace(
-            "uv run --locked --no-dev python scripts/verify_edge.py",
-            "python scripts/verify_edge.py",
-            1,
-        )
-        self.assertNotEqual(mutated, text)
-        self.assertTrue(_ops_runbook_command_errors(mutated))
+        for label, old, new in (
+            (
+                "script",
+                "uv run --locked --no-dev python scripts/verify_edge.py",
+                "python scripts/verify_edge.py",
+            ),
+            (
+                "manage",
+                "uv run python manage.py runserver",
+                "python manage.py runserver",
+            ),
+        ):
+            with self.subTest(mutation=label):
+                mutated = text.replace(old, new, 1)
+                self.assertNotEqual(mutated, text)
+                self.assertTrue(_ops_runbook_command_errors(mutated))
 
 
 class UVLocalWorkflowDocsNegativeTests(SimpleTestCase):
@@ -3851,9 +3860,8 @@ class DependencyAuditGateTests(SimpleTestCase):
             f"pinned version {PIP_AUDIT_PIN} so the blocking gate cannot "
             "shift under the workflow unnoticed.",
         )
-        self.assertNotRegex(
-            job,
-            r"(?i)\bpip(?:3)?[ \t]+install\b",
+        self.assertIsNone(
+            PIP_INSTALL_RE.search(job),
             "the security-scan job must not install scanners with pip.",
         )
 

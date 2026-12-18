@@ -29,7 +29,7 @@
 
 | Environment | Branch | Settings Module | Database | Deploy Trigger |
 |-------------|--------|-----------------|----------|----------------|
-| **Local Dev** | Any feature branch | `config.settings.development` | SQLite (`db.sqlite3`) | N/A — `python manage.py runserver` |
+| **Local Dev** | Any feature branch | `config.settings.development` | SQLite (`db.sqlite3`) | N/A — `uv run python manage.py runserver` |
 | **CI/Runner** | PR to `main` | `config.settings.development` | SQLite (ephemeral) | Push/PR to `main` |
 | **Production** | `main` | `config.settings.production` | RDS PostgreSQL 18.3 (5GB, single-AZ) | Push to `main` via CI |
 
@@ -173,7 +173,7 @@ git push origin main
 # Invoke a one-off Lambda with a management command
 # Temporarily set the handler to run migrations, or run locally:
 # (requires network access to RDS)
-python manage.py migrate chemistry_calculators <previous_migration_number>
+uv run python manage.py migrate chemistry_calculators <previous_migration_number>
 
 # Or via Lambda: create a custom handler that runs migrations
 ```
@@ -697,7 +697,7 @@ aws lambda invoke \
   response.json
 
 # Option 2: Run locally with production settings (requires RDS network access)
-DJANGO_SETTINGS_MODULE=config.settings.production python manage.py <command>
+DJANGO_SETTINGS_MODULE=config.settings.production uv run --locked --no-dev --extra production python manage.py <command>
 ```
 
 ### Viewing Application Logs
@@ -745,7 +745,7 @@ aws logs tail /aws/lambda/chemically-DjangoFunction-XXXXX --follow --region us-e
 
 ```bash
 # Option 1: Standard Django dev server
-python manage.py runserver
+uv run python manage.py runserver
 
 # Option 2: Test the container locally
 docker build -t chemically .
