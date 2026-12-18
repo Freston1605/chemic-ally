@@ -10,7 +10,7 @@ frozen URLconf instead of a copied path. Fixtures come from the shared
 identical to what ``static/hplc_simulator/js/simulator.js`` sends.
 
 The happy path exercises the real LSS engine end to end
-(``SimulateView.post`` -> ``generate_chromatogram`` -> ``calculate_score`` ->
+(``SimulateView.post`` -> ``generate_chromatogram`` -> ``evaluate_run`` ->
 ``SimulationResponseSerializer``). Nothing here is mocked: the response shape
 is asserted exactly as the browser client consumes it.
 """
@@ -20,6 +20,8 @@ import copy
 import pytest
 from django.urls import reverse
 from rest_framework.test import APIClient
+
+from hplc_simulator.simulation.scoring import evaluate_run
 
 
 @pytest.fixture
@@ -35,7 +37,7 @@ class TestSimulateEndpointHappyPath:
     """The full real-engine response-build branch (views.py:116-161)."""
 
     def test_valid_payload_returns_full_simulated_response(
-        self, client, valid_simulate_payload
+        self, client, valid_simulate_payload, api_level_with_analytes
     ):
         response = client.post(
             _simulate_url(), valid_simulate_payload, format='json'
@@ -45,6 +47,18 @@ class TestSimulateEndpointHappyPath:
         assert response.status_code != 429
 
         body = response.json()
+
+        # Response fields and key order stay additive for existing clients.
+        assert list(body) == [
+            'chromatogram',
+            'peaks',
+            'metrics',
+            'score',
+            'success',
+            'overpressure',
+            'message',
+            'result_token',
+        ]
 
         # chromatogram: paired, equal-length numeric series from the engine.
         chromatogram = body['chromatogram']
@@ -86,7 +100,19 @@ class TestSimulateEndpointHappyPath:
             or isinstance(metrics['critical_pair'], list)
         )
 
-        # score/success/overpressure/message come from calculate_score().
+        # score/success/overpressure/message come from the single Scoring
+        # interface for this run and level.
+        expected = evaluate_run(
+            total_run_time=metrics['total_run_time'],
+            min_resolution=metrics['min_resolution'],
+            max_pressure_bar=metrics['max_pressure_bar'],
+            pressure_limit=api_level_with_analytes.max_pressure_bar,
+            base_points=api_level_with_analytes.base_points,
+        )
+        assert body['score'] == pytest.approx(expected.score)
+        assert body['success'] is expected.is_successful
+        assert body['overpressure'] is expected.overpressure
+        assert body['message'] == expected.message
         assert isinstance(body['score'], (int, float))
         assert body['score'] >= 0
         assert isinstance(body['success'], bool)
