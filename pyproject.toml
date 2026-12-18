@@ -1,0 +1,17 @@
+[tool.ruff]
+target-version = "py314"
+line-length = 88
+exclude = [
+    ".git",
+    "__pycache__",
+    "*/migrations/*",
+    ".venv",
+]
+
+[tool.ruff.lint]
+# W503 is a removed selector in Ruff; preview parsing accepts it as a no-op
+# warning, while explicit-preview-rules keeps E/W/F to stable rules only.
+preview = true
+explicit-preview-rules = true
+select = ["E", "W", "F"]
+ignore = ["E203", "W503"]

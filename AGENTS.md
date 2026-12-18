@@ -21,13 +21,13 @@ python manage.py seed_hplc_data
 python manage.py runserver
 
 # Lint
-flake8 .
+ruff check .
 
 # Tests (CI runs both)
 pytest -v                      # preferred, covers chemistry_calculators + hplc_simulator
 python manage.py test chemistry_calculators   # Django runner, chemistry_calculators only (no HPLC tests)
 
-# CI order: lint → deploy check → pytest → Django tests → security scan → Docker build → SAM deploy
+# CI order: lint (ruff + cfn-lint) → deploy check → pytest → Django tests → security scan → Docker build → SAM deploy
 ```
 
 ## Settings
@@ -88,7 +88,7 @@ tests/
 
 - **Compute:** Lambda (container image, 1024MB, 30s timeout, Python 3.14) via Mangum ASGI adapter. Region: us-east-2.
 - **Deploy branch:** `main`
-- **CI/CD pipeline** (`.github/workflows/deploy.yml`): push to `main` → lint/test → security scan (pip-audit, safety) → Docker build/push to ECR → SAM deploy
+- **CI/CD pipeline** (`.github/workflows/deploy.yml`): push to `main` → lint (ruff + cfn-lint) / test → security scan (pip-audit, safety) → Docker build/push to ECR → SAM deploy
 - Manual fallback: `docker build && docker push && sam deploy` (see OPS_PLAYBOOK.md)
 - **Infrastructure:** managed via SAM (`template.yaml`): Lambda + Function URL + CloudFront + ACM + Route 53
 - Production requires RDS env vars (`RDS_DB_NAME`, `RDS_HOSTNAME`, etc.) set as Lambda environment variables
@@ -97,8 +97,8 @@ tests/
 
 ## Conventions
 
-- Flake8: max line length 88, ignores E203/W503 (Black-compatible)
-- Python 3.11/3.12 in CI
+- Ruff: config in `pyproject.toml`, targets Python 3.14, max line length 88, selects E/W/F, ignores E203/W503 (Black-compatible)
+- Python 3.14 in CI
 - Tests use `pytest-django` with Django `TestCase` classes (not pytest-style functions)
 - Session stores substance history and calculator form state
 - Templates live in `templates/chemistry_calculators/` and `templates/hplc_simulator/` (project-level `TEMPLATES.DIRS`)

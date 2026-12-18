@@ -215,7 +215,7 @@ aws rds restore-db-instance-from-db-snapshot \
 
 **Automated (CI/CD):**
 1. Merge code to `main` branch
-2. GitHub Actions pipeline: Lint → Test → Security Scan → Docker build/push → SAM deploy
+2. GitHub Actions pipeline: Lint (ruff + cfn-lint) → Test → Security Scan → Docker build/push → SAM deploy
 3. Monitor: AWS Lambda console or CloudWatch
 
 **Manual (fallback):**

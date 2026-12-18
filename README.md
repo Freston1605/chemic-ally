@@ -201,4 +201,4 @@ A basic AWS deployment follows the same steps as local setup but using environme
 
 ## Continuous Integration
 
-Automated Django tests run via GitHub Actions. The workflow in `.github/workflows/tests.yml` executes the test suite on pushes and pull requests to `main`.
+Automated checks run via GitHub Actions in `.github/workflows/deploy.yml` on pushes to `main` and pull requests. On Python 3.14, the lint job runs `ruff check .` and `cfn-lint` over the CloudFormation templates, and the test job runs the Django deploy checks and pytest suite.
