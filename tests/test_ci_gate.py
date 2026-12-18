@@ -33,6 +33,7 @@ DIAGNOSE_GUARD_WORKFLOW = (
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 UV_LOCK = REPO_ROOT / "uv.lock"
+DOCKERFILE = REPO_ROOT / "Dockerfile"
 PYTEST_INI = REPO_ROOT / "pytest.ini"
 FLAKE8_CONFIG = REPO_ROOT / ".flake8"
 PRECOMMIT_CONFIG = REPO_ROOT / ".pre-commit-config.yaml"
@@ -47,6 +48,8 @@ PRECOMMIT_PIN = "pre-commit==4.7.0"
 PYTEST_COV_PIN = "pytest-cov==6.1.1"
 UV_VERSION = "0.14.0"
 SETUP_UV_ACTION = "astral-sh/setup-uv@v10"
+LAMBDA_BASE_IMAGE = "public.ecr.aws/lambda/python:3.14"
+UV_SOURCE_IMAGE_REPO = "ghcr.io/astral-sh/uv"
 MIGRATED_UV_JOBS = (
     "lint",
     "test",
@@ -1091,6 +1094,308 @@ def _build_job_errors(workflow_text):
             )
     if re.search(r"continue-on-error[ \t]*:[ \t]*true", job):
         errors.append("build job steps must not set continue-on-error: true")
+    return errors
+
+
+def _canonical_workflow_uv_version(workflow_text):
+    """Return the exact UV_VERSION pinned in deploy.yml, or None."""
+    match = re.search(
+        r'(?m)^  UV_VERSION:[ \t]*["\']([^"\']+)["\'][ \t]*$',
+        workflow_text,
+    )
+    return match.group(1) if match else None
+
+
+def _dockerfile_errors(dockerfile_text, workflow_text):
+    """Return violations of the #110 locked-uv Lambda container contract."""
+    errors = []
+    canonical_uv = _canonical_workflow_uv_version(workflow_text)
+    if canonical_uv is None:
+        errors.append(
+            "deploy.yml must pin the canonical UV_VERSION consumed by the "
+            "container's uv source check"
+        )
+
+    instructions = []
+    for raw in dockerfile_text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        instructions.append(line)
+
+    from_entries = []
+    for position, line in enumerate(instructions):
+        match = re.match(
+            r"(?i)^FROM[ \t]+(\S+)(?:[ \t]+AS[ \t]+(\S+))?[ \t]*$",
+            line,
+        )
+        if match:
+            from_entries.append(
+                (position, match.group(1), match.group(2))
+            )
+    if not from_entries:
+        return errors + ["Dockerfile must define a base image with FROM"]
+
+    final_pos, final_image, _final_alias = from_entries[-1]
+    if final_image != LAMBDA_BASE_IMAGE:
+        errors.append(
+            "Dockerfile final runtime image must remain the Lambda Python "
+            f"3.14 base image {LAMBDA_BASE_IMAGE!r} (found "
+            f"{final_image!r})"
+        )
+
+    uv_stages = [
+        entry
+        for entry in from_entries
+        if entry[1] == UV_SOURCE_IMAGE_REPO
+        or entry[1].startswith(UV_SOURCE_IMAGE_REPO + ":")
+        or entry[1].startswith(UV_SOURCE_IMAGE_REPO + "@")
+    ]
+    if len(uv_stages) != 1:
+        errors.append(
+            "Dockerfile must define exactly one multi-stage source from "
+            "the pinned ghcr.io/astral-sh/uv image"
+        )
+    uv_stage = uv_stages[0] if len(uv_stages) == 1 else None
+    if uv_stage is not None:
+        uv_pos, uv_image, uv_alias = uv_stage
+        if uv_pos >= final_pos:
+            errors.append(
+                "the pinned uv source must be a multi-stage build stage "
+                "before the final Lambda runtime stage"
+            )
+        if not uv_alias:
+            errors.append(
+                "the pinned uv FROM stage must be aliased (e.g. AS uv) so "
+                "the final stage can copy the uv binary from it"
+            )
+        if re.search(r"(?i):latest\b", uv_image):
+            errors.append(
+                "the uv source image must be pinned to an exact release "
+                "tag, never a floating :latest tag"
+            )
+        else:
+            last_segment = uv_image.rsplit("/", 1)[-1]
+            tag = (
+                last_segment.split(":", 1)[1]
+                if ":" in last_segment
+                else ""
+            )
+            if not re.fullmatch(r"\d+\.\d+\.\d+", tag):
+                errors.append(
+                    "the uv source image must use an exact x.y.z release "
+                    f"tag (found {uv_image!r})"
+                )
+            elif canonical_uv is not None and tag != canonical_uv:
+                errors.append(
+                    "Dockerfile uv source image must match the workflow "
+                    f"canonical UV_VERSION "
+                    f"({UV_SOURCE_IMAGE_REPO}:{canonical_uv}); found "
+                    f"{uv_image!r}"
+                )
+    if re.search(r"(?i):latest\b", dockerfile_text):
+        errors.append("Dockerfile must not use a floating :latest tag")
+
+    final_lines = instructions[final_pos + 1:]
+
+    if uv_stage is not None and uv_stage[2]:
+        alias = re.escape(uv_stage[2])
+        copy_uv_pattern = re.compile(
+            r"(?i)^COPY[ \t]+--from="
+            + alias
+            + r"[ \t]+/uv[ \t]+/\S+[ \t]*$"
+        )
+        if not any(
+            copy_uv_pattern.match(line) for line in final_lines
+        ):
+            errors.append(
+                "the final stage must copy the pinned /uv binary from the "
+                "uv stage (e.g. COPY --from=uv /uv /usr/local/bin/uv)"
+            )
+
+    if not any(
+        re.match(
+            r"(?i)^ENV[ \t]+UV_PROJECT_ENVIRONMENT(?:=[ \t]*|[ \t]+)"
+            r"/var/lang[ \t]*$",
+            line,
+        )
+        for line in final_lines
+    ):
+        errors.append(
+            "Dockerfile must configure "
+            "ENV UV_PROJECT_ENVIRONMENT=/var/lang so uv installs into the "
+            "Lambda runtime's Python environment"
+        )
+
+    if not any(
+        re.match(r"(?i)^WORKDIR[ \t]+/var/task[ \t]*$", line)
+        for line in final_lines
+    ):
+        errors.append("Dockerfile must keep WORKDIR /var/task")
+
+    metadata_requirements = ("pyproject.toml", "uv.lock")
+    metadata_positions = {
+        name: [] for name in metadata_requirements
+    }
+    app_copy_positions = []
+    sync_positions = []
+    for pos, line in enumerate(final_lines):
+        if re.match(r"(?i)^COPY[ \t]", line):
+            if re.search(r"(?i)--from=", line):
+                continue
+            copied = [
+                name
+                for name in metadata_requirements
+                if re.search(
+                    r"(?<![\w.-])"
+                    + re.escape(name)
+                    + r"(?![\w.-])",
+                    line,
+                )
+            ]
+            if copied:
+                for name in copied:
+                    metadata_positions[name].append(pos)
+            elif re.match(r"(?i)^COPY[ \t]+\.(?:/)?[ \t]+", line):
+                app_copy_positions.append(pos)
+        if re.match(r"(?i)^RUN[ \t]", line) and re.search(
+            r"\buv sync\b", line
+        ):
+            sync_positions.append((pos, line))
+
+    for name, positions in metadata_positions.items():
+        if not positions:
+            errors.append(
+                f"the final stage must COPY {name} before installing "
+                "dependencies and before application source for layer "
+                "caching"
+            )
+    if not app_copy_positions:
+        errors.append(
+            "the final stage must COPY the application source (e.g. "
+            "COPY . .) after the dependency install"
+        )
+    if not sync_positions:
+        errors.append(
+            "the final stage must install dependencies with 'uv sync'"
+        )
+    if len(sync_positions) > 1:
+        errors.append(
+            "the final stage must run a single locked 'uv sync' install"
+        )
+    metadata_all = [
+        pos
+        for positions in metadata_positions.values()
+        for pos in positions
+    ]
+    first_app = min(app_copy_positions) if app_copy_positions else None
+    first_sync = (
+        min(pos for pos, _line in sync_positions)
+        if sync_positions
+        else None
+    )
+    last_sync = (
+        max(pos for pos, _line in sync_positions)
+        if sync_positions
+        else None
+    )
+    if metadata_all and first_sync is not None:
+        if max(metadata_all) > first_sync:
+            errors.append(
+                "the final stage must COPY pyproject.toml and uv.lock "
+                "before running uv sync"
+            )
+    if metadata_all and first_app is not None:
+        if max(metadata_all) > first_app:
+            errors.append(
+                "the final stage must COPY pyproject.toml and uv.lock "
+                "before application source for layer caching"
+            )
+    if last_sync is not None and first_app is not None:
+        if last_sync > first_app:
+            errors.append(
+                "the final stage must install dependencies before copying "
+                "application source for layer caching"
+            )
+
+    for _pos, line in sync_positions:
+        tokens = line.replace("=", " ").split()
+        if "--locked" not in tokens:
+            errors.append(
+                "the container dependency install must use "
+                "'uv sync --locked'"
+            )
+        if "--no-dev" not in tokens:
+            errors.append(
+                "the container dependency install must exclude development "
+                "tools with '--no-dev'"
+            )
+        if "--inexact" not in tokens:
+            errors.append(
+                "the container dependency install must use '--inexact' so "
+                "the base image's awslambdaric runtime package is preserved"
+            )
+        extras = re.findall(
+            r"--extra[ \t=]+([A-Za-z0-9_.-]+)", line
+        )
+        if extras != ["lambda"]:
+            errors.append(
+                "the container dependency install must include exactly the "
+                f"'--extra lambda' ship set (found extras: {extras!r})"
+            )
+        if re.search(r"--all-extras\b", line):
+            errors.append(
+                "the container dependency install must not use "
+                "--all-extras"
+            )
+        if re.search(r"--no-locked\b", line):
+            errors.append(
+                "the container dependency install must not disable locked "
+                "mode"
+            )
+
+    if PIP_INSTALL_RE.search(dockerfile_text) or re.search(
+        r"(?i)\bpip(?:3)?\b", dockerfile_text
+    ):
+        errors.append(
+            "Dockerfile must not install or reference pip; dependencies "
+            "come from locked uv sync"
+        )
+    if re.search(r"(?i)requirements", dockerfile_text):
+        errors.append(
+            "Dockerfile must not reference legacy requirements files"
+        )
+    if re.search(r"(?i)\bgunicorn\b", dockerfile_text):
+        errors.append(
+            "Dockerfile must not install gunicorn; it is outside the "
+            "Lambda ship set"
+        )
+    if re.search(r"(?i)--extra[ \t=]+production\b", dockerfile_text):
+        errors.append(
+            "Dockerfile must not install the production extra"
+        )
+
+    cmd_lines = [
+        line
+        for line in final_lines
+        if re.match(r"(?i)^CMD[ \t]", line)
+    ]
+    if len(cmd_lines) != 1:
+        errors.append(
+            "Dockerfile must define exactly one runtime CMD"
+        )
+    if not any(
+        re.match(
+            r'(?i)^CMD[ \t]+\[[ \t]*"config\.asgi\.handler"[ \t]*\]'
+            r"[ \t]*$",
+            line,
+        )
+        for line in cmd_lines
+    ):
+        errors.append(
+            "Dockerfile must preserve the Lambda handler command "
+            'CMD ["config.asgi.handler"]'
+        )
     return errors
 
 
@@ -2826,6 +3131,418 @@ class UVWorkflowWiringNegativeTests(SimpleTestCase):
                 ),
             ),
             _build_job_errors,
+        )
+
+
+class ContainerImageUVGuardTests(SimpleTestCase):
+    """Ticket #110: the Lambda image builds with pinned uv and locked deps."""
+
+    def _dockerfile_text(self):
+        return DOCKERFILE.read_text(encoding="utf-8")
+
+    def test_dockerfile_exists_and_passes_all_guards(self):
+        self.assertTrue(
+            DOCKERFILE.is_file(),
+            "Dockerfile must exist at the repository root.",
+        )
+        text = self._dockerfile_text()
+        workflow = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(_dockerfile_errors(text, workflow), [])
+
+    def test_final_stage_keeps_lambda_python_314_base(self):
+        text = self._dockerfile_text()
+        from_lines = [
+            line.strip()
+            for line in text.splitlines()
+            if re.match(r"(?i)^FROM[ \t]", line.strip())
+        ]
+        self.assertTrue(from_lines, "Dockerfile must define FROM stages.")
+        final_image = from_lines[-1].split()[1]
+        self.assertEqual(
+            final_image,
+            LAMBDA_BASE_IMAGE,
+            "the final runtime stage must keep the Lambda Python 3.14 base "
+            "image.",
+        )
+
+    def test_uv_source_is_pinned_to_canonical_workflow_version(self):
+        text = self._dockerfile_text()
+        workflow = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        canonical = _canonical_workflow_uv_version(workflow)
+        self.assertEqual(canonical, UV_VERSION)
+        self.assertIn(
+            f"FROM {UV_SOURCE_IMAGE_REPO}:{canonical} AS uv",
+            text,
+            "the multi-stage uv source must match the workflow canonical "
+            "UV_VERSION exactly.",
+        )
+        self.assertNotRegex(
+            text,
+            r"(?i):latest\b",
+            "the container build must not use a floating :latest tag.",
+        )
+
+    def test_locked_sync_installs_only_lambda_ship_set_without_pip(self):
+        text = self._dockerfile_text()
+        self.assertIn(
+            "uv sync --locked --no-dev --extra lambda --inexact",
+            text,
+            "the image must install only the locked Lambda ship set with "
+            "uv sync --locked --no-dev --extra lambda --inexact.",
+        )
+        self.assertNotRegex(
+            text,
+            r"(?i)\bpip(?:3)?\b",
+            "the container build must not install or reference pip.",
+        )
+        self.assertNotRegex(
+            text,
+            r"(?i)requirements",
+            "the container build must not reference legacy requirements "
+            "files.",
+        )
+        self.assertNotRegex(
+            text,
+            r"(?i)\bgunicorn\b|--extra[ \t=]+production\b",
+            "the container build must exclude gunicorn and the production "
+            "extra.",
+        )
+
+    def test_metadata_and_lockfile_are_copied_before_app_source(self):
+        text = self._dockerfile_text()
+        metadata = text.index("COPY pyproject.toml uv.lock ./")
+        sync = text.index("uv sync --locked")
+        app_copy = text.index("COPY . .")
+        self.assertLess(
+            metadata,
+            sync,
+            "pyproject.toml and uv.lock must be copied before uv sync for "
+            "dependency-layer caching.",
+        )
+        self.assertLess(
+            sync,
+            app_copy,
+            "application source must be copied after the dependency install "
+            "for dependency-layer caching.",
+        )
+
+    def test_handler_command_is_preserved(self):
+        text = self._dockerfile_text()
+        self.assertRegex(
+            text,
+            r'(?m)^CMD \["config\.asgi\.handler"\]$',
+            "the Lambda runtime command CMD [\"config.asgi.handler\"] must "
+            "be preserved.",
+        )
+
+
+class ContainerImageUVNegativeTests(SimpleTestCase):
+    """Mutation negatives prove the #110 container guards are not vacuous."""
+
+    def _assert_dockerfile_mutations_rejected(self, mutations):
+        text = DOCKERFILE.read_text(encoding="utf-8")
+        workflow = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        for label, old, new in mutations:
+            with self.subTest(mutation=label):
+                self.assertIn(old, text)
+                mutated = text.replace(old, new, 1)
+                self.assertNotEqual(mutated, text)
+                self.assertTrue(
+                    _dockerfile_errors(mutated, workflow),
+                    f"container guard missed Dockerfile mutation: {label}",
+                )
+
+    def test_legacy_pip_requirements_dockerfile_is_rejected(self):
+        legacy = (
+            "FROM public.ecr.aws/lambda/python:3.14\n\n"
+            "COPY requirements/ /tmp/requirements/\n"
+            "RUN pip install --no-cache-dir -r "
+            "/tmp/requirements/requirements-lambda.txt\n\n"
+            "COPY . .\n\n"
+            'CMD ["config.asgi.handler"]\n'
+        )
+        workflow = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        errors = _dockerfile_errors(legacy, workflow)
+        self.assertTrue(errors)
+        self.assertTrue(any("uv" in error for error in errors))
+        self.assertTrue(
+            any("pip" in error or "requirements" in error for error in errors)
+        )
+
+    def test_base_image_mutations_are_detected(self):
+        self._assert_dockerfile_mutations_rejected(
+            (
+                (
+                    "final-base-python-drift",
+                    "FROM public.ecr.aws/lambda/python:3.14",
+                    "FROM public.ecr.aws/lambda/python:3.12",
+                ),
+                (
+                    "final-base-image-swapped",
+                    "FROM public.ecr.aws/lambda/python:3.14",
+                    "FROM python:3.14-slim",
+                ),
+                (
+                    "final-base-stage-missing",
+                    "FROM public.ecr.aws/lambda/python:3.14",
+                    "# final stage removed",
+                ),
+            )
+        )
+
+    def test_uv_source_pin_mutations_are_detected(self):
+        uv_from = "FROM ghcr.io/astral-sh/uv:0.14.0 AS uv"
+        self._assert_dockerfile_mutations_rejected(
+            (
+                (
+                    "uv-source-version-drift",
+                    uv_from,
+                    "FROM ghcr.io/astral-sh/uv:0.13.7 AS uv",
+                ),
+                (
+                    "uv-source-latest",
+                    uv_from,
+                    "FROM ghcr.io/astral-sh/uv:latest AS uv",
+                ),
+                (
+                    "uv-source-floating-minor",
+                    uv_from,
+                    "FROM ghcr.io/astral-sh/uv:0.14 AS uv",
+                ),
+                (
+                    "uv-source-untagged",
+                    uv_from,
+                    "FROM ghcr.io/astral-sh/uv AS uv",
+                ),
+                (
+                    "uv-source-unaliased",
+                    uv_from,
+                    "FROM ghcr.io/astral-sh/uv:0.14.0",
+                ),
+                (
+                    "uv-source-stage-removed",
+                    uv_from,
+                    "# multi-stage uv source removed",
+                ),
+                (
+                    "uv-source-duplicated-floating",
+                    uv_from,
+                    uv_from + "\nFROM ghcr.io/astral-sh/uv:latest AS uv2",
+                ),
+            )
+        )
+
+    def test_workflow_uv_version_drift_or_removal_is_detected(self):
+        dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+        workflow = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        old = '  UV_VERSION: "0.14.0"'
+        self.assertIn(old, workflow)
+        drifted = workflow.replace(
+            old, '  UV_VERSION: "0.13.7"', 1
+        )
+        self.assertNotEqual(drifted, workflow)
+        self.assertTrue(_dockerfile_errors(dockerfile, drifted))
+        removed = workflow.replace(old + "\n", "", 1)
+        self.assertNotEqual(removed, workflow)
+        self.assertTrue(_dockerfile_errors(dockerfile, removed))
+
+    def test_uv_binary_copy_mutations_are_detected(self):
+        copy_line = "COPY --from=uv /uv /usr/local/bin/uv"
+        self._assert_dockerfile_mutations_rejected(
+            (
+                (
+                    "uv-binary-not-copied",
+                    copy_line,
+                    "RUN true",
+                ),
+                (
+                    "uv-copy-wrong-binary",
+                    copy_line,
+                    "COPY --from=uv /uvx /usr/local/bin/uv",
+                ),
+                (
+                    "uv-copy-drops-from",
+                    copy_line,
+                    "COPY /uv /usr/local/bin/uv",
+                ),
+                (
+                    "uv-copy-wrong-source-alias",
+                    copy_line,
+                    "COPY --from=other /uv /usr/local/bin/uv",
+                ),
+            )
+        )
+
+    def test_metadata_lockfile_ordering_mutations_are_detected(self):
+        metadata = "COPY pyproject.toml uv.lock ./"
+        sync = "RUN uv sync --locked --no-dev --extra lambda --inexact"
+        self._assert_dockerfile_mutations_rejected(
+            (
+                (
+                    "metadata-copy-removed",
+                    metadata,
+                    "# metadata copy removed",
+                ),
+                (
+                    "lockfile-dropped",
+                    metadata,
+                    "COPY pyproject.toml ./",
+                ),
+                (
+                    "pyproject-dropped",
+                    metadata,
+                    "COPY uv.lock ./",
+                ),
+                (
+                    "app-source-copied-first",
+                    metadata + "\n" + sync + "\n\nCOPY . .",
+                    "COPY . .\n" + metadata + "\n" + sync,
+                ),
+                (
+                    "sync-before-metadata",
+                    metadata + "\n" + sync,
+                    sync + "\n" + metadata,
+                ),
+                (
+                    "app-source-copy-removed",
+                    "COPY . .",
+                    "RUN true",
+                ),
+            )
+        )
+
+    def test_locked_lambda_sync_mutations_are_detected(self):
+        sync = "RUN uv sync --locked --no-dev --extra lambda --inexact"
+        self._assert_dockerfile_mutations_rejected(
+            (
+                (
+                    "sync-unlocked",
+                    sync,
+                    "RUN uv sync --no-dev --extra lambda --inexact",
+                ),
+                (
+                    "sync-includes-dev",
+                    sync,
+                    "RUN uv sync --locked --extra lambda --inexact",
+                ),
+                (
+                    "sync-drops-lambda",
+                    sync,
+                    "RUN uv sync --locked --no-dev --inexact",
+                ),
+                (
+                    "sync-production-extra",
+                    sync,
+                    "RUN uv sync --locked --no-dev --extra production "
+                    "--inexact",
+                ),
+                (
+                    "sync-adds-production-extra",
+                    sync,
+                    "RUN uv sync --locked --no-dev --extra lambda --inexact "
+                    "--extra production",
+                ),
+                (
+                    "sync-all-extras",
+                    sync,
+                    "RUN uv sync --locked --no-dev --all-extras --inexact",
+                ),
+                (
+                    "sync-drops-inexact",
+                    sync,
+                    "RUN uv sync --locked --no-dev --extra lambda",
+                ),
+                (
+                    "sync-disables-locked",
+                    sync,
+                    "RUN uv sync --locked --no-locked --no-dev --extra "
+                    "lambda --inexact",
+                ),
+                (
+                    "sync-removed",
+                    sync,
+                    "RUN echo skipped",
+                ),
+                (
+                    "sync-duplicated",
+                    sync,
+                    sync + "\n" + sync,
+                ),
+            )
+        )
+
+    def test_pip_legacy_and_gunicorn_mutations_are_detected(self):
+        sync = "RUN uv sync --locked --no-dev --extra lambda --inexact"
+        self._assert_dockerfile_mutations_rejected(
+            (
+                (
+                    "pip-install-restored",
+                    sync,
+                    "RUN pip install --no-cache-dir -r "
+                    "/tmp/requirements/requirements-lambda.txt",
+                ),
+                (
+                    "python-m-pip-restored",
+                    sync,
+                    "RUN python -m pip install boto3",
+                ),
+                (
+                    "bare-pip-reference-added",
+                    "COPY . .",
+                    "RUN pip --version\n\nCOPY . .",
+                ),
+                (
+                    "legacy-requirements-reference-added",
+                    "COPY . .",
+                    "COPY requirements/ /tmp/requirements/\n\nCOPY . .",
+                ),
+                (
+                    "gunicorn-added",
+                    "COPY . .",
+                    "RUN echo gunicorn\n\nCOPY . .",
+                ),
+                (
+                    "production-extra-reference-added",
+                    "COPY . .",
+                    "RUN echo --extra production\n\nCOPY . .",
+                ),
+            )
+        )
+
+    def test_runtime_environment_and_command_mutations_are_detected(self):
+        self._assert_dockerfile_mutations_rejected(
+            (
+                (
+                    "uv-project-environment-wrong",
+                    "ENV UV_PROJECT_ENVIRONMENT=/var/lang",
+                    "ENV UV_PROJECT_ENVIRONMENT=/tmp/venv",
+                ),
+                (
+                    "uv-project-environment-removed",
+                    "ENV UV_PROJECT_ENVIRONMENT=/var/lang",
+                    "# UV_PROJECT_ENVIRONMENT removed",
+                ),
+                (
+                    "workdir-changed",
+                    "WORKDIR /var/task",
+                    "WORKDIR /app",
+                ),
+                (
+                    "handler-cmd-changed",
+                    'CMD ["config.asgi.handler"]',
+                    'CMD ["config.asgi.application"]',
+                ),
+                (
+                    "handler-cmd-removed",
+                    'CMD ["config.asgi.handler"]',
+                    "RUN echo no cmd",
+                ),
+                (
+                    "handler-cmd-duplicated",
+                    'CMD ["config.asgi.handler"]',
+                    'CMD ["config.asgi.handler"]\nCMD ["other.handler"]',
+                ),
+            )
         )
 
 
