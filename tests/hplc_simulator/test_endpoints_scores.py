@@ -319,6 +319,81 @@ class TestScoreSubmissionEndpoint:
         assert response.status_code != 429
 
 
+class TestStoredMetadataScoreRecording:
+    """Score recording validates stored metadata through the parameter contract."""
+
+    def test_partial_legacy_metadata_is_accepted(
+        self, client, api_level, valid_score_payload, fresh_result_token
+    ):
+        payload = copy.deepcopy(valid_score_payload)
+        payload['mobile_phase'] = {'start_b': 5, 'end_b': 95}
+        payload['column_config'] = {'chemistry': 'C18'}
+        payload['operation_config'] = {'flow_rate_ml_min': 1.0}
+
+        response = client.post(
+            _scores_url(),
+            _with_token(payload, _fresh_token(fresh_result_token)),
+            format='json',
+        )
+
+        assert response.status_code == 201, response.content
+        assert response.status_code != 429
+        record = UserScore.objects.get(level=api_level)
+        assert record.mobile_phase == {'start_b': 5, 'end_b': 95}
+        assert record.column_config == {'chemistry': 'C18'}
+        assert record.operation_config == {'flow_rate_ml_min': 1.0}
+
+    def test_arbitrary_in_bounds_column_dimensions_are_accepted(
+        self, client, api_level, valid_score_payload, fresh_result_token
+    ):
+        payload = copy.deepcopy(valid_score_payload)
+        column_config = {
+            'chemistry': 'C18',
+            'length_mm': 137.5,
+            'id_mm': 2.7,
+            'particle_size_um': 3.4,
+        }
+        payload['column_config'] = column_config
+
+        response = client.post(
+            _scores_url(),
+            _with_token(payload, _fresh_token(fresh_result_token)),
+            format='json',
+        )
+
+        assert response.status_code == 201, response.content
+        assert response.status_code != 429
+        record = UserScore.objects.get(level=api_level)
+        assert record.column_config == column_config
+
+    @pytest.mark.parametrize(
+        'column_config',
+        [
+            {'chemistry': 'C18', 'length_mm': 20},
+            {'chemistry': 'C8', 'length_mm': 150},
+        ],
+    )
+    def test_invalid_metadata_returns_structured_400(
+        self, client, api_level, valid_score_payload, fresh_result_token,
+        column_config,
+    ):
+        payload = copy.deepcopy(valid_score_payload)
+        payload['column_config'] = column_config
+
+        response = client.post(
+            _scores_url(),
+            _with_token(payload, _fresh_token(fresh_result_token)),
+            format='json',
+        )
+
+        assert response.status_code == 400
+        assert response.status_code != 429
+        body = response.json()
+        assert set(body) == {'errors'}
+        assert 'column_config' in body['errors']
+        assert UserScore.objects.count() == 0
+
+
 class TestScoreHistoryEndpoint:
     """``GET /hplc/api/scores/history/`` reads the calling session's scores."""
 
