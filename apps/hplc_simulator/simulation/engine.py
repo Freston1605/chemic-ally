@@ -77,7 +77,6 @@ class SimulationResult:
     max_pressure_bar: float
     min_resolution: float
     critical_pair: Optional[Tuple[str, str]] = None
-    overpressure: bool = False
 
 
 def calculate_retention_factor_isocratic(
@@ -350,7 +349,6 @@ def generate_chromatogram(
     column: ColumnConfig,
     mobile: MobilePhaseConfig,
     operation: OperationConfig,
-    max_pressure_bar: float = 400.0,
     time_points: int = 5000,
     noise_level: float = 0.5,
 ) -> SimulationResult:
@@ -362,26 +360,13 @@ def generate_chromatogram(
         column: Column configuration
         mobile: Mobile phase configuration
         operation: Operational settings
-        max_pressure_bar: Maximum allowable system pressure
         time_points: Number of data points in the chromatogram
         noise_level: Baseline noise amplitude (mAU)
 
     Returns:
-        SimulationResult with chromatogram data and metrics
+        SimulationResult with chromatogram data and raw Run metrics
     """
     pressure = calculate_column_pressure(column, operation)
-    overpressure = pressure > max_pressure_bar
-
-    if overpressure:
-        return SimulationResult(
-            time=np.array([0.0]),
-            signal=np.array([0.0]),
-            peaks=[],
-            total_run_time=0.0,
-            max_pressure_bar=pressure,
-            min_resolution=0.0,
-            overpressure=True,
-        )
 
     total_run_time = mobile.ramp_time + 5.0 if mobile.is_gradient else 30.0
     time_array = np.linspace(0, total_run_time, time_points)
@@ -429,7 +414,6 @@ def generate_chromatogram(
         max_pressure_bar=pressure,
         min_resolution=min_resolution,
         critical_pair=critical_pair,
-        overpressure=False,
     )
 
 
@@ -544,49 +528,3 @@ def calculate_resolution(
             critical_pair = (p1.analyte, p2.analyte)
 
     return min_rs, critical_pair
-
-
-def calculate_score(
-    total_run_time: float,
-    min_resolution: float,
-    max_pressure_bar: float,
-    pressure_limit: float = 400.0,
-    base_points: float = 10000.0,
-    min_resolution_target: float = 1.5,
-) -> Tuple[float, bool]:
-    """
-    Calculate score for a chromatographic run.
-
-    Score = (BasePoints / t_total) - PressurePenalty + RsBonus
-
-    Args:
-        total_run_time: Total run time in minutes
-        min_resolution: Minimum resolution between adjacent peaks
-        max_pressure_bar: Maximum pressure during run
-        pressure_limit: Maximum allowable pressure
-        base_points: Base points for scoring
-        min_resolution_target: Target resolution for success
-
-    Returns:
-        Tuple of (score, is_successful)
-    """
-    if total_run_time <= 0:
-        return 0.0, False
-
-    base_score = base_points / total_run_time
-
-    pressure_ratio = max_pressure_bar / pressure_limit if pressure_limit > 0 else 1.0
-    pressure_penalty = 0.0
-
-    if pressure_ratio > 0.8:
-        pressure_penalty = (pressure_ratio - 0.8) * base_points * 0.5
-
-    rs_bonus = 0.0
-    is_successful = min_resolution >= min_resolution_target
-
-    if is_successful:
-        rs_bonus = (min_resolution - min_resolution_target) * base_points * 0.1
-
-    score = base_score - pressure_penalty + rs_bonus
-
-    return max(0.0, score), is_successful

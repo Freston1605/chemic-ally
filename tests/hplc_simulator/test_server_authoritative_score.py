@@ -5,7 +5,7 @@ including ``score``: a tampered payload wrote an attacker-chosen value straight
 into ``UserScore`` and ``LevelProgress.best_score``. Now the ONLY trusted
 carrier of the run's numbers is ``result_token``, and the server recomputes
 ``score``/``is_successful`` from the verified metrics with
-``calculate_score``.
+``evaluate_run``.
 
 What this module proves:
 
@@ -42,7 +42,7 @@ from django.urls import reverse
 from rest_framework.test import APIClient
 
 from hplc_simulator.models import LevelProgress, UserScore
-from hplc_simulator.simulation.engine import calculate_score
+from hplc_simulator.simulation.scoring import evaluate_run
 from hplc_simulator.tokens import (
     SIGNED_FIELDS,
     hash_result_token,
@@ -247,7 +247,7 @@ class TestServerComputedScoreWins:
         assert response.status_code == 201, response.content
         assert response.status_code != 429
 
-        expected_score, expected_success = calculate_score(
+        expected = evaluate_run(
             total_run_time=metrics['total_run_time'],
             min_resolution=metrics['min_resolution'],
             max_pressure_bar=metrics['max_pressure_bar'],
@@ -258,9 +258,9 @@ class TestServerComputedScoreWins:
         record = UserScore.objects.get(
             level=api_level_with_analytes, session_key=session_key
         )
-        assert record.score == pytest.approx(expected_score)
+        assert record.score == pytest.approx(expected.score)
         assert record.score != pytest.approx(9_999_999)
-        assert record.is_successful is expected_success
+        assert record.is_successful is expected.is_successful
         assert record.total_run_time == pytest.approx(
             metrics['total_run_time']
         )
@@ -300,26 +300,26 @@ class TestServerComputedScoreWins:
         assert response.status_code == 201, response.content
         assert response.status_code != 429
 
-        expected_score, expected_success = calculate_score(
+        expected = evaluate_run(
             total_run_time=30.0,
             min_resolution=1.2,
             max_pressure_bar=120.0,
             pressure_limit=api_level.max_pressure_bar,
             base_points=api_level.base_points,
         )
-        assert expected_success is False
+        assert expected.is_successful is False
 
         record = UserScore.objects.get(
             level=api_level, session_key=session_key
         )
-        assert record.score == pytest.approx(expected_score)
-        assert record.is_successful is False
+        assert record.score == pytest.approx(expected.score)
+        assert record.is_successful is expected.is_successful
 
         progress = LevelProgress.objects.get(
             level=api_level, session_key=session_key
         )
-        assert progress.completed is False
-        assert progress.best_score == pytest.approx(expected_score)
+        assert progress.completed is expected.is_successful
+        assert progress.best_score == pytest.approx(expected.score)
         assert progress.best_resolution == pytest.approx(1.2)
         assert progress.attempts == 1
 
@@ -360,20 +360,20 @@ class TestServerComputedScoreWins:
         )
         assert second.status_code == 201, second.content
 
-        slow_score, _ = calculate_score(
+        slow_score = evaluate_run(
             total_run_time=50.0,
             min_resolution=1.8,
             max_pressure_bar=120.0,
             pressure_limit=api_level.max_pressure_bar,
             base_points=api_level.base_points,
-        )
-        fast_score, _ = calculate_score(
+        ).score
+        fast_score = evaluate_run(
             total_run_time=10.0,
             min_resolution=1.8,
             max_pressure_bar=120.0,
             pressure_limit=api_level.max_pressure_bar,
             base_points=api_level.base_points,
-        )
+        ).score
         assert fast_score > slow_score
 
         progress = LevelProgress.objects.get(
@@ -381,6 +381,41 @@ class TestServerComputedScoreWins:
         )
         assert progress.attempts == 2
         assert progress.best_score == pytest.approx(fast_score)
+
+    def test_recorded_overpressure_comes_from_the_scoring_result(
+        self, client, api_level, fresh_result_token
+    ):
+        """The signed overpressure flag cannot override Scoring's outcome.
+
+        A server-minted token only carries Scoring's own flag, so a signed
+        payload claiming overpressure for a below-limit run is normalized by
+        recomputing ``evaluate_run`` from the verified metrics.
+        """
+        session_key = _prime_session(client)
+        token = fresh_result_token(max_pressure_bar=120.0, overpressure=True)
+        expected = evaluate_run(
+            total_run_time=24.5,
+            min_resolution=1.8,
+            max_pressure_bar=120.0,
+            pressure_limit=api_level.max_pressure_bar,
+            base_points=api_level.base_points,
+        )
+        assert expected.overpressure is False
+
+        response = client.post(
+            _scores_url(),
+            _submit_body(client, api_level, token, overpressure=True),
+            format='json',
+        )
+
+        assert response.status_code == 201, response.content
+        assert response.status_code != 429
+
+        record = UserScore.objects.get(
+            level=api_level, session_key=session_key
+        )
+        assert record.overpressure is expected.overpressure
+        assert record.overpressure is False
 
 
 class TestForgedTokensAreRefused:
