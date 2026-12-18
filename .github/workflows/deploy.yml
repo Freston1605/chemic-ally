@@ -12,6 +12,7 @@ concurrency:
 
 env:
   PYTHON_VERSION: "3.14"
+  UV_VERSION: "0.14.0"
   DJANGO_SETTINGS_MODULE: config.settings.development
   AWS_REGION: us-east-2
   AWS_ACCOUNT_ID: "768125641662"
@@ -32,16 +33,19 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-          cache: pip
-          cache-dependency-path: requirements/*.txt
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
 
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements/development.txt
+        run: uv sync --locked
 
       - name: Lint (ruff)
-        run: ruff check .
+        run: uv run --locked ruff check .
 
       # M007/S01: the app stack and the us-east-1 edge stack are both
       # CloudFormation templates, and a schema error in either one only
@@ -50,7 +54,7 @@ jobs:
       # ACL Description). cfn-lint validates both against the published
       # resource schemas before anything is deployed.
       - name: Lint CloudFormation templates (cfn-lint)
-        run: cfn-lint template.yaml edge-template.yaml
+        run: uv run --locked cfn-lint template.yaml edge-template.yaml
 
   # ─────────────────────────────────────────────
   # Stage 1b: Test (independent of lint)
@@ -65,13 +69,16 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-          cache: pip
-          cache-dependency-path: requirements/*.txt
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
 
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements/development.txt
+        run: uv sync --locked
 
       - name: Set up environment
         run: cp .env.example .env
@@ -90,18 +97,18 @@ jobs:
         env:
           DJANGO_SETTINGS_MODULE: config.settings.ci
           SECRET_KEY: ci-only-insecure-key-0123456789-abcdefghij-ABCDEFGHIJ-xyz
-        run: python manage.py check --deploy --fail-level WARNING
+        run: uv run --locked python manage.py check --deploy --fail-level WARNING
 
       # R010: a model change without a matching migration must fail CI instead
       # of shipping silently. Runs under the job-level development settings.
       - name: Manage check (missing migrations)
         env:
           SECRET_KEY: ci-only-insecure-key-0123456789-abcdefghij-ABCDEFGHIJ-xyz
-        run: python manage.py makemigrations --check --dry-run
+        run: uv run --locked python manage.py makemigrations --check --dry-run
 
       - name: Run tests (pytest)
         run: |
-          pytest -v \
+          uv run --locked pytest -v \
             --cov=hplc_simulator.views \
             --cov=hplc_simulator.serializers \
             --cov=hplc_simulator.exceptions \
@@ -124,16 +131,19 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-          cache: pip
-          cache-dependency-path: requirements/*.txt
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
 
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements/development.txt
+        run: uv sync --locked
 
       - name: Typecheck (ty)
-        run: ty check
+        run: uv run --locked ty check
 
   # ─────────────────────────────────────────────
   # Stage 2: Security Scan
@@ -204,13 +214,16 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-          cache: pip
-          cache-dependency-path: requirements/*.txt
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
 
       - name: Install production dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements/requirements-lambda.txt
+        run: uv sync --locked --no-dev --extra lambda
 
       - name: Collect static files
         env:
@@ -219,7 +232,7 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           AWS_STORAGE_BUCKET_NAME: ${{ secrets.AWS_STORAGE_BUCKET_NAME }}
           AWS_S3_REGION_NAME: ${{ env.AWS_REGION }}
-        run: python manage.py collectstatic --noinput
+        run: uv run --locked --no-dev --extra lambda python manage.py collectstatic --noinput
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v5

@@ -41,6 +41,9 @@ TY_PIN = "ty==1.5.0"
 DJANGO_STUBS_PIN = "django-stubs==6.1.3"
 PRECOMMIT_PIN = "pre-commit==4.7.0"
 PYTEST_COV_PIN = "pytest-cov==6.1.1"
+UV_VERSION = "0.14.0"
+SETUP_UV_ACTION = "astral-sh/setup-uv@v10"
+MIGRATED_UV_JOBS = ("lint", "test", "typecheck", "build")
 
 BASE_DEPENDENCIES = (
     "chempy==0.9.0",
@@ -176,6 +179,37 @@ def _step_env_entries(workflow_text, step_name):
             if entry:
                 entries.append(entry.group(1))
     return entries
+
+
+def _step_block(workflow_text, step_name):
+    """Return a deploy.yml step block starting at its ``- name:`` line.
+
+    Returns None when no step with that exact name exists. The block ends at
+    the next list item at the same indentation (the next step) or EOF.
+    """
+    lines = workflow_text.splitlines(keepends=True)
+    start = None
+    indent = ""
+    for index, line in enumerate(lines):
+        match = re.match(
+            r"^([ \t]*)-[ \t]+name:[ \t]*"
+            + re.escape(step_name)
+            + r"[ \t]*$",
+            line,
+        )
+        if match:
+            start = index
+            indent = match.group(1)
+            break
+    if start is None:
+        return None
+    end = len(lines)
+    next_step_re = re.compile(r"^" + re.escape(indent) + r"-[ \t]+")
+    for index in range(start + 1, len(lines)):
+        if next_step_re.match(lines[index]):
+            end = index
+            break
+    return "".join(lines[start:end])
 
 
 def _job_block(workflow_text, job_name):
@@ -583,63 +617,333 @@ def _ruff_config_errors(pyproject_text):
     return errors
 
 
-def _lint_job_errors(workflow_text):
-    """Return violations of the blocking ruff lint-job wiring."""
-    job = _job_block(workflow_text, "lint")
+def _uv_wiring_errors(workflow_text, job_name):
+    """Return violations of the pinned Python 3.14 + uv setup in a job."""
+    job = _job_block(workflow_text, job_name)
     if not job:
-        return [".github/workflows/deploy.yml must define a lint job"]
+        return [f".github/workflows/deploy.yml must define a {job_name} job"]
     errors = []
-    if re.search(r"(?i)flake8", workflow_text):
-        errors.append("deploy.yml must not reference flake8")
     if not re.search(
-        r"^[ \t]*run:[ \t]*ruff check \.[ \t]*$", job, re.MULTILINE
+        r'(?m)^  PYTHON_VERSION:[ \t]*["\']3\.14["\'][ \t]*$',
+        workflow_text,
     ):
         errors.append(
-            "the lint job must run a blocking 'ruff check .' step"
-        )
-    if re.search(r"continue-on-error[ \t]*:[ \t]*true", job):
-        errors.append("lint job steps must not set continue-on-error: true")
-    if "|| true" in job:
-        errors.append(
-            "lint job commands must not be made non-blocking with '|| true'"
+            'deploy.yml workflow env must keep PYTHON_VERSION: "3.14"'
         )
     if not re.search(
-        r"^[ \t]*run:[ \t]*cfn-lint template\.yaml edge-template\.yaml"
-        r"[ \t]*$",
+        r'(?m)^  UV_VERSION:[ \t]*["\']'
+        + re.escape(UV_VERSION)
+        + r'["\'][ \t]*$',
+        workflow_text,
+    ):
+        errors.append(
+            f'deploy.yml workflow env must pin UV_VERSION: "{UV_VERSION}" '
+            "as the canonical exact uv release"
+        )
+    setup_python = re.search(
+        r"(?m)^        uses:[ \t]*actions/setup-python@v6[ \t]*$", job
+    )
+    if setup_python is None:
+        errors.append(
+            f"the {job_name} job must keep actions/setup-python@v6"
+        )
+    if not re.search(
+        r"(?m)^          python-version:[ \t]*"
+        r"\$\{\{ env\.PYTHON_VERSION \}\}[ \t]*$",
         job,
-        re.MULTILINE,
     ):
         errors.append(
-            "the lint job must keep the cfn-lint template check"
+            f"the {job_name} job must keep python-version: "
+            "${{ env.PYTHON_VERSION }}"
+        )
+    if not re.search(r"(?m)^      - name:[ \t]*Set up uv[ \t]*$", job):
+        errors.append(
+            f"the {job_name} job must add a pinned 'Set up uv' step"
+        )
+    setup_uv = re.search(
+        r"(?m)^        uses:[ \t]*" + re.escape(SETUP_UV_ACTION) + r"[ \t]*$",
+        job,
+    )
+    if setup_uv is None:
+        errors.append(
+            f"the {job_name} job must use the pinned {SETUP_UV_ACTION} "
+            "action"
+        )
+    if (
+        setup_python is not None
+        and setup_uv is not None
+        and setup_uv.start() < setup_python.start()
+    ):
+        errors.append(
+            f"the {job_name} job must set up Python before uv"
+        )
+    if not re.search(
+        r"(?m)^          version:[ \t]*\$\{\{ env\.UV_VERSION \}\}[ \t]*$",
+        job,
+    ):
+        errors.append(
+            f"the {job_name} job setup-uv step must pass "
+            "version: ${{ env.UV_VERSION }}"
+        )
+    if not re.search(r"(?m)^          enable-cache:[ \t]*true[ \t]*$", job):
+        errors.append(
+            f"the {job_name} job setup-uv step must set enable-cache: true"
+        )
+    if not re.search(
+        r"(?m)^          cache-dependency-glob:[ \t]*uv\.lock[ \t]*$", job
+    ):
+        errors.append(
+            f"the {job_name} job setup-uv cache must key on uv.lock"
+        )
+    if re.search(r"(?m)^[ \t]*cache:[ \t]*[\"']?pip[\"']?[ \t]*$", job):
+        errors.append(f"the {job_name} job must not use pip caching")
+    if re.search(r"(?m)^[ \t]*cache-dependency-path:", job):
+        errors.append(
+            f"the {job_name} job must not configure cache-dependency-path"
+        )
+    if re.search(r"(?i)\bpip(?:3)?[ \t]+install\b", job) or re.search(
+        r"\bpython3?[ \t]+-m[ \t]+pip\b", job
+    ):
+        errors.append(f"the {job_name} job must not run pip installations")
+    if "requirements/" in job:
+        errors.append(
+            f"the {job_name} job must not reference legacy requirements files"
+        )
+    if "uv python install" in job:
+        errors.append(
+            f"the {job_name} job must not install a uv-managed interpreter"
         )
     return errors
 
 
+def _locked_sync_commands(job_text):
+    """Return every uv sync command line recorded in a job block."""
+    return re.findall(r"(?m)^[ \t]*run:[ \t]*(uv sync[^\n]*)$", job_text)
+
+
+def _lint_job_errors(workflow_text):
+    """Return violations of the blocking uv ruff lint-job wiring."""
+    job = _job_block(workflow_text, "lint")
+    if not job:
+        return [".github/workflows/deploy.yml must define a lint job"]
+    errors = _uv_wiring_errors(workflow_text, "lint")
+    if re.search(r"(?i)flake8", workflow_text):
+        errors.append("deploy.yml must not reference flake8")
+    sync_commands = _locked_sync_commands(job)
+    if sync_commands != ["uv sync --locked"]:
+        errors.append(
+            "the lint job must install dependencies with exactly "
+            f"'uv sync --locked' (found {sync_commands!r})"
+        )
+    run_match = re.search(
+        r"(?m)^[ \t]*run:[ \t]*uv run --locked ruff check \.[ \t]*$", job
+    )
+    if run_match is None:
+        errors.append(
+            "the lint job must run a blocking "
+            "'uv run --locked ruff check .' step"
+        )
+    if re.search(r"(?m)^[ \t]*run:[ \t]*ruff check \.[ \t]*$", job):
+        errors.append(
+            "the lint job must not keep an unlocked ruff command"
+        )
+    if re.search(r"continue-on-error[ \t]*:[ \t]*true", job):
+        errors.append("lint job steps must not set continue-on-error: true")
+    if "|| true" in job or "|| exit 0" in job:
+        errors.append(
+            "lint job commands must not be made non-blocking"
+        )
+    cfn_match = re.search(
+        r"(?m)^[ \t]*run:[ \t]*uv run --locked cfn-lint template\.yaml "
+        r"edge-template\.yaml[ \t]*$",
+        job,
+    )
+    if cfn_match is None:
+        errors.append(
+            "the lint job must keep the cfn-lint template check through "
+            "locked uv"
+        )
+    if re.search(r"(?m)^[ \t]*run:[ \t]*cfn-lint\b", job):
+        errors.append(
+            "the lint job must not keep an unlocked cfn-lint command"
+        )
+    sync_match = re.search(
+        r"(?m)^[ \t]*run:[ \t]*uv sync --locked[ \t]*$", job
+    )
+    if (
+        sync_match is not None
+        and run_match is not None
+        and sync_match.start() > run_match.start()
+    ):
+        errors.append(
+            "the lint job must sync dependencies before running ruff"
+        )
+    if (
+        run_match is not None
+        and cfn_match is not None
+        and run_match.start() > cfn_match.start()
+    ):
+        errors.append(
+            "the lint job must keep ruff before the cfn-lint template check"
+        )
+    return errors
+
+
+def _test_job_errors(workflow_text):
+    """Return violations of the locked uv test-job wiring."""
+    job = _job_block(workflow_text, "test")
+    if not job:
+        return [".github/workflows/deploy.yml must define a test job"]
+    errors = _uv_wiring_errors(workflow_text, "test")
+    sync_commands = _locked_sync_commands(job)
+    if sync_commands != ["uv sync --locked"]:
+        errors.append(
+            "the test job must install dependencies with exactly "
+            f"'uv sync --locked' (found {sync_commands!r})"
+        )
+    env_step = _step_block(workflow_text, "Set up environment")
+    if env_step is None or not re.search(
+        r"(?m)^[ \t]*run:[ \t]*cp \.env\.example \.env[ \t]*$", env_step
+    ):
+        errors.append(
+            "the test job must keep the 'Set up environment' step copying "
+            ".env.example to .env"
+        )
+    deploy_step = _step_block(
+        workflow_text,
+        "Django deploy checks (production settings, fail on warning)",
+    )
+    if deploy_step is None:
+        errors.append(
+            "the test job must keep the Django deploy-check step"
+        )
+    else:
+        if not re.search(
+            r"(?m)^[ \t]*DJANGO_SETTINGS_MODULE:[ \t]*"
+            r"config\.settings\.ci[ \t]*$",
+            deploy_step,
+        ):
+            errors.append(
+                "the deploy-check step must run under config.settings.ci"
+            )
+        if not re.search(r"(?m)^[ \t]*SECRET_KEY:[ \t]*\S", deploy_step):
+            errors.append(
+                "the deploy-check step must keep an explicit SECRET_KEY env"
+            )
+        if not re.search(
+            r"(?m)^[ \t]*run:[ \t]*uv run --locked python manage\.py "
+            r"check --deploy --fail-level WARNING[ \t]*$",
+            deploy_step,
+        ):
+            errors.append(
+                "the deploy-check step must run "
+                "'uv run --locked python manage.py check --deploy "
+                "--fail-level WARNING'"
+            )
+    migrations_step = _step_block(
+        workflow_text, "Manage check (missing migrations)"
+    )
+    if migrations_step is None:
+        errors.append(
+            "the test job must keep the missing-migrations check step"
+        )
+    else:
+        if not re.search(
+            r"(?m)^[ \t]*SECRET_KEY:[ \t]*\S", migrations_step
+        ):
+            errors.append(
+                "the missing-migrations step must keep an explicit "
+                "SECRET_KEY env"
+            )
+        if not re.search(
+            r"(?m)^[ \t]*run:[ \t]*uv run --locked python manage\.py "
+            r"makemigrations --check --dry-run[ \t]*$",
+            migrations_step,
+        ):
+            errors.append(
+                "the missing-migrations step must run "
+                "'uv run --locked python manage.py makemigrations --check "
+                "--dry-run'"
+            )
+    pytest_step = _step_block(workflow_text, "Run tests (pytest)")
+    if pytest_step is None:
+        errors.append("the test job must keep the pytest step")
+    else:
+        if not re.search(
+            r"(?m)^[ \t]*run:[ \t]*\|[ \t]*\n"
+            r"[ \t]+uv run --locked pytest -v \\[ \t]*$",
+            pytest_step,
+        ):
+            errors.append(
+                "the pytest step must run 'uv run --locked pytest -v' "
+                "in locked mode"
+            )
+        for module in SCOPED_COV_MODULES:
+            if not re.search(
+                r"(?m)^[ \t]+--cov="
+                + re.escape(module)
+                + r"[ \t]*\\?[ \t]*$",
+                pytest_step,
+            ):
+                errors.append(
+                    f"the pytest step must measure --cov={module} through "
+                    "locked uv"
+                )
+        if not re.search(
+            r"(?m)^[ \t]+--cov-report=term-missing[ \t]*\\?[ \t]*$",
+            pytest_step,
+        ):
+            errors.append(
+                "the pytest step must keep --cov-report=term-missing"
+            )
+        threshold = re.search(
+            r"(?m)^[ \t]+--cov-fail-under=(\d+)[ \t]*$", pytest_step
+        )
+        if threshold is None:
+            errors.append(
+                "the pytest step must keep a --cov-fail-under threshold"
+            )
+        elif int(threshold.group(1)) != 90:
+            errors.append(
+                "the pytest step must keep --cov-fail-under=90"
+            )
+    return errors
+
+
 def _typecheck_job_errors(workflow_text):
-    """Return violations of the blocking ty typecheck-job wiring."""
+    """Return violations of the blocking uv ty typecheck-job wiring."""
     job = _job_block(workflow_text, "typecheck")
     if not job:
         return [".github/workflows/deploy.yml must define a typecheck job"]
-    errors = []
-    install_re = re.compile(
-        r"(?m)^[ \t]*(?:run:[ \t]*)?pip install -r "
-        r"requirements/development\.txt[ \t]*$"
-    )
-    run_re = re.compile(r"(?m)^[ \t]*run:[ \t]*ty check[ \t]*$")
-    install_match = install_re.search(job)
-    if install_match is None:
+    errors = _uv_wiring_errors(workflow_text, "typecheck")
+    sync_commands = _locked_sync_commands(job)
+    if sync_commands != ["uv sync --locked"]:
         errors.append(
-            "the typecheck job must install requirements/development.txt"
+            "the typecheck job must sync the locked dev environment with "
+            f"exactly 'uv sync --locked' (found {sync_commands!r})"
         )
-    run_match = run_re.search(job)
+    run_match = re.search(
+        r"(?m)^[ \t]*run:[ \t]*uv run --locked ty check[ \t]*$", job
+    )
     if run_match is None:
         errors.append(
-            "the typecheck job must run a blocking 'ty check' step"
+            "the typecheck job must run a blocking "
+            "'uv run --locked ty check' step"
         )
-    elif install_match is not None and install_match.start() > run_match.start():
+    if re.search(r"(?m)^[ \t]*run:[ \t]*ty check[ \t]*$", job):
         errors.append(
-            "the typecheck job must install development requirements before "
-            "running ty check"
+            "the typecheck job must not keep an unlocked ty command"
+        )
+    sync_match = re.search(
+        r"(?m)^[ \t]*run:[ \t]*uv sync --locked[ \t]*$", job
+    )
+    if (
+        sync_match is not None
+        and run_match is not None
+        and sync_match.start() > run_match.start()
+    ):
+        errors.append(
+            "the typecheck job must sync dependencies before running ty check"
         )
     if re.search(r"continue-on-error[ \t]*:[ \t]*true", job):
         errors.append(
@@ -672,6 +976,53 @@ def _typecheck_job_errors(workflow_text):
                     errors.append(
                         f"the build job needs list must include {required}"
                     )
+    return errors
+
+
+def _build_job_errors(workflow_text):
+    """Return violations of the locked uv build-job wiring."""
+    job = _job_block(workflow_text, "build")
+    if not job:
+        return [".github/workflows/deploy.yml must define a build job"]
+    errors = _uv_wiring_errors(workflow_text, "build")
+    expected_sync = "uv sync --locked --no-dev --extra lambda"
+    sync_commands = _locked_sync_commands(job)
+    if sync_commands != [expected_sync]:
+        errors.append(
+            "the build job must install only the locked Lambda ship set with "
+            f"exactly '{expected_sync}' (found {sync_commands!r})"
+        )
+    collect_step = _step_block(workflow_text, "Collect static files")
+    if collect_step is None:
+        errors.append(
+            "the build job must keep the 'Collect static files' step"
+        )
+    else:
+        entries = _step_env_entries(workflow_text, "Collect static files")
+        for env_name in (
+            "SECRET_KEY",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_STORAGE_BUCKET_NAME",
+            "AWS_S3_REGION_NAME",
+        ):
+            if entries is None or env_name not in entries:
+                errors.append(
+                    "the collectstatic step must keep its "
+                    f"{env_name} env entry"
+                )
+        if not re.search(
+            r"(?m)^[ \t]*run:[ \t]*uv run --locked --no-dev --extra lambda "
+            r"python manage\.py collectstatic --noinput[ \t]*$",
+            collect_step,
+        ):
+            errors.append(
+                "the collectstatic step must run through "
+                "'uv run --locked --no-dev --extra lambda python manage.py "
+                "collectstatic --noinput'"
+            )
+    if re.search(r"continue-on-error[ \t]*:[ \t]*true", job):
+        errors.append("build job steps must not set continue-on-error: true")
     return errors
 
 
@@ -1284,6 +1635,388 @@ class UVLocalWorkflowDocsNegativeTests(SimpleTestCase):
                     )
 
 
+class UVWorkflowWiringTests(SimpleTestCase):
+    """Ticket #107: migrated CI jobs run in locked uv environments."""
+
+    def test_workflow_pins_python_314_and_canonical_uv_version(self):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        self.assertRegex(
+            text,
+            r'(?m)^  PYTHON_VERSION:[ \t]*"3\.14"[ \t]*$',
+            'deploy.yml workflow env must keep PYTHON_VERSION: "3.14".',
+        )
+        self.assertRegex(
+            text,
+            r'(?m)^  UV_VERSION:[ \t]*"0\.14\.0"[ \t]*$',
+            "deploy.yml workflow env must pin the canonical "
+            'UV_VERSION: "0.14.0".',
+        )
+        self.assertNotIn(
+            "uv python install",
+            text,
+            "CI must keep Python from setup-python, not uv-managed "
+            "interpreter downloads.",
+        )
+
+    def test_migrated_jobs_use_pinned_uv_setup_without_pip(self):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        for job_name in MIGRATED_UV_JOBS:
+            with self.subTest(job=job_name):
+                self.assertEqual(
+                    _uv_wiring_errors(text, job_name),
+                    [],
+                    f"the {job_name} job must retain setup-python 3.14 and "
+                    "use pinned setup-uv with uv.lock-keyed cache",
+                )
+
+    def test_lint_job_uses_locked_uv_commands(self):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(_lint_job_errors(text), [])
+
+    def test_test_job_uses_locked_uv_commands(self):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(_test_job_errors(text), [])
+
+    def test_typecheck_job_uses_locked_uv_commands(self):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(_typecheck_job_errors(text), [])
+
+    def test_build_job_uses_lambda_only_locked_uv_commands(self):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(_build_job_errors(text), [])
+
+
+class UVWorkflowWiringNegativeTests(SimpleTestCase):
+    """Mutation negatives prove the #107 uv workflow guards are not vacuous."""
+
+    def _assert_mutations_rejected(self, mutations, guard):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        for label, old, new in mutations:
+            with self.subTest(mutation=label):
+                self.assertIn(old, text)
+                mutated = text.replace(old, new)
+                self.assertNotEqual(mutated, text)
+                self.assertTrue(
+                    guard(mutated),
+                    f"uv workflow guard missed mutation: {label}",
+                )
+
+    def test_setup_and_pin_mutations_are_detected(self):
+        def guard(text):
+            return any(
+                _uv_wiring_errors(text, job)
+                for job in MIGRATED_UV_JOBS
+            )
+
+        self._assert_mutations_rejected(
+            (
+                (
+                    "python-version-drift",
+                    '  PYTHON_VERSION: "3.14"',
+                    '  PYTHON_VERSION: "3.12"',
+                ),
+                (
+                    "uv-version-missing",
+                    '  UV_VERSION: "0.14.0"\n',
+                    "",
+                ),
+                (
+                    "uv-version-drift",
+                    '  UV_VERSION: "0.14.0"',
+                    '  UV_VERSION: "0.13.7"',
+                ),
+                (
+                    "setup-uv-action-drift",
+                    f"uses: {SETUP_UV_ACTION}",
+                    "uses: astral-sh/setup-uv@v9",
+                ),
+                (
+                    "setup-python-action-drift",
+                    "uses: actions/setup-python@v6",
+                    "uses: actions/setup-python@v5",
+                ),
+                (
+                    "setup-uv-version-unpinned",
+                    "          version: ${{ env.UV_VERSION }}",
+                    "          version: latest",
+                ),
+                (
+                    "setup-uv-cache-disabled",
+                    "          enable-cache: true",
+                    "          enable-cache: false",
+                ),
+                (
+                    "setup-uv-cache-glob-drift",
+                    "          cache-dependency-glob: uv.lock",
+                    "          cache-dependency-glob: requirements/*.txt",
+                ),
+                (
+                    "uv-managed-interpreter-added",
+                    "        run: uv sync --locked\n",
+                    "        run: |\n"
+                    "          uv python install 3.14\n"
+                    "          uv sync --locked\n",
+                ),
+            ),
+            guard,
+        )
+
+    def test_pip_regression_mutations_are_detected(self):
+        def guard(text):
+            return any(
+                _uv_wiring_errors(text, job)
+                for job in MIGRATED_UV_JOBS
+            )
+
+        self._assert_mutations_rejected(
+            (
+                (
+                    "pip-cache-restored",
+                    "          python-version: "
+                    "${{ env.PYTHON_VERSION }}\n",
+                    "          python-version: "
+                    "${{ env.PYTHON_VERSION }}\n"
+                    "          cache: pip\n",
+                ),
+                (
+                    "cache-dependency-path-restored",
+                    "          python-version: "
+                    "${{ env.PYTHON_VERSION }}\n",
+                    "          python-version: "
+                    "${{ env.PYTHON_VERSION }}\n"
+                    "          cache-dependency-path: "
+                    "requirements/*.txt\n",
+                ),
+                (
+                    "pip-install-restored",
+                    "        run: uv sync --locked\n",
+                    "        run: |\n"
+                    "          python -m pip install --upgrade pip\n"
+                    "          pip install -r "
+                    "requirements/development.txt\n",
+                ),
+            ),
+            guard,
+        )
+
+    def test_lint_job_mutations_are_detected(self):
+        self._assert_mutations_rejected(
+            (
+                (
+                    "ruff-unlocked",
+                    "run: uv run --locked ruff check .",
+                    "run: uv run ruff check .",
+                ),
+                (
+                    "ruff-sync-unlocked",
+                    "        run: uv sync --locked\n",
+                    "        run: uv sync\n",
+                ),
+                (
+                    "ruff-nonblocking-suffix",
+                    "run: uv run --locked ruff check .",
+                    "run: uv run --locked ruff check . || true",
+                ),
+                (
+                    "ruff-continue-on-error",
+                    "        run: uv run --locked ruff check .",
+                    "        continue-on-error: true\n"
+                    "        run: uv run --locked ruff check .",
+                ),
+                (
+                    "cfn-lint-unlocked",
+                    "run: uv run --locked cfn-lint template.yaml "
+                    "edge-template.yaml",
+                    "run: uv run cfn-lint template.yaml "
+                    "edge-template.yaml",
+                ),
+                (
+                    "cfn-lint-dropped",
+                    "run: uv run --locked cfn-lint template.yaml "
+                    "edge-template.yaml",
+                    "run: echo skipped",
+                ),
+            ),
+            _lint_job_errors,
+        )
+
+    def test_test_job_mutations_are_detected(self):
+        deploy_run = (
+            "run: uv run --locked python manage.py check --deploy "
+            "--fail-level WARNING"
+        )
+        migrations_run = (
+            "run: uv run --locked python manage.py makemigrations "
+            "--check --dry-run"
+        )
+        pytest_run = "          uv run --locked pytest -v \\\n"
+        self._assert_mutations_rejected(
+            (
+                (
+                    "sync-unlocked",
+                    "        run: uv sync --locked\n",
+                    "        run: uv sync\n",
+                ),
+                (
+                    "env-setup-removed",
+                    "run: cp .env.example .env",
+                    "run: true",
+                ),
+                (
+                    "deploy-check-not-uv",
+                    deploy_run,
+                    "run: python manage.py check --deploy "
+                    "--fail-level WARNING",
+                ),
+                (
+                    "deploy-check-unlocked-uv",
+                    deploy_run,
+                    "run: uv run python manage.py check --deploy "
+                    "--fail-level WARNING",
+                ),
+                (
+                    "deploy-settings-wrong",
+                    "DJANGO_SETTINGS_MODULE: config.settings.ci",
+                    "DJANGO_SETTINGS_MODULE: config.settings.development",
+                ),
+                (
+                    "deploy-secret-key-removed",
+                    "          DJANGO_SETTINGS_MODULE: "
+                    "config.settings.ci\n"
+                    "          SECRET_KEY: "
+                    "ci-only-insecure-key-0123456789-abcdefghij-"
+                    "ABCDEFGHIJ-xyz\n"
+                    "        run: uv run --locked python manage.py check "
+                    "--deploy --fail-level WARNING",
+                    "          DJANGO_SETTINGS_MODULE: "
+                    "config.settings.ci\n"
+                    "        run: uv run --locked python manage.py check "
+                    "--deploy --fail-level WARNING",
+                ),
+                (
+                    "migrations-not-uv",
+                    migrations_run,
+                    "run: python manage.py makemigrations --check "
+                    "--dry-run",
+                ),
+                (
+                    "migrations-secret-key-removed",
+                    "        env:\n"
+                    "          SECRET_KEY: "
+                    "ci-only-insecure-key-0123456789-abcdefghij-"
+                    "ABCDEFGHIJ-xyz\n"
+                    "        run: uv run --locked python manage.py "
+                    "makemigrations --check --dry-run",
+                    "        run: uv run --locked python manage.py "
+                    "makemigrations --check --dry-run",
+                ),
+                (
+                    "pytest-not-uv",
+                    pytest_run,
+                    "          pytest -v \\\n",
+                ),
+                (
+                    "pytest-unlocked-uv",
+                    "uv run --locked pytest -v",
+                    "uv run pytest -v",
+                ),
+                (
+                    "coverage-module-dropped",
+                    "            --cov=hplc_simulator.exceptions \\\n",
+                    "",
+                ),
+                (
+                    "coverage-threshold-drift",
+                    "--cov-fail-under=90",
+                    "--cov-fail-under=80",
+                ),
+            ),
+            _test_job_errors,
+        )
+
+    def test_build_job_mutations_are_detected(self):
+        sync_run = (
+            "        run: uv sync --locked --no-dev --extra lambda\n"
+        )
+        collect_run = (
+            "run: uv run --locked --no-dev --extra lambda python manage.py "
+            "collectstatic --noinput"
+        )
+        self._assert_mutations_rejected(
+            (
+                (
+                    "build-sync-includes-dev",
+                    sync_run,
+                    "        run: uv sync --locked --extra lambda\n",
+                ),
+                (
+                    "build-sync-all-extras",
+                    sync_run,
+                    "        run: uv sync --locked --all-extras\n",
+                ),
+                (
+                    "build-sync-drops-lambda",
+                    sync_run,
+                    "        run: uv sync --locked --no-dev\n",
+                ),
+                (
+                    "build-sync-unlocked",
+                    sync_run,
+                    "        run: uv sync --no-dev --extra lambda\n",
+                ),
+                (
+                    "build-sync-pip-restored",
+                    sync_run,
+                    "        run: pip install -r "
+                    "requirements/requirements-lambda.txt\n",
+                ),
+                (
+                    "collectstatic-not-uv",
+                    collect_run,
+                    "run: python manage.py collectstatic --noinput",
+                ),
+                (
+                    "collectstatic-unlocked",
+                    collect_run,
+                    "run: uv run python manage.py collectstatic --noinput",
+                ),
+                (
+                    "collectstatic-drops-no-dev",
+                    collect_run,
+                    "run: uv run --locked --extra lambda python manage.py "
+                    "collectstatic --noinput",
+                ),
+                (
+                    "collectstatic-production-extra",
+                    collect_run,
+                    "run: uv run --locked --no-dev --extra production "
+                    "python manage.py collectstatic --noinput",
+                ),
+                (
+                    "collectstatic-secret-key-removed",
+                    "          SECRET_KEY: "
+                    "${{ secrets.DJANGO_SECRET_KEY }}\n",
+                    "",
+                ),
+                (
+                    "collectstatic-aws-env-removed",
+                    "          AWS_STORAGE_BUCKET_NAME: "
+                    "${{ secrets.AWS_STORAGE_BUCKET_NAME }}\n",
+                    "",
+                ),
+                (
+                    "collectstatic-continue-on-error",
+                    "        run: uv run --locked --no-dev --extra lambda "
+                    "python manage.py collectstatic --noinput",
+                    "        continue-on-error: true\n"
+                    "        run: uv run --locked --no-dev --extra lambda "
+                    "python manage.py collectstatic --noinput",
+                ),
+            ),
+            _build_job_errors,
+        )
+
+
 class CoverageGateWiringTests(SimpleTestCase):
     """R007: the CI test job fails below the scoped coverage threshold."""
 
@@ -1822,24 +2555,39 @@ class TyTypecheckGateNegativeTests(SimpleTestCase):
         mutations = (
             (
                 "skip-ty-command",
-                "run: ty check",
-                "run: echo ty check",
+                "run: uv run --locked ty check",
+                "run: echo uv run --locked ty check",
             ),
             (
                 "nonblocking-suffix",
-                "run: ty check",
-                "run: ty check || true",
+                "run: uv run --locked ty check",
+                "run: uv run --locked ty check || true",
+            ),
+            (
+                "unlocked-ty",
+                "run: uv run --locked ty check",
+                "run: uv run ty check",
             ),
             (
                 "continue-on-error",
-                "        run: ty check",
+                "        run: uv run --locked ty check",
                 "        continue-on-error: true\n"
-                "        run: ty check",
+                "        run: uv run --locked ty check",
+            ),
+            (
+                "missing-dev-sync",
+                "        run: uv sync --locked\n\n"
+                "      - name: Typecheck (ty)",
+                "        run: uv sync --no-dev\n\n"
+                "      - name: Typecheck (ty)",
             ),
             (
                 "missing-dev-requirements",
-                "pip install -r requirements/development.txt",
-                "pip install -r requirements/base.txt",
+                "        run: uv sync --locked\n\n"
+                "      - name: Typecheck (ty)",
+                "        run: pip install -r "
+                "requirements/development.txt\n\n"
+                "      - name: Typecheck (ty)",
             ),
             (
                 "build-drops-typecheck",
@@ -2027,7 +2775,7 @@ class RuffLintGateNegativeTests(SimpleTestCase):
     def test_flake8_step_reintroduction_is_rejected(self):
         text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
         mutated = text.replace(
-            "run: ruff check .",
+            "run: uv run --locked ruff check .",
             "run: flake8 .",
             1,
         )
@@ -2037,8 +2785,8 @@ class RuffLintGateNegativeTests(SimpleTestCase):
     def test_flake8_step_added_alongside_ruff_is_rejected(self):
         text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
         mutated = text.replace(
-            "run: ruff check .",
-            "run: ruff check .\n"
+            "run: uv run --locked ruff check .",
+            "run: uv run --locked ruff check .\n"
             "      - name: Lint (Flake8)\n"
             "        run: flake8 .",
             1,
@@ -2051,8 +2799,8 @@ class RuffLintGateNegativeTests(SimpleTestCase):
         for suffix in (" || true", " || exit 0"):
             with self.subTest(suffix=suffix):
                 mutated = text.replace(
-                    "run: ruff check .",
-                    "run: ruff check ." + suffix,
+                    "run: uv run --locked ruff check .",
+                    "run: uv run --locked ruff check ." + suffix,
                     1,
                 )
                 self.assertNotEqual(mutated, text)
@@ -2061,9 +2809,9 @@ class RuffLintGateNegativeTests(SimpleTestCase):
     def test_continue_on_error_ruff_step_is_rejected(self):
         text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
         mutated = text.replace(
-            "        run: ruff check .",
+            "        run: uv run --locked ruff check .",
             "        continue-on-error: true\n"
-            "        run: ruff check .",
+            "        run: uv run --locked ruff check .",
             1,
         )
         self.assertNotEqual(mutated, text)
@@ -2072,7 +2820,7 @@ class RuffLintGateNegativeTests(SimpleTestCase):
     def test_cfn_lint_removal_is_rejected(self):
         text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
         mutated = text.replace(
-            "run: cfn-lint template.yaml edge-template.yaml",
+            "run: uv run --locked cfn-lint template.yaml edge-template.yaml",
             "run: echo skipped",
             1,
         )
@@ -2250,10 +2998,10 @@ class PreCommitHooksNegativeTests(SimpleTestCase):
     def test_workflow_precommit_reference_is_rejected(self):
         text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
         mutated = text.replace(
-            "run: ruff check .",
+            "run: uv run --locked ruff check .",
             "run: pre-commit run --all-files\n"
             "      - name: Lint (ruff)\n"
-            "        run: ruff check .",
+            "        run: uv run --locked ruff check .",
             1,
         )
         self.assertNotEqual(mutated, text)
