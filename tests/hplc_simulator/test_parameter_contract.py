@@ -13,6 +13,9 @@ from django.test import SimpleTestCase
 
 from hplc_simulator import legacy_operation_messages as legacy
 from hplc_simulator import parameter_contract as contract
+from tests.hplc_simulator.contract_expectations import (
+    expected_browser_contract,
+)
 
 
 class TestContractConstants(SimpleTestCase):
@@ -414,6 +417,24 @@ class TestContractStoredMetadata(SimpleTestCase):
                 assert issues[0].path == ('operation_config', field)
                 assert issues[0].message == message
 
+    def test_legacy_bound_messages_derive_from_supplied_bounds(self):
+        bounds = {
+            'temperature_c': (25, 85),
+            'injection_volume_ul': (2, 20),
+        }
+        assert legacy.legacy_operation_message(
+            'temperature_c', 'min_value', 10, operation_bounds=bounds
+        ) == 'Temperature must be 25-85 C'
+        assert legacy.legacy_operation_message(
+            'temperature_c', 'max_value', 90, operation_bounds=bounds
+        ) == 'Temperature must be 25-85 C'
+        assert legacy.legacy_operation_message(
+            'injection_volume_ul', 'min_value', 1, operation_bounds=bounds
+        ) == 'Injection volume must be 2-20 uL'
+        assert legacy.legacy_operation_message(
+            'injection_volume_ul', 'max_value', 21, operation_bounds=bounds
+        ) == 'Injection volume must be 2-20 uL'
+
     def test_new_operation_bound_checks_retained(self):
         cases = [
             ({'flow_rate_ml_min': 0.05}, 'flow_rate_ml_min',
@@ -565,101 +586,9 @@ class TestContractBrowserExport(SimpleTestCase):
 
     def test_browser_contract_data(self):
         data = contract.get_browser_contract()
-        assert data['chemistries'] == ['C18', 'C8', 'C4', 'Phenyl']
-        assert data['standard_column_sizes'] == {
-            'length_mm': [50, 100, 150, 250],
-            'id_mm': [2.1, 3.0, 4.6],
-            'particle_size_um': [1.8, 3.0, 5.0],
-        }
-        assert data['bounds']['column']['length_mm'] == {
-            'min': 50, 'max': 250,
-        }
-        assert data['bounds']['mobile_phase']['ph'] == {
-            'min': 2.0, 'max': 8.0,
-        }
-        assert data['bounds']['operation']['flow_rate_ml_min'] == {
-            'min': 0.1, 'max': 5.0,
-        }
-        assert data['defaults']['column'] == {
-            'chemistry': 'C18',
-            'length_mm': 150,
-            'id_mm': 4.6,
-            'particle_size_um': 5.0,
-        }
-        assert data['defaults']['mobile_phase'] == (
-            contract.MOBILE_PHASE_DEFAULTS
-        )
-        assert data['defaults']['operation'] == (
-            contract.OPERATION_DEFAULTS
-        )
-        rules = data['rules']
-        assert 'chemistries' not in rules
-        assert 'supported_chemistries' not in rules
-        assert rules['ordering'] == {
-            'kind': 'compare',
-            'left_field': 'end_b',
-            'operator': '<',
-            'right_field': 'start_b',
-            'error_field': 'end_b',
-            'message_key': 'end_b_before_start_b',
-        }
-        assert rules['chemistry'] == {
-            'kind': 'chemistry',
-            'field': 'column_chemistry',
-            'operator': 'not_in',
-            'whitelist_key': 'chemistries',
-            'availability_key': 'available_columns',
-            'error_field': 'column_chemistry',
-            'unsupported_message_key': 'unsupported_chemistry',
-            'unavailable_message_key': 'unavailable_chemistry',
-            'message_values': {'chemistry': 'column_chemistry'},
-        }
-        assert rules['silica_ph'] == {
-            'kind': 'threshold',
-            'field': 'ph',
-            'operator': '>',
-            'threshold': 7.5,
-            'guard_field': 'column_chemistry',
-            'guard_operator': 'in',
-            'guard_values': ['C18', 'C8', 'C4'],
-            'error_field': 'ph',
-            'message_key': 'silica_ph_exceeded',
-            'message_values': {
-                'ph': 'ph',
-                'chemistry': 'column_chemistry',
-            },
-        }
-        assert rules['pressure_warning'] == {
-            'kind': 'pressure_warning',
-            'field': 'particle_size_um',
-            'operator': '<',
-            'threshold': 2.0,
-            'limit_field': 'max_pressure_bar',
-            'default_limit': 400,
-            'error_field': 'pressure_warning',
-            'message_key': 'pressure_warning',
-            'message_values': {
-                'pressure': 'pressure',
-                'limit': 'limit',
-            },
-        }
-        assert rules['messages'] == {
-            'invalid_number': 'A valid number is required.',
-            'bound_range': '{label} must be {min}-{max}',
-            'end_b_before_start_b': 'End B% must be >= Start B%',
-            'unsupported_chemistry': (
-                'Unsupported column chemistry {chemistry}'
-            ),
-            'unavailable_chemistry': (
-                'Column chemistry {chemistry} is not available for this level'
-            ),
-            'silica_ph_exceeded': (
-                'pH {ph} may damage {chemistry} silica columns'
-            ),
-            'pressure_warning': (
-                'Estimated pressure {pressure} bar exceeds {limit} bar limit'
-            ),
-        }
+        assert data == expected_browser_contract()
+        assert 'chemistries' not in data['rules']
+        assert 'supported_chemistries' not in data['rules']
 
     def test_browser_contract_is_json_serializable_and_isolated(self):
         import json

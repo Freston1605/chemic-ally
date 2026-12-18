@@ -7,6 +7,10 @@ from html.parser import HTMLParser
 from django.test import Client, SimpleTestCase
 from django.urls import reverse
 
+from tests.hplc_simulator.contract_expectations import (
+    expected_browser_contract,
+)
+
 
 class _PageElements(HTMLParser):
     """Collect inputs and label text from rendered HTML with stdlib only."""
@@ -77,107 +81,9 @@ class TestSimulatorPageParameterContract(SimpleTestCase):
         assert response.status_code == 200
         contract = _rendered_contract(response)
 
-        assert contract['chemistries'] == ['C18', 'C8', 'C4', 'Phenyl']
-        assert contract['bounds']['column'] == {
-            'length_mm': {'min': 50, 'max': 250},
-            'id_mm': {'min': 2.1, 'max': 4.6},
-            'particle_size_um': {'min': 1.8, 'max': 5.0},
-        }
-        assert contract['bounds']['mobile_phase'] == {
-            'start_b': {'min': 0, 'max': 100},
-            'end_b': {'min': 0, 'max': 100},
-            'ramp_time': {'min': 0.5, 'max': 60},
-            'ph': {'min': 2.0, 'max': 8.0},
-            'buffer_concentration_mm': {'min': 1, 'max': 100},
-        }
-        assert contract['bounds']['operation'] == {
-            'flow_rate_ml_min': {'min': 0.1, 'max': 5.0},
-            'temperature_c': {'min': 20, 'max': 80},
-            'injection_volume_ul': {'min': 1, 'max': 100},
-            'dwell_time_min': {'min': 0.1, 'max': 10.0},
-        }
-        assert contract['standard_column_sizes'] == {
-            'length_mm': [50, 100, 150, 250],
-            'id_mm': [2.1, 3.0, 4.6],
-            'particle_size_um': [1.8, 3.0, 5.0],
-        }
-        assert contract['defaults']['column'] == {
-            'chemistry': 'C18',
-            'length_mm': 150,
-            'id_mm': 4.6,
-            'particle_size_um': 5.0,
-        }
-        assert contract['defaults']['mobile_phase']['start_b'] == 5
-        assert contract['defaults']['mobile_phase']['end_b'] == 95
-        assert contract['defaults']['operation']['flow_rate_ml_min'] == 1.0
-        rules = contract['rules']
-        assert 'chemistries' not in rules
-        assert 'supported_chemistries' not in rules
-        assert rules['ordering'] == {
-            'kind': 'compare',
-            'left_field': 'end_b',
-            'operator': '<',
-            'right_field': 'start_b',
-            'error_field': 'end_b',
-            'message_key': 'end_b_before_start_b',
-        }
-        assert rules['chemistry'] == {
-            'kind': 'chemistry',
-            'field': 'column_chemistry',
-            'operator': 'not_in',
-            'whitelist_key': 'chemistries',
-            'availability_key': 'available_columns',
-            'error_field': 'column_chemistry',
-            'unsupported_message_key': 'unsupported_chemistry',
-            'unavailable_message_key': 'unavailable_chemistry',
-            'message_values': {'chemistry': 'column_chemistry'},
-        }
-        assert rules['silica_ph'] == {
-            'kind': 'threshold',
-            'field': 'ph',
-            'operator': '>',
-            'threshold': 7.5,
-            'guard_field': 'column_chemistry',
-            'guard_operator': 'in',
-            'guard_values': ['C18', 'C8', 'C4'],
-            'error_field': 'ph',
-            'message_key': 'silica_ph_exceeded',
-            'message_values': {
-                'ph': 'ph',
-                'chemistry': 'column_chemistry',
-            },
-        }
-        assert rules['pressure_warning'] == {
-            'kind': 'pressure_warning',
-            'field': 'particle_size_um',
-            'operator': '<',
-            'threshold': 2.0,
-            'limit_field': 'max_pressure_bar',
-            'default_limit': 400,
-            'error_field': 'pressure_warning',
-            'message_key': 'pressure_warning',
-            'message_values': {
-                'pressure': 'pressure',
-                'limit': 'limit',
-            },
-        }
-        assert rules['messages'] == {
-            'invalid_number': 'A valid number is required.',
-            'bound_range': '{label} must be {min}-{max}',
-            'end_b_before_start_b': 'End B% must be >= Start B%',
-            'unsupported_chemistry': (
-                'Unsupported column chemistry {chemistry}'
-            ),
-            'unavailable_chemistry': (
-                'Column chemistry {chemistry} is not available for this level'
-            ),
-            'silica_ph_exceeded': (
-                'pH {ph} may damage {chemistry} silica columns'
-            ),
-            'pressure_warning': (
-                'Estimated pressure {pressure} bar exceeds {limit} bar limit'
-            ),
-        }
+        assert contract == expected_browser_contract()
+        assert 'chemistries' not in contract['rules']
+        assert 'supported_chemistries' not in contract['rules']
 
     def test_snap_checkbox_is_labelled_and_checked_by_default(self):
         response = Client().get(_simulator_url())

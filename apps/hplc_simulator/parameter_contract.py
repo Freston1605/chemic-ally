@@ -92,6 +92,76 @@ BROWSER_MESSAGE_TEMPLATES: dict[str, str] = {
 
 _AVAILABLE_COLUMNS_UNSPECIFIED = object()
 
+_RULE_OPERATORS: dict[str, Callable[[Any, Any], bool]] = {
+    '<': lambda left, right: left < right,
+    '>': lambda left, right: left > right,
+    'in': lambda left, right: left in right,
+    'not_in': lambda left, right: left not in right,
+}
+
+# Single rule descriptors shared by Python validators and the browser export.
+# Keys starting with "_" are Python-only implementation details and are
+# stripped by _browser_rules().
+ORDERING_RULE: dict[str, Any] = {
+    'kind': 'compare',
+    'left_field': 'end_b',
+    'operator': '<',
+    'right_field': 'start_b',
+    'error_field': 'end_b',
+    'message_key': 'end_b_before_start_b',
+}
+CHEMISTRY_RULE: dict[str, Any] = {
+    'kind': 'chemistry',
+    'field': 'column_chemistry',
+    'operator': 'not_in',
+    'whitelist_key': 'chemistries',
+    'availability_key': 'available_columns',
+    'error_field': 'column_chemistry',
+    'unsupported_message_key': 'unsupported_chemistry',
+    'unavailable_message_key': 'unavailable_chemistry',
+    'message_values': {'chemistry': 'column_chemistry'},
+    '_issue_field': 'chemistry',
+    '_unknown_code': 'unknown_chemistry',
+}
+SILICA_PH_RULE: dict[str, Any] = {
+    'kind': 'threshold',
+    'field': 'ph',
+    'operator': '>',
+    'threshold': SILICA_PH_MAX,
+    'guard_field': 'column_chemistry',
+    'guard_operator': 'in',
+    'guard_values': SILICA_COLUMN_CHEMISTRIES,
+    'error_field': 'ph',
+    'message_key': 'silica_ph_exceeded',
+    'message_values': {
+        'ph': 'ph',
+        'chemistry': 'column_chemistry',
+    },
+    '_guard_source_field': 'chemistry',
+}
+PRESSURE_WARNING_RULE: dict[str, Any] = {
+    'kind': 'pressure_warning',
+    'field': 'particle_size_um',
+    'operator': '<',
+    'threshold': PARTICLE_SIZE_WARNING_BELOW_UM,
+    'limit_field': 'max_pressure_bar',
+    'default_limit': 400,
+    'error_field': 'pressure_warning',
+    'message_key': 'pressure_warning',
+    'message_values': {
+        'pressure': 'pressure',
+        'limit': 'limit',
+    },
+}
+
+
+def _matches_rule_operator(
+    operator_name: str,
+    left: Any,
+    right: Any,
+) -> bool:
+    return _RULE_OPERATORS[operator_name](left, right)
+
 
 @dataclass(frozen=True)
 class ValidationIssue:
@@ -147,17 +217,19 @@ def validate_mobile_phase(
 ) -> list[ValidationIssue]:
     """Validate present mobile-phase fields and cross-field ordering."""
     issues = _validate_numeric_group(data, MOBILE_PHASE_BOUNDS, prefix)
-    start_b = data.get('start_b')
-    end_b = data.get('end_b')
+    rule = ORDERING_RULE
+    start_b = data.get(rule['right_field'])
+    end_b = data.get(rule['left_field'])
     if (
         is_finite_number(start_b)
         and is_finite_number(end_b)
-        and end_b < start_b
+        and _matches_rule_operator(rule['operator'], end_b, start_b)
     ):
         issues.append(ValidationIssue(
-            prefix + ('end_b',),
-            'end_b must be greater than or equal to start_b',
-            'end_b_before_start_b',
+            prefix + (rule['error_field'],),
+            f"{rule['left_field']} must be greater than or equal to "
+            f"{rule['right_field']}",
+            rule['message_key'],
         ))
     return issues
 
@@ -182,12 +254,17 @@ def validate_column_availability(
     Missing or malformed available columns normalize to an empty set, so no
     chemistry is considered available for that Level.
     """
-    if chemistry in normalize_available_columns(available_columns):
+    rule = CHEMISTRY_RULE
+    if not _matches_rule_operator(
+        rule['operator'],
+        chemistry,
+        normalize_available_columns(available_columns),
+    ):
         return []
     return [ValidationIssue(
-        prefix + ('chemistry',),
+        prefix + (rule['_issue_field'],),
         f'Column chemistry {chemistry} is not available for this level',
-        'unavailable_chemistry',
+        rule['unavailable_message_key'],
     )]
 
 
@@ -203,20 +280,23 @@ def validate_column_chemistry(
     any value, including ``None`` for an absent or malformed Level list, runs
     availability validation.
     """
-    path = prefix + ('chemistry',)
+    rule = CHEMISTRY_RULE
+    path = prefix + (rule['_issue_field'],)
     if chemistry in UNSUPPORTED_COLUMN_CHEMISTRIES:
         return [ValidationIssue(
             path,
             f'{chemistry} retention model is not implemented. '
             'Only reversed-phase (C18, C8, C4, Phenyl) is supported.',
-            'unsupported_chemistry',
+            rule['unsupported_message_key'],
         )]
-    if chemistry not in COLUMN_CHEMISTRIES:
+    if _matches_rule_operator(
+        rule['operator'], chemistry, COLUMN_CHEMISTRIES
+    ):
         return [ValidationIssue(
             path,
             f"Unsupported column chemistry {chemistry!r}. "
             'Choose from C18, C8, C4, Phenyl.',
-            'unknown_chemistry',
+            rule['_unknown_code'],
         )]
     if available_columns is not _AVAILABLE_COLUMNS_UNSPECIFIED:
         return validate_column_availability(
@@ -258,17 +338,18 @@ def _validate_stored_operation(
     *,
     prefix: tuple[str, ...],
 ) -> list[ValidationIssue]:
-    messages = []
+    translated_issues: list[ValidationIssue] = []
     for issue in validate_operation(data, prefix=prefix):
         field = issue.path[-1]
         legacy_message = legacy_operation_message(
             field,
             issue.code,
             data.get(field),
+            operation_bounds=OPERATION_BOUNDS,
         )
         message = legacy_message if legacy_message is not None else issue.message
-        messages.append(ValidationIssue(issue.path, message, issue.code))
-    return messages
+        translated_issues.append(ValidationIssue(issue.path, message, issue.code))
+    return translated_issues
 
 
 def validate_silica_ph(
@@ -278,19 +359,22 @@ def validate_silica_ph(
     mobile_prefix: tuple[str, ...] = ('mobile_phase',),
 ) -> list[ValidationIssue]:
     """Apply the silica pH safety rule when both inputs are present."""
-    ph = mobile_phase.get('ph')
-    chemistry = column.get('chemistry')
+    rule = SILICA_PH_RULE
+    ph = mobile_phase.get(rule['field'])
+    chemistry = column.get(rule['_guard_source_field'])
     if (
         not is_finite_number(ph)
-        or chemistry not in SILICA_COLUMN_CHEMISTRIES
-        or ph <= SILICA_PH_MAX
+        or not _matches_rule_operator(
+            rule['guard_operator'], chemistry, rule['guard_values']
+        )
+        or not _matches_rule_operator(rule['operator'], ph, rule['threshold'])
     ):
         return []
     return [ValidationIssue(
-        mobile_prefix + ('ph',),
+        mobile_prefix + (rule['error_field'],),
         f'pH {ph} exceeds safe range for {chemistry} '
-        'silica columns (max ~7.5)',
-        'silica_ph_exceeded',
+        f"silica columns (max ~{rule['threshold']})",
+        rule['message_key'],
     )]
 
 
@@ -415,58 +499,29 @@ def build_operation_config(data: Mapping[str, Any]):
     )
 
 
+def _browser_rule(rule: Mapping[str, Any]) -> dict[str, Any]:
+    """Return an isolated browser copy of one rule descriptor."""
+    exported: dict[str, Any] = {}
+    for key, value in rule.items():
+        if key.startswith('_'):
+            continue
+        if isinstance(value, tuple):
+            exported[key] = list(value)
+        elif isinstance(value, Mapping):
+            exported[key] = dict(value)
+        else:
+            exported[key] = value
+    return exported
+
+
 def _browser_rules() -> dict[str, Any]:
     """Return declarative browser validation rules and message templates."""
     return {
         'messages': dict(BROWSER_MESSAGE_TEMPLATES),
-        'ordering': {
-            'kind': 'compare',
-            'left_field': 'end_b',
-            'operator': '<',
-            'right_field': 'start_b',
-            'error_field': 'end_b',
-            'message_key': 'end_b_before_start_b',
-        },
-        'chemistry': {
-            'kind': 'chemistry',
-            'field': 'column_chemistry',
-            'operator': 'not_in',
-            'whitelist_key': 'chemistries',
-            'availability_key': 'available_columns',
-            'error_field': 'column_chemistry',
-            'unsupported_message_key': 'unsupported_chemistry',
-            'unavailable_message_key': 'unavailable_chemistry',
-            'message_values': {'chemistry': 'column_chemistry'},
-        },
-        'silica_ph': {
-            'kind': 'threshold',
-            'field': 'ph',
-            'operator': '>',
-            'threshold': SILICA_PH_MAX,
-            'guard_field': 'column_chemistry',
-            'guard_operator': 'in',
-            'guard_values': list(SILICA_COLUMN_CHEMISTRIES),
-            'error_field': 'ph',
-            'message_key': 'silica_ph_exceeded',
-            'message_values': {
-                'ph': 'ph',
-                'chemistry': 'column_chemistry',
-            },
-        },
-        'pressure_warning': {
-            'kind': 'pressure_warning',
-            'field': 'particle_size_um',
-            'operator': '<',
-            'threshold': PARTICLE_SIZE_WARNING_BELOW_UM,
-            'limit_field': 'max_pressure_bar',
-            'default_limit': 400,
-            'error_field': 'pressure_warning',
-            'message_key': 'pressure_warning',
-            'message_values': {
-                'pressure': 'pressure',
-                'limit': 'limit',
-            },
-        },
+        'ordering': _browser_rule(ORDERING_RULE),
+        'chemistry': _browser_rule(CHEMISTRY_RULE),
+        'silica_ph': _browser_rule(SILICA_PH_RULE),
+        'pressure_warning': _browser_rule(PRESSURE_WARNING_RULE),
     }
 
 

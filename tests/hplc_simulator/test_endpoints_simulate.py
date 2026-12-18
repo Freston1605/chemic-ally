@@ -23,9 +23,12 @@ from django.test import TestCase
 from django.urls import reverse
 from rest_framework.test import APIClient
 
-from hplc_simulator.models import Analyte, Level
 from hplc_simulator.simulation.scoring import evaluate_run
 from hplc_simulator.tokens import verify_result_token
+from tests.hplc_simulator.factories import (
+    create_simulate_level,
+    simulate_payload,
+)
 
 
 RESPONSE_KEYS = [
@@ -238,72 +241,10 @@ class TestSimulateEndpointParameterContract(TestCase):
 
     def setUp(self):
         self.client = APIClient()
-        self.api_level_with_analytes = Level.objects.create(
-            name='API Simulate Level',
-            slug='api-level-simulate',
-            description='Active level with analytes for simulate tests',
-            difficulty='intermediate',
-            available_columns=['C18'],
-            max_pressure_bar=400.0,
-            base_points=10000.0,
-            is_active=True,
+        self.api_level_with_analytes = create_simulate_level()
+        self.valid_simulate_payload: Any = simulate_payload(
+            self.api_level_with_analytes.id
         )
-        analytes = [
-            Analyte.objects.create(
-                name='Caffeine',
-                formula='C8H10N4O2',
-                pka=0.6,
-                log_p=-0.07,
-                log_kw=-1.0,
-                s_parameter=2.5,
-                molecular_weight=194.19,
-                neutral_charge=False,
-            ),
-            Analyte.objects.create(
-                name='Acetaminophen',
-                formula='C8H9NO2',
-                pka=9.38,
-                log_p=0.46,
-                log_kw=-0.3,
-                s_parameter=2.8,
-                molecular_weight=151.16,
-                neutral_charge=False,
-            ),
-            Analyte.objects.create(
-                name='Ibuprofen',
-                formula='C13H18O2',
-                pka=4.91,
-                log_p=3.97,
-                log_kw=0.4,
-                s_parameter=3.0,
-                molecular_weight=206.29,
-                neutral_charge=False,
-            ),
-        ]
-        self.api_level_with_analytes.analytes.set(analytes)
-        self.valid_simulate_payload: Any = {
-            'level_id': self.api_level_with_analytes.id,
-            'mobile_phase': {
-                'start_b': 5,
-                'end_b': 95,
-                'ramp_time': 20,
-                'ph': 3.0,
-                'buffer_concentration_mm': 25,
-                'is_gradient': True,
-            },
-            'column': {
-                'chemistry': 'C18',
-                'length_mm': 150,
-                'id_mm': 4.6,
-                'particle_size_um': 5.0,
-            },
-            'operation': {
-                'flow_rate_ml_min': 1.0,
-                'temperature_c': 30,
-                'injection_volume_ul': 10,
-                'dwell_time_min': 1.0,
-            },
-        }
 
     def test_arbitrary_in_bounds_dimensions_return_simulation(self):
         payload = copy.deepcopy(self.valid_simulate_payload)

@@ -148,19 +148,13 @@ function formatContractMessage(template, values) {
 
 const CONTRACT_RULE_OPERATORS = {
     '<': (left, right) => left < right,
-    '<=': (left, right) => left <= right,
     '>': (left, right) => left > right,
-    '>=': (left, right) => left >= right,
     'in': (left, right) => right.includes(left),
     'not_in': (left, right) => !right.includes(left),
 };
 
 function matchesContractOperator(operator, left, right) {
-    const compare = CONTRACT_RULE_OPERATORS[operator];
-    if (!compare) {
-        throw new Error(`Unsupported contract rule operator: ${operator}`);
-    }
-    return compare(left, right);
+    return CONTRACT_RULE_OPERATORS[operator](left, right);
 }
 
 function isFiniteNumber(value) {
@@ -751,6 +745,39 @@ function hplcSimulator() {
             return Math.min(
                 100,
                 (this.results.metrics.max_pressure_bar / limit) * 100,
+            );
+        },
+
+        silicaPhWarningVisible() {
+            const rule = this.parameterContract.rules.silica_ph;
+            return (
+                matchesContractOperator(
+                    rule.operator,
+                    this.params[rule.field],
+                    rule.threshold,
+                )
+                && matchesContractOperator(
+                    rule.guard_operator,
+                    this.params[rule.guard_field],
+                    rule.guard_values,
+                )
+            );
+        },
+
+        silicaPhWarningText() {
+            const threshold =
+                this.parameterContract.rules.silica_ph.threshold;
+            return 'pH over ' + threshold
+                + ' may degrade silica columns. '
+                + 'Consider a hybrid or polymer column.';
+        },
+
+        pressureWarningVisible() {
+            const rule = this.parameterContract.rules.pressure_warning;
+            return matchesContractOperator(
+                rule.operator,
+                this.params[rule.field],
+                rule.threshold,
             );
         },
 
