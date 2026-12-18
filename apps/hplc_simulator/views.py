@@ -50,6 +50,22 @@ def _allocate_session_key():
     return get_random_string(32, _SESSION_KEY_CHARS)
 
 
+def _persist_new_session(request, session_key):
+    """Persist the allocated session key after a Run has been accepted.
+
+    The key and new store stay unpersisted until ``record_run`` returns
+    ``Recorded``, so rejected Runs never create session rows. The store binds
+    the allocated key through Django's public session API and replaces the
+    request's empty session so SessionMiddleware writes the cookie for later
+    reads.
+    """
+    session = request.session.__class__(session_key=session_key)
+    session.modified = True
+    session.save(must_create=True)
+    # DRF wraps the Django request; SessionMiddleware reads the wrapped one.
+    request._request.session = session
+
+
 class LevelListView(APIView):
     permission_classes = [AllowAny]
     # No throttle_scope on purpose (M006/S02): listing the levels is a cheap
@@ -210,8 +226,8 @@ class SimulateView(APIView):
 
 class ScoreSubmissionView(APIView):
     permission_classes = [AllowAny]
-    # M006/S02 (R028): the write-heavy endpoint (one row per accepted
-    # submission) gets its own scope and the tighter of the two limits.
+    # M006/S02 (R028): the write-heavy endpoint (one row per recorded Run)
+    # gets its own scope and the tighter of the two limits.
     throttle_scope = 'scores'
 
     def post(self, request):
@@ -232,9 +248,7 @@ class ScoreSubmissionView(APIView):
 
         if isinstance(outcome, Recorded):
             if new_session_key is not None:
-                request.session._session_key = new_session_key
-                request.session.modified = True
-                request.session.save(must_create=True)
+                _persist_new_session(request, new_session_key)
             return Response(
                 {'status': 'score recorded', 'score_id': outcome.score_id},
                 status=status.HTTP_201_CREATED,

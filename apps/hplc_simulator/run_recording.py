@@ -1,9 +1,10 @@
 """Run recording use case for the HPLC simulator.
 
-This module owns the complete sequence from a raw score-submission body and a
-resolved session key through Result token verification, level resolution,
-signed-metric checks, request validation, server-side score recomputation,
-replay protection, persistence, and level-progress aggregation.
+This module owns the complete Run recording sequence from an untrusted
+submitted body value and a resolved session key through Result token
+verification, level resolution, signed-metric checks, request validation,
+server-side score recomputation, replay protection, persistence, and
+level-progress aggregation.
 """
 
 import logging
@@ -48,16 +49,35 @@ RunRecordingOutcome = Union[
 ]
 
 
+@dataclass(frozen=True)
+class _SignedMetrics:
+    total_run_time: Any
+    max_pressure_bar: Any
+    min_resolution: Any
+    critical_pair: Any
+    overpressure: Any
+
+    @classmethod
+    def from_payload(cls, payload):
+        return cls(
+            total_run_time=payload['total_run_time'],
+            max_pressure_bar=payload['max_pressure_bar'],
+            min_resolution=payload['min_resolution'],
+            critical_pair=payload['critical_pair'],
+            overpressure=payload['overpressure'],
+        )
+
+
 def _reject(reason: str) -> Rejected:
-    logger.warning('Score submission rejected: %s', reason)
+    logger.warning('Run recording rejected: %s', reason)
     return Rejected(reason)
 
 
-def _range_check_signed_metrics(payload, level):
-    total_run_time = payload['total_run_time']
-    max_pressure_bar = payload['max_pressure_bar']
-    min_resolution = payload['min_resolution']
-    critical_pair = payload['critical_pair']
+def _signed_metric_rejection_reason(metrics, level):
+    total_run_time = metrics.total_run_time
+    max_pressure_bar = metrics.max_pressure_bar
+    min_resolution = metrics.min_resolution
+    critical_pair = metrics.critical_pair
 
     if not isinstance(total_run_time, (int, float)) or total_run_time <= 0:
         return 'total_run_time out of range'
@@ -65,6 +85,9 @@ def _range_check_signed_metrics(payload, level):
         return 'min_resolution out of range'
     if not isinstance(max_pressure_bar, (int, float)) or max_pressure_bar < 0:
         return 'max_pressure_bar out of range'
+    # Over-limit pressure is always rejected, even when a signed overpressure
+    # flag is set: the flag cannot launder an impossible Run into an accepted
+    # one.
     if max_pressure_bar > level.max_pressure_bar:
         return 'max_pressure_bar exceeds level limit'
     if critical_pair is not None:
@@ -75,7 +98,22 @@ def _range_check_signed_metrics(payload, level):
     return None
 
 
+def _is_replayed_token(result_token_hash):
+    return UserScore.objects.filter(
+        result_token_hash=result_token_hash
+    ).exists()
+
+
 def record_run(raw_body, session_key) -> RunRecordingOutcome:
+    """Record one Run from an untrusted parsed submitted body value.
+
+    ``raw_body`` is the submitted body value exactly as parsed (typically a
+    mapping, but any JSON value is accepted) and is never trusted.
+    ``session_key`` must be a non-empty resolved session key; an empty one
+    raises :class:`ValueError`. Returns one of the closed outcome types:
+    :class:`Recorded`, :class:`Rejected`, :class:`LevelNotFound`, or
+    :class:`InvalidInput`.
+    """
     if not session_key:
         raise ValueError('session_key must be non-empty')
 
@@ -103,31 +141,27 @@ def record_run(raw_body, session_key) -> RunRecordingOutcome:
     except Level.DoesNotExist:
         return LevelNotFound()
 
-    reason = _range_check_signed_metrics(payload, level)
+    metrics = _SignedMetrics.from_payload(payload)
+    reason = _signed_metric_rejection_reason(metrics, level)
     if reason is not None:
         return _reject(reason)
 
-    overpressure = bool(payload['overpressure'])
-    if payload['max_pressure_bar'] > level.max_pressure_bar and not overpressure:
-        return _reject('overpressure flag missing')
-
+    overpressure = bool(metrics.overpressure)
     serializer = ScoreSubmissionSerializer(data=raw_body)
     if not serializer.is_valid():
         return InvalidInput(serializer.errors)
 
     data = serializer.validated_data
     score, is_successful = calculate_score(
-        total_run_time=payload['total_run_time'],
-        min_resolution=payload['min_resolution'],
-        max_pressure_bar=payload['max_pressure_bar'],
+        total_run_time=metrics.total_run_time,
+        min_resolution=metrics.min_resolution,
+        max_pressure_bar=metrics.max_pressure_bar,
         pressure_limit=level.max_pressure_bar,
         base_points=level.base_points,
     )
 
     result_token_hash = hash_result_token(result_token)
-    if UserScore.objects.filter(
-        result_token_hash=result_token_hash
-    ).exists():
+    if _is_replayed_token(result_token_hash):
         return _reject('replayed token')
 
     score_record = UserScore(
@@ -136,10 +170,10 @@ def record_run(raw_body, session_key) -> RunRecordingOutcome:
         mobile_phase=data['mobile_phase'],
         column_config=data['column_config'],
         operation_config=data['operation_config'],
-        total_run_time=payload['total_run_time'],
-        max_pressure_bar=payload['max_pressure_bar'],
-        min_resolution=payload['min_resolution'],
-        critical_pair=payload['critical_pair'],
+        total_run_time=metrics.total_run_time,
+        max_pressure_bar=metrics.max_pressure_bar,
+        min_resolution=metrics.min_resolution,
+        critical_pair=metrics.critical_pair,
         score=score,
         is_successful=is_successful,
         overpressure=overpressure,
@@ -152,9 +186,7 @@ def record_run(raw_body, session_key) -> RunRecordingOutcome:
     try:
         score_record.save()
     except IntegrityError:
-        if UserScore.objects.filter(
-            result_token_hash=result_token_hash
-        ).exists():
+        if _is_replayed_token(result_token_hash):
             return _reject('replayed token')
         raise
 
@@ -163,8 +195,8 @@ def record_run(raw_body, session_key) -> RunRecordingOutcome:
         session_key=session_key,
         defaults={
             'best_score': score,
-            'best_resolution': payload['min_resolution'],
-            'best_run_time': payload['total_run_time'],
+            'best_resolution': metrics.min_resolution,
+            'best_run_time': metrics.total_run_time,
             'attempts': 1,
             'completed': is_successful,
         },
@@ -173,15 +205,15 @@ def record_run(raw_body, session_key) -> RunRecordingOutcome:
         progress.attempts += 1
         if score > progress.best_score:
             progress.best_score = score
-        if payload['min_resolution'] > progress.best_resolution:
-            progress.best_resolution = payload['min_resolution']
+        if metrics.min_resolution > progress.best_resolution:
+            progress.best_resolution = metrics.min_resolution
         if is_successful:
             progress.completed = True
             if (
-                payload['total_run_time'] < progress.best_run_time
+                metrics.total_run_time < progress.best_run_time
                 or progress.best_run_time == 0
             ):
-                progress.best_run_time = payload['total_run_time']
+                progress.best_run_time = metrics.total_run_time
         progress.save()
 
     return Recorded(score_record.id)
