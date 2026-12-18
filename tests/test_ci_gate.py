@@ -27,6 +27,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 CI_SETTINGS = REPO_ROOT / "config" / "settings" / "ci.py"
 TEMPLATE = REPO_ROOT / "template.yaml"
 DEPLOY_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "deploy.yml"
+DIAGNOSE_GUARD_WORKFLOW = (
+    REPO_ROOT / ".github" / "workflows" / "diagnose-guard.yml"
+)
+WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 UV_LOCK = REPO_ROOT / "uv.lock"
 PYTEST_INI = REPO_ROOT / "pytest.ini"
@@ -43,7 +47,49 @@ PRECOMMIT_PIN = "pre-commit==4.7.0"
 PYTEST_COV_PIN = "pytest-cov==6.1.1"
 UV_VERSION = "0.14.0"
 SETUP_UV_ACTION = "astral-sh/setup-uv@v10"
-MIGRATED_UV_JOBS = ("lint", "test", "typecheck", "security-scan", "build")
+MIGRATED_UV_JOBS = (
+    "lint",
+    "test",
+    "typecheck",
+    "security-scan",
+    "build",
+    "deploy",
+)
+
+# Ticket #109: the deploy job's helper invocations and the auxiliary
+# diagnostic/observation workflows run in the locked non-dev uv environment.
+DEPLOY_SYNC_COMMAND = "uv sync --locked --no-dev"
+DEPLOY_HELPER_COMMAND = "uv run --locked --no-dev python scripts/"
+DEPLOY_HELPER_SCRIPTS = (
+    "cloudflare_deploy.py",
+    "verify_origin_guard.py",
+    "verify_edge.py",
+    "run_migrator.py",
+    "verify_deploy.py",
+    "ensure_origin_header.py",
+    "verify_edge_canary.py",
+    "verify_edge_block.py",
+)
+LIVE_PROBE_RUN_RE = re.compile(
+    r"(?m)^[ \t]*run:[ \t]*python scripts/live_probe\.py[ \t]*$"
+)
+PIP_INSTALL_RE = re.compile(
+    r"(?i)\bpip3?[ \t]+install\b|\bpython3?[ \t]+-m[ \t]+pip\b"
+)
+DIAGNOSE_LOCKED_PYTHON = "uv run --locked --no-dev python -c"
+DIAGNOSE_REQUIRED_MARKERS = (
+    "Tail the function log while the guard refuses",
+    "/aws/lambda/chemically-DjangoFunction",
+    "curl -sS",
+    "=== the LIVE web ACL (rule shape) ===",
+    'client.get_web_acl(ARN=os.environ["AWS_ARN"])',
+    "=== the Lambda role's inline policies ===",
+    "list-role-policies",
+    "=== the log (filter-log-events) ===",
+    "filter-log-events",
+    "=== the last plain events ===",
+    "DONE",
+)
 
 BASE_DEPENDENCIES = (
     "chempy==0.9.0",
@@ -1048,6 +1094,267 @@ def _build_job_errors(workflow_text):
     return errors
 
 
+def _deploy_helper_invocation_errors(job_text):
+    """Return violations of the #109 locked-uv deploy-helper contract."""
+    errors = []
+    found = set()
+    for line in job_text.splitlines():
+        if line.strip().startswith("#"):
+            continue
+        for match in re.finditer(
+            r"scripts/[A-Za-z0-9_./-]+\.py", line
+        ):
+            script_path = match.group(0)
+            found.add(Path(script_path).name)
+            prefix = line[: match.start()]
+            if not re.search(
+                r"uv run --locked --no-dev python[ \t]+$", prefix
+            ):
+                errors.append(
+                    f"deploy helper invocation {script_path!r} must run "
+                    f"through '{DEPLOY_HELPER_COMMAND}...'"
+                )
+    for script in DEPLOY_HELPER_SCRIPTS:
+        if script not in found:
+            errors.append(
+                "the deploy job must invoke scripts/"
+                f"{script} through '{DEPLOY_HELPER_COMMAND}...'"
+            )
+    return errors
+
+
+def _deploy_job_errors(workflow_text):
+    """Return violations of the #109 locked-uv deploy-job wiring."""
+    job = _job_block(workflow_text, "deploy")
+    if not job:
+        return [".github/workflows/deploy.yml must define a deploy job"]
+    errors = _uv_wiring_errors(workflow_text, "deploy")
+    sync_commands = _locked_sync_commands(job)
+    if sync_commands != [DEPLOY_SYNC_COMMAND]:
+        errors.append(
+            "the deploy job must install only the locked non-dev deploy "
+            f"environment with exactly '{DEPLOY_SYNC_COMMAND}' "
+            f"(found {sync_commands!r})"
+        )
+    errors.extend(_deploy_helper_invocation_errors(job))
+    sync_match = re.search(
+        r"(?m)^[ \t]*run:[ \t]*"
+        + re.escape(DEPLOY_SYNC_COMMAND)
+        + r"[ \t]*$",
+        job,
+    )
+    first_helper = re.search(
+        r"scripts/[A-Za-z0-9_./-]+\.py", job
+    )
+    if (
+        sync_match is not None
+        and first_helper is not None
+        and sync_match.start() > first_helper.start()
+    ):
+        errors.append(
+            "the deploy job must sync the locked non-dev environment "
+            "before running any deploy helper"
+        )
+    code_lines = "\n".join(
+        line
+        for line in job.splitlines()
+        if not line.strip().startswith("#")
+    )
+    if re.search(r"continue-on-error[ \t]*:[ \t]*true", code_lines):
+        errors.append(
+            "deploy job steps must not set continue-on-error: true"
+        )
+    if "|| true" in code_lines or "|| exit 0" in code_lines:
+        errors.append(
+            "deploy job commands must not be made non-blocking"
+        )
+    return errors
+
+
+def _live_probe_job_errors(workflow_text):
+    """Return violations of the #109 stdlib-only live-probe contract."""
+    job = _job_block(workflow_text, "live-probe")
+    if not job:
+        return [".github/workflows/deploy.yml must define a live-probe job"]
+    errors = []
+    if not re.search(
+        r"(?m)^[ \t]*-[ \t]*uses:[ \t]*actions/checkout@v5[ \t]*$", job
+    ):
+        errors.append(
+            "the live-probe job must keep actions/checkout@v5"
+        )
+    if LIVE_PROBE_RUN_RE.search(job) is None:
+        errors.append(
+            "the live-probe job must run 'python scripts/live_probe.py' "
+            "directly as a stdlib-only script"
+        )
+    for token, label in (
+        ("astral-sh/setup-uv", "setup-uv"),
+        ("actions/setup-python", "setup-python"),
+        ("uv sync", "uv sync"),
+        ("uv run", "uv run"),
+        ("pip install", "pip install"),
+        ("python -m pip", "python -m pip"),
+    ):
+        if token in job:
+            errors.append(
+                f"the live-probe job must not add {label}: "
+                "live_probe.py is stdlib-only"
+            )
+    return errors
+
+
+def _diagnose_guard_workflow_errors(workflow_text):
+    """Return violations of the #109 locked-uv diagnostic workflow wiring."""
+    try:
+        document = yaml.safe_load(workflow_text)
+    except yaml.YAMLError as exc:
+        return [
+            f"diagnose-guard.yml is not valid YAML: {exc}"
+        ]
+    if not isinstance(document, dict):
+        return ["diagnose-guard.yml must parse to a mapping"]
+    errors = []
+    env = document.get("env")
+    if not isinstance(env, dict):
+        errors.append(
+            "diagnose-guard.yml must declare workflow env with "
+            'PYTHON_VERSION: "3.14" and UV_VERSION: "0.14.0"'
+        )
+    else:
+        if env.get("PYTHON_VERSION") != "3.14":
+            errors.append(
+                'diagnose-guard.yml workflow env must keep '
+                'PYTHON_VERSION: "3.14"'
+            )
+        if env.get("UV_VERSION") != UV_VERSION:
+            errors.append(
+                "diagnose-guard.yml workflow env must pin "
+                f'UV_VERSION: "{UV_VERSION}"'
+            )
+    triggers = None
+    for key in ("on", True):
+        if key in document:
+            triggers = document[key]
+            break
+    if not isinstance(triggers, dict) or set(triggers) != {"workflow_dispatch"}:
+        errors.append(
+            "diagnose-guard.yml must stay workflow_dispatch-only"
+        )
+    permissions = document.get("permissions")
+    if not isinstance(permissions, dict) or permissions.get("contents") != "read":
+        errors.append(
+            "diagnose-guard.yml must keep permissions: contents: read"
+        )
+    jobs = document.get("jobs")
+    diagnose = jobs.get("diagnose") if isinstance(jobs, dict) else None
+    steps = diagnose.get("steps") if isinstance(diagnose, dict) else None
+    if not isinstance(steps, list):
+        errors.append(
+            "diagnose-guard.yml must define the diagnose job steps"
+        )
+        steps = []
+    indices = {
+        "checkout": None,
+        "setup-python": None,
+        "setup-uv": None,
+        "sync": None,
+    }
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict):
+            continue
+        uses = step.get("uses")
+        run = step.get("run")
+        with_block = step.get("with")
+        if uses == "actions/checkout@v5" and indices["checkout"] is None:
+            indices["checkout"] = index
+        if (
+            uses == "actions/setup-python@v6"
+            and isinstance(with_block, dict)
+            and with_block.get("python-version")
+            == "${{ env.PYTHON_VERSION }}"
+            and indices["setup-python"] is None
+        ):
+            indices["setup-python"] = index
+        if (
+            uses == SETUP_UV_ACTION
+            and isinstance(with_block, dict)
+            and with_block.get("version") == "${{ env.UV_VERSION }}"
+            and with_block.get("enable-cache") is True
+            and with_block.get("cache-dependency-glob") == "uv.lock"
+            and indices["setup-uv"] is None
+        ):
+            indices["setup-uv"] = index
+        if (
+            isinstance(run, str)
+            and run.strip() == DEPLOY_SYNC_COMMAND
+            and indices["sync"] is None
+        ):
+            indices["sync"] = index
+    for name, index in indices.items():
+        if index is None:
+            errors.append(
+                "diagnose-guard.yml must keep the locked uv setup step: "
+                f"missing {name}"
+            )
+    if (
+        indices["setup-python"] is not None
+        and indices["setup-uv"] is not None
+        and indices["setup-python"] > indices["setup-uv"]
+    ):
+        errors.append(
+            "diagnose-guard.yml must set up Python before uv"
+        )
+    if (
+        indices["setup-uv"] is not None
+        and indices["sync"] is not None
+        and indices["sync"] < indices["setup-uv"]
+    ):
+        errors.append(
+            "diagnose-guard.yml must run uv sync after setup-uv"
+        )
+    if not re.search(
+        r"(?m)^        uses:[ \t]*aws-actions/"
+        r"configure-aws-credentials@v5[ \t]*$",
+        workflow_text,
+    ):
+        errors.append(
+            "diagnose-guard.yml must keep the AWS credentials step"
+        )
+    if PIP_INSTALL_RE.search(workflow_text):
+        errors.append(
+            "diagnose-guard.yml must not run ad-hoc pip installations"
+        )
+    all_run_text = "\n".join(
+        step.get("run")
+        for step in steps
+        if isinstance(step, dict) and isinstance(step.get("run"), str)
+    )
+    locked_prefix = "uv run --locked --no-dev "
+    for match in re.finditer(r"\bpython3?\b", all_run_text):
+        prefix = all_run_text[
+            max(0, match.start() - len(locked_prefix)):match.start()
+        ]
+        if prefix != locked_prefix:
+            errors.append(
+                "every diagnostic Python invocation must run through "
+                "'uv run --locked --no-dev python'"
+            )
+            break
+    if all_run_text.count(DIAGNOSE_LOCKED_PYTHON) < 2:
+        errors.append(
+            "diagnose-guard.yml must keep both Python diagnostics in the "
+            "locked uv environment"
+        )
+    for marker in DIAGNOSE_REQUIRED_MARKERS:
+        if marker not in workflow_text:
+            errors.append(
+                f"diagnose-guard.yml must preserve diagnostic marker "
+                f"{marker!r}"
+            )
+    return errors
+
+
 def _security_scan_job_errors(workflow_text):
     """Return violations of the #108 locked-export security-scan wiring."""
     job = _job_block(workflow_text, "security-scan")
@@ -1888,6 +2195,307 @@ class UVWorkflowWiringTests(SimpleTestCase):
     def test_build_job_uses_lambda_only_locked_uv_commands(self):
         text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
         self.assertEqual(_build_job_errors(text), [])
+
+
+class DeployAndAuxiliaryUVWorkflowTests(SimpleTestCase):
+    """Ticket #109: deploy helpers and auxiliary workflows use locked uv."""
+
+    def test_deploy_job_uses_locked_uv_non_dev_environment(self):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(_deploy_job_errors(text), [])
+
+    def test_live_probe_job_stays_stdlib_only(self):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(_live_probe_job_errors(text), [])
+
+    def test_diagnose_guard_workflow_uses_locked_uv_environment(self):
+        text = DIAGNOSE_GUARD_WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(_diagnose_guard_workflow_errors(text), [])
+
+    def test_no_active_workflow_runs_pip_install(self):
+        workflows = sorted(WORKFLOWS_DIR.glob("*.yml"))
+        self.assertTrue(
+            workflows,
+            ".github/workflows must contain active workflow files",
+        )
+        for workflow in workflows:
+            text = workflow.read_text(encoding="utf-8")
+            with self.subTest(workflow=workflow.name):
+                self.assertIsNone(
+                    PIP_INSTALL_RE.search(text),
+                    f"{workflow.name} must not run or mention ad-hoc pip "
+                    "installations; dependencies come from locked uv sync.",
+                )
+
+
+class DeployAndAuxiliaryUVWorkflowNegativeTests(SimpleTestCase):
+    """Mutation negatives prove the #109 uv workflow guards are not vacuous."""
+
+    def _assert_deploy_mutations_rejected(self, mutations, guard):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        for label, old, new in mutations:
+            with self.subTest(mutation=label):
+                self.assertIn(old, text)
+                mutated = text.replace(old, new)
+                self.assertNotEqual(mutated, text)
+                self.assertTrue(
+                    guard(mutated),
+                    f"#109 uv workflow guard missed mutation: {label}",
+                )
+
+    def test_deploy_setup_and_sync_mutations_are_detected(self):
+        self._assert_deploy_mutations_rejected(
+            (
+                (
+                    "deploy-setup-uv-action-drift",
+                    "uses: astral-sh/setup-uv@v10\n"
+                    "        with:\n"
+                    "          version: ${{ env.UV_VERSION }}\n"
+                    "          enable-cache: true\n"
+                    "          cache-dependency-glob: uv.lock\n"
+                    "\n"
+                    "      - name: Install deploy helpers",
+                    "uses: astral-sh/setup-uv@v9\n"
+                    "        with:\n"
+                    "          version: ${{ env.UV_VERSION }}\n"
+                    "          enable-cache: true\n"
+                    "          cache-dependency-glob: uv.lock\n"
+                    "\n"
+                    "      - name: Install deploy helpers",
+                ),
+                (
+                    "deploy-cache-disabled",
+                    "          enable-cache: true\n"
+                    "          cache-dependency-glob: uv.lock\n"
+                    "\n"
+                    "      - name: Install deploy helpers",
+                    "          enable-cache: false\n"
+                    "          cache-dependency-glob: uv.lock\n"
+                    "\n"
+                    "      - name: Install deploy helpers",
+                ),
+                (
+                    "deploy-cache-glob-drift",
+                    "          cache-dependency-glob: uv.lock\n"
+                    "\n"
+                    "      - name: Install deploy helpers",
+                    "          cache-dependency-glob: requirements/*.txt\n"
+                    "\n"
+                    "      - name: Install deploy helpers",
+                ),
+                (
+                    "deploy-sync-unlocked",
+                    "        run: uv sync --locked --no-dev\n",
+                    "        run: uv sync --no-dev\n",
+                ),
+                (
+                    "deploy-sync-includes-dev",
+                    "        run: uv sync --locked --no-dev\n",
+                    "        run: uv sync --locked\n",
+                ),
+                (
+                    "deploy-sync-pip-restored",
+                    "        run: uv sync --locked --no-dev\n",
+                    "        run: pip install boto3\n",
+                ),
+            ),
+            _deploy_job_errors,
+        )
+
+    def test_deploy_helper_invocation_mutations_are_detected(self):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        for script in DEPLOY_HELPER_SCRIPTS:
+            with self.subTest(script=script, variant="bare-python"):
+                old = f"{DEPLOY_HELPER_COMMAND}{script}"
+                self.assertIn(old, text)
+                mutated = text.replace(old, f"python scripts/{script}")
+                self.assertNotEqual(mutated, text)
+                self.assertTrue(
+                    _deploy_job_errors(mutated),
+                    "the deploy guard must reject a bare python helper "
+                    f"invocation for {script}",
+                )
+            with self.subTest(script=script, variant="unlocked-uv"):
+                old = f"{DEPLOY_HELPER_COMMAND}{script}"
+                mutated = text.replace(
+                    old, f"uv run --no-dev python scripts/{script}"
+                )
+                self.assertNotEqual(mutated, text)
+                self.assertTrue(
+                    _deploy_job_errors(mutated),
+                    "the deploy guard must reject an unlocked uv helper "
+                    f"invocation for {script}",
+                )
+            with self.subTest(script=script, variant="includes-dev"):
+                old = f"{DEPLOY_HELPER_COMMAND}{script}"
+                mutated = text.replace(
+                    old, f"uv run --locked python scripts/{script}"
+                )
+                self.assertNotEqual(mutated, text)
+                self.assertTrue(
+                    _deploy_job_errors(mutated),
+                    "the deploy guard must reject a dev-including uv helper "
+                    f"invocation for {script}",
+                )
+        self._assert_deploy_mutations_rejected(
+            (
+                (
+                    "deploy-helper-dropped",
+                    f"{DEPLOY_HELPER_COMMAND}verify_deploy.py",
+                    f"{DEPLOY_HELPER_COMMAND}verify_deploy_disabled.py",
+                ),
+                (
+                    "deploy-helper-continue-on-error",
+                    "      - name: Run migrator (gated on RDS availability, "
+                    "D006/D017)\n",
+                    "      - name: Run migrator (gated on RDS availability, "
+                    "D006/D017)\n"
+                    "        continue-on-error: true\n",
+                ),
+                (
+                    "deploy-helper-swallowed",
+                    "            --region ${{ env.AWS_REGION }}\n",
+                    "            --region ${{ env.AWS_REGION }} || true\n",
+                ),
+            ),
+            _deploy_job_errors,
+        )
+
+    def test_live_probe_mutations_are_detected(self):
+        live_comment = (
+            "      # live_probe.py is stdlib-only (urllib), so no dependency\n"
+            "      # installation is needed.\n"
+        )
+        self._assert_deploy_mutations_rejected(
+            (
+                (
+                    "live-probe-setup-uv-added",
+                    live_comment,
+                    "      - name: Set up uv\n"
+                    "        uses: astral-sh/setup-uv@v10\n"
+                    "\n"
+                    + live_comment,
+                ),
+                (
+                    "live-probe-setup-python-added",
+                    live_comment,
+                    "      - name: Set up Python\n"
+                    "        uses: actions/setup-python@v6\n"
+                    "\n"
+                    + live_comment,
+                ),
+                (
+                    "live-probe-runs-through-uv",
+                    "        run: python scripts/live_probe.py\n",
+                    "        run: uv run --locked --no-dev python "
+                    "scripts/live_probe.py\n",
+                ),
+                (
+                    "live-probe-pip-install-restored",
+                    live_comment,
+                    "      - name: Install dependencies\n"
+                    "        run: pip install boto3\n"
+                    "\n"
+                    + live_comment,
+                ),
+            ),
+            _live_probe_job_errors,
+        )
+
+    def test_diagnose_guard_mutations_are_detected(self):
+        text = DIAGNOSE_GUARD_WORKFLOW.read_text(encoding="utf-8")
+        mutations = (
+            (
+                "diagnose-uv-version-missing",
+                '  UV_VERSION: "0.14.0"\n',
+                "",
+            ),
+            (
+                "diagnose-uv-version-drift",
+                '  UV_VERSION: "0.14.0"',
+                '  UV_VERSION: "0.13.7"',
+            ),
+            (
+                "diagnose-python-version-drift",
+                '  PYTHON_VERSION: "3.14"',
+                '  PYTHON_VERSION: "3.12"',
+            ),
+            (
+                "diagnose-setup-uv-action-drift",
+                "uses: astral-sh/setup-uv@v10",
+                "uses: astral-sh/setup-uv@v9",
+            ),
+            (
+                "diagnose-cache-disabled",
+                "          enable-cache: true\n",
+                "          enable-cache: false\n",
+            ),
+            (
+                "diagnose-cache-glob-drift",
+                "          cache-dependency-glob: uv.lock\n",
+                "          cache-dependency-glob: requirements/*.txt\n",
+            ),
+            (
+                "diagnose-sync-unlocked",
+                "        run: uv sync --locked --no-dev\n",
+                "        run: uv sync --no-dev\n",
+            ),
+            (
+                "diagnose-sync-dropped",
+                "        run: uv sync --locked --no-dev\n",
+                "        run: echo skipped\n",
+            ),
+            (
+                "diagnose-pip-install-restored",
+                '          AWS_ARN="$acl_arn" '
+                "uv run --locked --no-dev python -c '\n",
+                "          pip install --quiet boto3\n"
+                '          AWS_ARN="$acl_arn" '
+                "uv run --locked --no-dev python -c '\n",
+            ),
+            (
+                "diagnose-bare-python3-restored",
+                '          AWS_ARN="$acl_arn" '
+                "uv run --locked --no-dev python -c '\n",
+                '          AWS_ARN="$acl_arn" python3 -c \'\n',
+            ),
+            (
+                "diagnose-pipeline-bare-python-restored",
+                "            | uv run --locked --no-dev python -c '\n",
+                "            | python3 -c '\n",
+            ),
+            (
+                "diagnose-permissions-widened",
+                "  contents: read\n",
+                "  contents: write\n",
+            ),
+            (
+                "diagnose-marker-removed",
+                "=== the LIVE web ACL (rule shape) ===",
+                "=== web acl ===",
+            ),
+        )
+        for label, old, new in mutations:
+            with self.subTest(mutation=label):
+                self.assertIn(old, text)
+                mutated = text.replace(old, new, 1)
+                self.assertNotEqual(mutated, text)
+                self.assertTrue(
+                    _diagnose_guard_workflow_errors(mutated),
+                    f"diagnose-guard workflow guard missed mutation: "
+                    f"{label}",
+                )
+
+    def test_pip_install_detector_is_not_vacuous(self):
+        for sample in (
+            "run: pip install boto3",
+            "run: pip3 install -r requirements.txt",
+            "run: python -m pip install --upgrade pip",
+            "run: python3 -m pip install boto3",
+            "# no pip install is needed",
+        ):
+            with self.subTest(sample=sample):
+                self.assertIsNotNone(PIP_INSTALL_RE.search(sample))
 
 
 class UVWorkflowWiringNegativeTests(SimpleTestCase):
