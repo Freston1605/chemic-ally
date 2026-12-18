@@ -12,26 +12,19 @@ from django.test import SimpleTestCase
 
 from hplc_simulator.simulation.scoring import ScoreResult, evaluate_run
 
-DEFAULT_PRESSURE_LIMIT = 400.0
-DEFAULT_BASE_POINTS = 10000.0
-
 
 def _evaluate(
     total_run_time=10.0,
     min_resolution=1.5,
     max_pressure_bar=150.0,
-    pressure_limit=DEFAULT_PRESSURE_LIMIT,
-    base_points=DEFAULT_BASE_POINTS,
-    min_resolution_target=1.5,
+    **overrides,
 ):
-    """Call the real ``evaluate_run()`` seam with common test defaults."""
+    """Call ``evaluate_run()`` with common metrics and optional overrides."""
     return evaluate_run(
         total_run_time=total_run_time,
         min_resolution=min_resolution,
         max_pressure_bar=max_pressure_bar,
-        pressure_limit=pressure_limit,
-        base_points=base_points,
-        min_resolution_target=min_resolution_target,
+        **overrides,
     )
 
 

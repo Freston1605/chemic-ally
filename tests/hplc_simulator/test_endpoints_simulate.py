@@ -25,6 +25,18 @@ from hplc_simulator.simulation.scoring import evaluate_run
 from hplc_simulator.tokens import verify_result_token
 
 
+RESPONSE_KEYS = [
+    'chromatogram',
+    'peaks',
+    'metrics',
+    'score',
+    'success',
+    'overpressure',
+    'message',
+    'result_token',
+]
+
+
 @pytest.fixture
 def client():
     return APIClient()
@@ -32,6 +44,16 @@ def client():
 
 def _simulate_url():
     return reverse('hplc_simulator:api-simulate')
+
+
+def _expected_score_result(metrics, level):
+    return evaluate_run(
+        total_run_time=metrics['total_run_time'],
+        min_resolution=metrics['min_resolution'],
+        max_pressure_bar=metrics['max_pressure_bar'],
+        pressure_limit=level.max_pressure_bar,
+        base_points=level.base_points,
+    )
 
 
 class TestSimulateEndpointHappyPath:
@@ -50,16 +72,7 @@ class TestSimulateEndpointHappyPath:
         body = response.json()
 
         # Response fields and key order stay additive for existing clients.
-        assert list(body) == [
-            'chromatogram',
-            'peaks',
-            'metrics',
-            'score',
-            'success',
-            'overpressure',
-            'message',
-            'result_token',
-        ]
+        assert list(body) == RESPONSE_KEYS
 
         # chromatogram: paired, equal-length numeric series from the engine.
         chromatogram = body['chromatogram']
@@ -103,12 +116,8 @@ class TestSimulateEndpointHappyPath:
 
         # score/success/overpressure/message come from the single Scoring
         # interface for this run and level.
-        expected = evaluate_run(
-            total_run_time=metrics['total_run_time'],
-            min_resolution=metrics['min_resolution'],
-            max_pressure_bar=metrics['max_pressure_bar'],
-            pressure_limit=api_level_with_analytes.max_pressure_bar,
-            base_points=api_level_with_analytes.base_points,
+        expected = _expected_score_result(
+            metrics, api_level_with_analytes
         )
         assert body['score'] == pytest.approx(expected.score)
         assert body['success'] is expected.is_successful
@@ -141,12 +150,8 @@ class TestSimulateEndpointOverpressure:
         limit = api_level_with_analytes.max_pressure_bar
         assert metrics['max_pressure_bar'] > limit
 
-        expected = evaluate_run(
-            total_run_time=metrics['total_run_time'],
-            min_resolution=metrics['min_resolution'],
-            max_pressure_bar=metrics['max_pressure_bar'],
-            pressure_limit=limit,
-            base_points=api_level_with_analytes.base_points,
+        expected = _expected_score_result(
+            metrics, api_level_with_analytes
         )
         assert expected.overpressure is True
         assert expected.score == 0.0
@@ -164,16 +169,7 @@ class TestSimulateEndpointOverpressure:
             metrics['max_pressure_bar']
         )
 
-        assert list(body) == [
-            'chromatogram',
-            'peaks',
-            'metrics',
-            'score',
-            'success',
-            'overpressure',
-            'message',
-            'result_token',
-        ]
+        assert list(body) == RESPONSE_KEYS
 
 
 class TestSimulateEndpointValidationErrors:

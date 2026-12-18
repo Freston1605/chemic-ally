@@ -223,7 +223,7 @@ def _build_run_score(
         payload: Verified Result token payload.
         score: Server-recomputed score for the Run.
         is_successful: Server-recomputed success flag for the Run.
-        overpressure: Signed overpressure flag.
+        overpressure: Scoring-computed overpressure flag for the Run.
         result_token_hash: Hex digest identifying the submitted Result token.
 
     Returns:
@@ -375,7 +375,7 @@ def _persist_recorded_run(
         result_token: Raw submitted Result token.
         score: Server-recomputed score for the Run.
         is_successful: Server-recomputed success flag for the Run.
-        overpressure: Signed overpressure flag.
+        overpressure: Scoring-computed overpressure flag for the Run.
 
     Returns:
         ``Rejected`` for a replay, ``InvalidInput`` for model validation
@@ -451,15 +451,6 @@ def record_run(
     reason = _signed_metric_rejection_reason(payload, level)
     if reason is not None:
         return _reject(reason)
-
-    # Defensive redundancy: the range check above already refuses over-limit
-    # pressure, but this keeps consistency explicit in the documented order.
-    signed_overpressure = bool(payload['overpressure'])
-    if (
-        payload['max_pressure_bar'] > level.max_pressure_bar
-        and not signed_overpressure
-    ):
-        return _reject('overpressure flag missing')
 
     serializer = ScoreSubmissionSerializer(data=raw_body)
     if not serializer.is_valid():
