@@ -454,4 +454,5 @@ class SimulatorDetailView(TemplateView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context['level_slug'] = kwargs.get('slug', '')
+        context['parameter_contract'] = contract.get_browser_contract()
         return context

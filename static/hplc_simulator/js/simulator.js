@@ -26,31 +26,77 @@ function levelIndex() {
     };
 }
 
-function hplcSimulator() {
+function loadBrowserContract() {
+    const element = document.getElementById('hplc-parameter-contract');
+    if (!element) {
+        throw new Error('Missing browser parameter contract');
+    }
+    return JSON.parse(element.textContent);
+}
+
+function buildContractParams(contract, availableColumns) {
+    const defaults = contract.defaults;
+    const supportedColumns = contract.rules.supported_chemistries;
+    const usableColumns = availableColumns.filter((col) =>
+        supportedColumns.includes(col),
+    );
+    const defaultChemistry = defaults.column.chemistry;
+    const chemistry = usableColumns.includes(defaultChemistry)
+        ? defaultChemistry
+        : usableColumns[0] || defaultChemistry;
+
     return {
+        is_gradient: defaults.mobile_phase.is_gradient,
+        start_b: defaults.mobile_phase.start_b,
+        end_b: defaults.mobile_phase.end_b,
+        ramp_time: defaults.mobile_phase.ramp_time,
+        ph: defaults.mobile_phase.ph,
+        buffer_concentration_mm: defaults.mobile_phase.buffer_concentration_mm,
+        column_chemistry: chemistry,
+        column_length_mm: defaults.column.length_mm,
+        column_id_mm: defaults.column.id_mm,
+        particle_size_um: defaults.column.particle_size_um,
+        flow_rate_ml_min: defaults.operation.flow_rate_ml_min,
+        temperature_c: defaults.operation.temperature_c,
+        injection_volume_ul: defaults.operation.injection_volume_ul,
+        dwell_time_min: defaults.operation.dwell_time_min,
+    };
+}
+
+function hplcSimulator() {
+    const parameterContract = loadBrowserContract();
+    return {
+        parameterContract,
         level: {},
-        availableColumns: ['C18', 'C8'],
+        availableColumns: parameterContract.chemistries.slice(),
+        snapToStandard: true,
+        dimensionFields: {
+            column_length_mm: {
+                contractKey: 'length_mm',
+                sliderId: 'column-length-mm-slider',
+                numberId: 'column-length-mm-number',
+            },
+            column_id_mm: {
+                contractKey: 'id_mm',
+                sliderId: 'column-id-mm-slider',
+                numberId: 'column-id-mm-number',
+            },
+            particle_size_um: {
+                contractKey: 'particle_size_um',
+                sliderId: 'column-particle-size-um-slider',
+                numberId: 'column-particle-size-um-number',
+            },
+        },
         openSections: {
             column: true,
             mobilePhase: false,
             operation: false,
             advanced: false,
         },
-        params: {
-            is_gradient: true,
-            start_b: 5,
-            end_b: 95,
-            ramp_time: 20,
-            ph: 3.0,
-            column_chemistry: 'C18',
-            column_length_mm: 150,
-            column_id_mm: 4.6,
-            particle_size_um: 5.0,
-            flow_rate_ml_min: 1.0,
-            temperature_c: 30,
-            injection_volume_ul: 10,
-            dwell_time_min: 1.0,
-        },
+        params: buildContractParams(
+            parameterContract,
+            parameterContract.chemistries,
+        ),
         running: false,
         results: {
             chromatogram: { time: [], signal: [] },
@@ -76,12 +122,19 @@ function hplcSimulator() {
             try {
                 const response = await fetch(`/hplc/api/levels/${slug}/`);
                 this.level = await response.json();
-                this.availableColumns = this.level.constraints.available_columns;
+                const levelColumns =
+                    this.level.constraints.available_columns || [];
+                const supported =
+                    this.parameterContract.rules.supported_chemistries;
+                this.availableColumns = levelColumns.filter((col) =>
+                    supported.includes(col),
+                );
 
                 this.level.max_pressure_bar =
                     this.level.constraints.max_pressure_bar;
 
                 if (
+                    this.availableColumns.length > 0 &&
                     !this.availableColumns.includes(
                         this.params.column_chemistry,
                     )
@@ -94,36 +147,134 @@ function hplcSimulator() {
         },
 
         resetParams() {
-            this.params = {
-                is_gradient: true,
-                start_b: 5,
-                end_b: 95,
-                ramp_time: 20,
-                ph: 3.0,
-                column_chemistry: this.availableColumns[0],
-                column_length_mm: 150,
-                column_id_mm: 4.6,
-                particle_size_um: 5.0,
-                flow_rate_ml_min: 1.0,
-                temperature_c: 30,
-                injection_volume_ul: 10,
-                dwell_time_min: 1.0,
-            };
+            this.params = buildContractParams(
+                this.parameterContract,
+                this.availableColumns,
+            );
+            this.snapToStandard = true;
             this.errorMessage = '';
             this.fieldErrors = {};
+            const checkbox = document.getElementById('snap-column-sizes');
+            if (checkbox) {
+                checkbox.checked = true;
+            }
+            Object.keys(this.dimensionFields).forEach((field) => {
+                this.refreshDimensionControl(field);
+            });
         },
 
         toggleAccordion(section) {
             this.openSections[section] = !this.openSections[section];
         },
 
-        updateSliderFill(event) {
-            const el = event.target;
+        updateSliderFill(source) {
+            const el = source && source.target ? source.target : source;
+            if (!el) return;
             const min = parseFloat(el.min) || 0;
             const max = parseFloat(el.max) || 100;
             const val = parseFloat(el.value);
-            const pct = ((val - min) / (max - min)) * 100;
+            const range = max - min;
+            const pct = range ? ((val - min) / range) * 100 : 0;
             el.style.setProperty('--fill', pct + '%');
+        },
+
+        snapDimension(field, rawValue) {
+            const numeric = Number(rawValue);
+            if (!Number.isFinite(numeric)) return rawValue;
+            const mapping = this.dimensionFields[field];
+            const sizes =
+                this.parameterContract.standard_column_sizes[
+                    mapping.contractKey
+                ];
+            if (!Array.isArray(sizes) || sizes.length === 0) return numeric;
+            let nearest = sizes[0];
+            for (const size of sizes) {
+                if (
+                    Math.abs(size - numeric) < Math.abs(nearest - numeric)
+                ) {
+                    nearest = size;
+                }
+            }
+            return nearest;
+        },
+
+        refreshDimensionControl(field) {
+            const mapping = this.dimensionFields[field];
+            if (!mapping) return;
+            const value = this.params[field];
+            if (typeof value === 'number' && Number.isFinite(value)) {
+                const slider = document.getElementById(mapping.sliderId);
+                if (slider) {
+                    slider.value = String(value);
+                    this.updateSliderFill(slider);
+                }
+            }
+            const number = document.getElementById(mapping.numberId);
+            if (number && value !== undefined) {
+                number.value =
+                    typeof value === 'number' ? String(value) : value;
+            }
+        },
+
+        onDimensionSlider(field, event) {
+            const raw = parseFloat(event.target.value);
+            if (!Number.isFinite(raw)) return;
+            const value = this.snapToStandard
+                ? this.snapDimension(field, raw)
+                : raw;
+            this.params[field] = value;
+            event.target.value = String(value);
+            this.updateSliderFill(event);
+            const mapping = this.dimensionFields[field];
+            const number = document.getElementById(mapping.numberId);
+            if (number) number.value = String(value);
+        },
+
+        syncDimensionSlider(field, event) {
+            const mapping = this.dimensionFields[field];
+            if (!mapping) return;
+            const slider = document.getElementById(mapping.sliderId);
+            if (!slider) return;
+            const raw =
+                event && event.target ? event.target.value : this.params[field];
+            if (raw === '') return;
+            const numeric = Number(raw);
+            if (!Number.isFinite(numeric)) return;
+            const bounds =
+                this.parameterContract.bounds.column[mapping.contractKey];
+            const clamped = Math.min(bounds.max, Math.max(bounds.min, numeric));
+            slider.value = String(clamped);
+            this.updateSliderFill(slider);
+        },
+
+        onDimensionNumberCommit(field, event) {
+            const rawValue = event.target.value;
+            const numeric = Number(rawValue);
+            if (rawValue === '' || !Number.isFinite(numeric)) {
+                this.params[field] = rawValue;
+                return;
+            }
+            const value = this.snapToStandard
+                ? this.snapDimension(field, numeric)
+                : numeric;
+            this.params[field] = value;
+            event.target.value = String(value);
+            this.refreshDimensionControl(field);
+        },
+
+        onSnapToggle(event) {
+            this.snapToStandard = Boolean(event.target.checked);
+            if (!this.snapToStandard) return;
+            Object.keys(this.dimensionFields).forEach((field) => {
+                const current = this.params[field];
+                if (
+                    typeof current === 'number' &&
+                    Number.isFinite(current)
+                ) {
+                    this.params[field] = this.snapDimension(field, current);
+                }
+                this.refreshDimensionControl(field);
+            });
         },
 
         estimatePressure() {
@@ -140,26 +291,131 @@ function hplcSimulator() {
         validateParams() {
             const errors = {};
             const p = this.params;
+            const contract = this.parameterContract;
+            const bounds = contract.bounds;
+            const rules = contract.rules;
 
-            if (p.start_b < 0 || p.start_b > 100) errors.start_b = 'Must be 0-100%';
-            if (p.end_b < 0 || p.end_b > 100) errors.end_b = 'Must be 0-100%';
-            if (p.end_b < p.start_b) errors.end_b = 'End B% must be >= Start B%';
-            if (p.ramp_time <= 0) errors.ramp_time = 'Must be positive';
-            if (p.ph < 2.0 || p.ph > 8.0) errors.ph = 'Must be 2.0-8.0';
-            if (p.flow_rate_ml_min <= 0) errors.flow_rate_ml_min = 'Must be > 0';
-            if (p.temperature_c < 20 || p.temperature_c > 80) errors.temperature_c = 'Must be 20-80 C';
-            if (p.injection_volume_ul < 1 || p.injection_volume_ul > 100) errors.injection_volume_ul = 'Must be 1-100 uL';
-            if (p.dwell_time_min < 0.1 || p.dwell_time_min > 10.0) errors.dwell_time_min = 'Must be 0.1-10.0 min';
+            const validateBound = (key, group, boundKey, label) => {
+                const { min, max } = bounds[group][boundKey];
+                const value = p[key];
+                if (
+                    typeof value !== 'number' ||
+                    !Number.isFinite(value)
+                ) {
+                    errors[key] = 'A valid number is required.';
+                    return;
+                }
+                if (value < min || value > max) {
+                    errors[key] = `${label} must be ${min}-${max}`;
+                }
+            };
 
-            if (['C18', 'C8', 'C4'].includes(p.column_chemistry) && p.ph > 7.5) {
-                errors.ph = 'pH ' + p.ph + ' may damage ' + p.column_chemistry + ' silica columns';
+            validateBound('start_b', 'mobile_phase', 'start_b', 'Start B%');
+            validateBound('end_b', 'mobile_phase', 'end_b', 'End B%');
+            validateBound('ramp_time', 'mobile_phase', 'ramp_time', 'Ramp time');
+            validateBound('ph', 'mobile_phase', 'ph', 'pH');
+            validateBound(
+                'buffer_concentration_mm',
+                'mobile_phase',
+                'buffer_concentration_mm',
+                'Buffer concentration',
+            );
+            validateBound(
+                'column_length_mm',
+                'column',
+                'length_mm',
+                'Column length',
+            );
+            validateBound(
+                'column_id_mm',
+                'column',
+                'id_mm',
+                'Column inner diameter',
+            );
+            validateBound(
+                'particle_size_um',
+                'column',
+                'particle_size_um',
+                'Particle size',
+            );
+            validateBound(
+                'flow_rate_ml_min',
+                'operation',
+                'flow_rate_ml_min',
+                'Flow rate',
+            );
+            validateBound(
+                'temperature_c',
+                'operation',
+                'temperature_c',
+                'Temperature',
+            );
+            validateBound(
+                'injection_volume_ul',
+                'operation',
+                'injection_volume_ul',
+                'Injection volume',
+            );
+            validateBound(
+                'dwell_time_min',
+                'operation',
+                'dwell_time_min',
+                'Dwell time',
+            );
+
+            const isFiniteNumber = (value) =>
+                typeof value === 'number' && Number.isFinite(value);
+
+            if (
+                rules.end_b_min_start_b &&
+                isFiniteNumber(p.start_b) &&
+                isFiniteNumber(p.end_b) &&
+                p.end_b < p.start_b
+            ) {
+                errors.end_b = 'End B% must be >= Start B%';
             }
 
-            if (p.particle_size_um < 2.0) {
+            if (!rules.supported_chemistries.includes(p.column_chemistry)) {
+                errors.column_chemistry =
+                    'Unsupported column chemistry ' + p.column_chemistry;
+            } else if (
+                !this.availableColumns.includes(p.column_chemistry)
+            ) {
+                errors.column_chemistry =
+                    'Column chemistry ' +
+                    p.column_chemistry +
+                    ' is not available for this level';
+            }
+
+            if (
+                isFiniteNumber(p.ph) &&
+                rules.silica_chemistries.includes(p.column_chemistry) &&
+                p.ph > rules.silica_ph_max
+            ) {
+                errors.ph =
+                    'pH ' +
+                    p.ph +
+                    ' may damage ' +
+                    p.column_chemistry +
+                    ' silica columns';
+            }
+
+            if (
+                isFiniteNumber(p.particle_size_um) &&
+                p.particle_size_um < 2.0
+            ) {
                 const estPressure = this.estimatePressure();
                 const limit = this.level.max_pressure_bar || 400;
-                if (estPressure > limit) {
-                    errors.pressure_warning = 'Estimated pressure ' + estPressure.toFixed(0) + ' bar exceeds ' + limit + ' bar limit';
+                if (
+                    Number.isFinite(estPressure) &&
+                    estPressure > limit
+                ) {
+                    errors.pressure_warning =
+                        'Estimated pressure ' +
+                        estPressure.toFixed(0) +
+                        ' bar exceeds ' +
+                        limit +
+                        ' bar limit';
                 }
             }
 
@@ -186,7 +442,9 @@ function hplcSimulator() {
                     end_b: parseFloat(this.params.end_b),
                     ramp_time: parseFloat(this.params.ramp_time),
                     ph: parseFloat(this.params.ph),
-                    buffer_concentration_mm: 10,
+                    buffer_concentration_mm: parseFloat(
+                        this.params.buffer_concentration_mm,
+                    ),
                     is_gradient: this.params.is_gradient,
                 },
                 column: {
