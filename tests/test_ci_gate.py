@@ -43,7 +43,7 @@ PRECOMMIT_PIN = "pre-commit==4.7.0"
 PYTEST_COV_PIN = "pytest-cov==6.1.1"
 UV_VERSION = "0.14.0"
 SETUP_UV_ACTION = "astral-sh/setup-uv@v10"
-MIGRATED_UV_JOBS = ("lint", "test", "typecheck", "build")
+MIGRATED_UV_JOBS = ("lint", "test", "typecheck", "security-scan", "build")
 
 BASE_DEPENDENCIES = (
     "chempy==0.9.0",
@@ -128,11 +128,33 @@ SCOPED_COV_MODULES = (
 # under the R020/D015 DRF pin (PYSEC-2026-3827, PYSEC-2026-3828).
 DRF_ADVISORY_IGNORES = ("PYSEC-2026-3827", "PYSEC-2026-3828")
 
-# The single-line `run:` for the blocking pip-audit step.
-PIP_AUDIT_RUN_RE = re.compile(r"^[ \t]*run: (pip-audit .*)$", re.MULTILINE)
+# The single-line `run:` for the blocking pip-audit step (uv tool run).
+PIP_AUDIT_RUN_RE = re.compile(
+    r"^[ \t]*run: (uv tool run .*pip-audit .*)$", re.MULTILINE
+)
 
-# The single-line `run:` for the advisory safety step.
-SAFETY_RUN_RE = re.compile(r"^[ \t]*run: (safety .*)$", re.MULTILINE)
+# The single-line `run:` for the advisory safety step (uv tool run).
+SAFETY_RUN_RE = re.compile(
+    r"^[ \t]*run: (uv tool run .*safety .*)$", re.MULTILINE
+)
+
+# Ticket #108: the security-scan job runs against an ephemeral lock-derived
+# Lambda ship-set requirement export and exact-pinned pip-audit via uv tool.
+PIP_AUDIT_PIN = "pip-audit==2.10.1"
+SECURITY_SCAN_EXPORT_STEP = "Export locked Lambda requirements (ephemeral)"
+SECURITY_SCAN_PIP_AUDIT_STEP = "pip-audit (blocking dependency gate)"
+SECURITY_SCAN_SAFETY_STEP = (
+    "Safety check (known vulnerabilities, advisory only)"
+)
+SECURITY_SCAN_UPLOAD_STEP = "Upload scan results"
+LAMBDA_EXPORT_PATH = "${{ runner.temp }}/requirements-lambda.txt"
+LAMBDA_EXPORT_RUN_RE = re.compile(
+    r"(?m)^[ \t]*run:[ \t]*uv export --locked --no-dev --extra lambda "
+    r"--no-hashes --no-emit-project "
+    r'--output-file "'
+    + re.escape(LAMBDA_EXPORT_PATH)
+    + r'"[ \t]*$'
+)
 
 # The exact literal that used to be the committed SECRET_KEY fallback in
 # config/settings/base.py (removed by S05-T01 for R016). Duplicated from
@@ -1023,6 +1045,188 @@ def _build_job_errors(workflow_text):
             )
     if re.search(r"continue-on-error[ \t]*:[ \t]*true", job):
         errors.append("build job steps must not set continue-on-error: true")
+    return errors
+
+
+def _security_scan_job_errors(workflow_text):
+    """Return violations of the #108 locked-export security-scan wiring."""
+    job = _job_block(workflow_text, "security-scan")
+    if not job:
+        return [
+            ".github/workflows/deploy.yml must define a security-scan job"
+        ]
+    errors = _uv_wiring_errors(workflow_text, "security-scan")
+
+    export_step = _step_block(workflow_text, SECURITY_SCAN_EXPORT_STEP)
+    if export_step is None:
+        errors.append(
+            "the security-scan job must keep the ephemeral lock-derived "
+            f"'{SECURITY_SCAN_EXPORT_STEP}' step"
+        )
+    elif LAMBDA_EXPORT_RUN_RE.search(export_step) is None:
+        errors.append(
+            "the security-scan job must export the Lambda ship set from the "
+            "committed lockfile with 'uv export --locked --no-dev --extra "
+            "lambda --no-hashes --no-emit-project --output-file "
+            f'"{LAMBDA_EXPORT_PATH}"\''
+        )
+
+    pip_audit_step = _step_block(
+        workflow_text, SECURITY_SCAN_PIP_AUDIT_STEP
+    )
+    if pip_audit_step is None:
+        errors.append(
+            "the security-scan job must keep the blocking pip-audit step"
+        )
+    else:
+        match = PIP_AUDIT_RUN_RE.search(pip_audit_step)
+        if match is None:
+            errors.append(
+                "pip-audit must run via uv tool execution with the exact "
+                f"pin: uv tool run --from {PIP_AUDIT_PIN} pip-audit ..."
+            )
+        else:
+            run = match.group(1)
+            if not run.startswith(
+                f"uv tool run --from {PIP_AUDIT_PIN} pip-audit "
+            ):
+                errors.append(
+                    "pip-audit must run via uv tool execution with the "
+                    f"exact pin --from {PIP_AUDIT_PIN}"
+                )
+            if "|| true" in run or "|| exit 0" in run:
+                errors.append(
+                    "the pip-audit step must remain blocking (R008): no "
+                    "'|| true' or '|| exit 0'"
+                )
+            if f'-r "{LAMBDA_EXPORT_PATH}"' not in run:
+                errors.append(
+                    "pip-audit must audit the ephemeral Lambda export in "
+                    f'declaration mode (-r "{LAMBDA_EXPORT_PATH}")'
+                )
+            if "requirements/" in run:
+                errors.append(
+                    "pip-audit must not scan a legacy requirements path"
+                )
+            if "--format json" not in run:
+                errors.append("pip-audit must keep --format json")
+            if "--output pip-audit-results.json" not in run:
+                errors.append(
+                    "pip-audit must keep writing pip-audit-results.json"
+                )
+            for advisory in DRF_ADVISORY_IGNORES:
+                if f"--ignore-vuln {advisory}" not in run:
+                    errors.append(
+                        f"pip-audit must allowlist {advisory} (deliberate "
+                        "DRF pin, R020/D015)"
+                    )
+            if run.count("--ignore-vuln") != 2:
+                errors.append(
+                    "the pip-audit allowlist must stay exactly the two DRF "
+                    "advisories; widening it weakens R008"
+                )
+
+    safety_step = _step_block(workflow_text, SECURITY_SCAN_SAFETY_STEP)
+    if safety_step is None:
+        errors.append(
+            "the security-scan job must keep the advisory safety step"
+        )
+    else:
+        match = SAFETY_RUN_RE.search(safety_step)
+        if match is None:
+            errors.append(
+                "safety must run via uv tool execution against the Lambda "
+                "export"
+            )
+        else:
+            run = match.group(1)
+            if not run.startswith("uv tool run safety check "):
+                errors.append(
+                    "safety must run unpinned via 'uv tool run safety check'"
+                )
+            if "safety==" in run or re.search(r"--from[ \t]+safety==", run):
+                errors.append("safety must remain unpinned")
+            if f'-r "{LAMBDA_EXPORT_PATH}"' not in run:
+                errors.append(
+                    "safety must scan the ephemeral Lambda export with "
+                    f'-r "{LAMBDA_EXPORT_PATH}"'
+                )
+            if "--output json" not in run:
+                errors.append("safety must keep --output json")
+            if "> safety-results.json" not in run:
+                errors.append("safety must keep writing safety-results.json")
+            if "|| true" not in run:
+                errors.append(
+                    "the safety step must stay explicitly advisory with "
+                    "'|| true' (deprecated scanner; R008 is pip-audit)"
+                )
+
+    upload_step = _step_block(workflow_text, SECURITY_SCAN_UPLOAD_STEP)
+    if upload_step is None:
+        errors.append(
+            "the security-scan job must keep the 'Upload scan results' step"
+        )
+    else:
+        if not re.search(
+            r"(?m)^[ \t]*uses:[ \t]*actions/upload-artifact@v5[ \t]*$",
+            upload_step,
+        ):
+            errors.append(
+                "security scan results must upload via "
+                "actions/upload-artifact@v5"
+            )
+        if not re.search(
+            r"(?m)^[ \t]*name:[ \t]*security-scan-results[ \t]*$",
+            upload_step,
+        ):
+            errors.append(
+                "the scan artifact name must remain security-scan-results"
+            )
+        for artifact in (
+            "pip-audit-results.json",
+            "safety-results.json",
+        ):
+            if not re.search(
+                r"(?m)^[ \t]*" + re.escape(artifact) + r"[ \t]*$",
+                upload_step,
+            ):
+                errors.append(
+                    "the scan artifact must keep including "
+                    f"{artifact}"
+                )
+        if not re.search(
+            r"(?m)^[ \t]*retention-days:[ \t]*30[ \t]*$", upload_step
+        ):
+            errors.append(
+                "the scan artifact must keep retention-days: 30"
+            )
+
+    if re.search(r"continue-on-error[ \t]*:[ \t]*true", job):
+        errors.append(
+            "security-scan steps must not use continue-on-error: true; "
+            "pip-audit is blocking and safety uses '|| true'"
+        )
+
+    positions = []
+    for marker in (
+        export_step,
+        pip_audit_step,
+        safety_step,
+        upload_step,
+    ):
+        positions.append(job.find(marker) if marker else -1)
+    if all(position >= 0 for position in positions):
+        export_pos, pip_pos, safety_pos, upload_pos = positions
+        if not (
+            export_pos < pip_pos
+            and export_pos < safety_pos
+            and pip_pos < upload_pos
+            and safety_pos < upload_pos
+        ):
+            errors.append(
+                "the security-scan job must export before scanning and "
+                "upload after both scanners"
+            )
     return errors
 
 
@@ -2103,10 +2307,16 @@ class DependencyAuditGateTests(SimpleTestCase):
         """Declaration mode audits only what the image ships, not tool deps."""
         run = self._pip_audit_run()
         self.assertIn(
-            "-r requirements/requirements-lambda.txt",
+            f'-r "{LAMBDA_EXPORT_PATH}"',
             run,
-            "pip-audit must audit the Lambda ship set in declaration mode "
-            "(-r), otherwise it also flags the scan tools' own deps.",
+            "pip-audit must audit the ephemeral lock-derived Lambda ship set "
+            "in declaration mode (-r), otherwise it also flags the scan "
+            "tools' own deps.",
+        )
+        self.assertNotIn(
+            "requirements/",
+            run,
+            "pip-audit must not scan a legacy requirements path.",
         )
 
     def test_pip_audit_allowlist_is_exactly_the_two_drf_advisories(self):
@@ -2128,12 +2338,66 @@ class DependencyAuditGateTests(SimpleTestCase):
 
     def test_pip_audit_tool_is_pinned(self):
         text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
-        self.assertRegex(
-            text,
-            r"pip install pip-audit==\S+",
-            "pip-audit must be installed at a pinned version so the blocking "
-            "gate cannot shift under the workflow unnoticed.",
+        job = _job_block(text, "security-scan")
+        self.assertIn(
+            f"uv tool run --from {PIP_AUDIT_PIN} pip-audit",
+            job,
+            "pip-audit must run through uv tool execution at its exact "
+            f"pinned version {PIP_AUDIT_PIN} so the blocking gate cannot "
+            "shift under the workflow unnoticed.",
         )
+        self.assertNotRegex(
+            job,
+            r"(?i)\bpip(?:3)?[ \t]+install\b",
+            "the security-scan job must not install scanners with pip.",
+        )
+
+    def test_security_scan_exports_ephemeral_lambda_requirements(self):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        step = _step_block(text, SECURITY_SCAN_EXPORT_STEP)
+        self.assertIsNotNone(
+            step,
+            "the security-scan job must export the Lambda ship set from the "
+            "committed lockfile into a temporary location.",
+        )
+        assert step is not None
+        self.assertRegex(step, LAMBDA_EXPORT_RUN_RE)
+        self.assertNotIn("requirements/", step)
+        self.assertFalse(
+            (REPO_ROOT / "requirements-lambda.txt").exists(),
+            "the generated Lambda requirements export must stay ephemeral "
+            "and never be committed to the repository.",
+        )
+
+    def test_safety_runs_via_uv_against_the_lambda_export(self):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        step = _step_block(text, SECURITY_SCAN_SAFETY_STEP)
+        self.assertIsNotNone(step, "the safety step should remain wired.")
+        assert step is not None
+        self.assertIn("uv tool run safety check", step)
+        self.assertNotIn("safety==", step)
+        self.assertIn(f'-r "{LAMBDA_EXPORT_PATH}"', step)
+        self.assertIn("--output json", step)
+        self.assertIn("> safety-results.json", step)
+        self.assertIn("|| true", step)
+
+    def test_security_scan_job_passes_all_guards(self):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(_security_scan_job_errors(text), [])
+
+    def test_security_scan_artifact_upload_is_preserved(self):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        step = _step_block(text, SECURITY_SCAN_UPLOAD_STEP)
+        self.assertIsNotNone(
+            step,
+            "the security-scan job must keep the 'Upload scan results' step.",
+        )
+        assert step is not None
+        self.assertIn("uses: actions/upload-artifact@v5", step)
+        self.assertIn("name: security-scan-results", step)
+        self.assertIn("pip-audit-results.json", step)
+        self.assertIn("safety-results.json", step)
+        self.assertIn("retention-days: 30", step)
 
     def test_safety_step_stays_advisory_only(self):
         """`safety check` is deprecated and exits 64; R008 is pip-audit."""
@@ -2146,6 +2410,211 @@ class DependencyAuditGateTests(SimpleTestCase):
             match.group(1),
             "the safety step must stay explicitly non-blocking (it is "
             "deprecated and exits 64); only pip-audit gates R008.",
+        )
+
+
+class SecurityScanWorkflowNegativeTests(SimpleTestCase):
+    """Mutation negatives prove the #108 security-scan guards are not vacuous."""
+
+    def _assert_mutations_rejected(self, mutations):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        for label, old, new in mutations:
+            with self.subTest(mutation=label):
+                self.assertIn(old, text)
+                mutated = text.replace(old, new)
+                self.assertNotEqual(mutated, text)
+                self.assertTrue(
+                    _security_scan_job_errors(mutated),
+                    f"security-scan guard missed mutation: {label}",
+                )
+
+    def test_export_step_mutations_are_detected(self):
+        self._assert_mutations_rejected(
+            (
+                (
+                    "export-unlocked",
+                    "uv export --locked --no-dev --extra lambda",
+                    "uv export --no-dev --extra lambda",
+                ),
+                (
+                    "export-includes-dev",
+                    "uv export --locked --no-dev --extra lambda",
+                    "uv export --locked --extra lambda",
+                ),
+                (
+                    "export-wrong-extra",
+                    "uv export --locked --no-dev --extra lambda",
+                    "uv export --locked --no-dev --extra production",
+                ),
+                (
+                    "export-legacy-path",
+                    f'--output-file "{LAMBDA_EXPORT_PATH}"',
+                    "--output-file requirements/requirements-lambda.txt",
+                ),
+                (
+                    "export-repo-root-path",
+                    f'--output-file "{LAMBDA_EXPORT_PATH}"',
+                    "--output-file requirements-lambda.txt",
+                ),
+                ("export-hashes-emitted", " --no-hashes", ""),
+                ("export-project-emitted", " --no-emit-project", ""),
+                (
+                    "export-step-renamed",
+                    "      - name: Export locked Lambda requirements "
+                    "(ephemeral)\n",
+                    "      - name: Export requirements\n",
+                ),
+            )
+        )
+
+    def test_pip_audit_mutations_are_detected(self):
+        self._assert_mutations_rejected(
+            (
+                (
+                    "pip-audit-unpinned",
+                    "uv tool run --from pip-audit==2.10.1 pip-audit",
+                    "uv tool run pip-audit",
+                ),
+                (
+                    "pip-audit-version-drift",
+                    "pip-audit==2.10.1",
+                    "pip-audit==2.10.2",
+                ),
+                (
+                    "pip-audit-not-uv-tool",
+                    "uv tool run --from pip-audit==2.10.1 pip-audit -r",
+                    "pip-audit -r",
+                ),
+                (
+                    "pip-audit-nonblocking",
+                    "--ignore-vuln PYSEC-2026-3828\n",
+                    "--ignore-vuln PYSEC-2026-3828 || true\n",
+                ),
+                (
+                    "pip-audit-continue-on-error",
+                    "      - name: pip-audit (blocking dependency gate)\n",
+                    "      - name: pip-audit (blocking dependency gate)\n"
+                    "        continue-on-error: true\n",
+                ),
+                (
+                    "pip-audit-extra-ignore",
+                    "--ignore-vuln PYSEC-2026-3828\n",
+                    "--ignore-vuln PYSEC-2026-3828 "
+                    "--ignore-vuln PYSEC-2026-9999\n",
+                ),
+                (
+                    "pip-audit-missing-ignore",
+                    " --ignore-vuln PYSEC-2026-3828\n",
+                    "\n",
+                ),
+                (
+                    "pip-audit-legacy-path",
+                    f'pip-audit -r "{LAMBDA_EXPORT_PATH}"',
+                    "pip-audit -r requirements/requirements-lambda.txt",
+                ),
+                (
+                    "pip-audit-drops-declaration-mode",
+                    f'pip-audit -r "{LAMBDA_EXPORT_PATH}"',
+                    f'pip-audit "{LAMBDA_EXPORT_PATH}"',
+                ),
+                (
+                    "pip-audit-format-not-json",
+                    "--format json --output pip-audit-results.json",
+                    "--format columns --output pip-audit-results.json",
+                ),
+                (
+                    "pip-audit-output-renamed",
+                    "--output pip-audit-results.json",
+                    "--output audit.json",
+                ),
+            )
+        )
+
+    def test_safety_mutations_are_detected(self):
+        self._assert_mutations_rejected(
+            (
+                (
+                    "safety-nonblocking-removed",
+                    "--output json > safety-results.json || true",
+                    "--output json > safety-results.json",
+                ),
+                (
+                    "safety-not-uv",
+                    "uv tool run safety check",
+                    "safety check",
+                ),
+                (
+                    "safety-pinned",
+                    "uv tool run safety check",
+                    "uv tool run --from safety==3.0.0 safety check",
+                ),
+                (
+                    "safety-legacy-path",
+                    f'safety check -r "{LAMBDA_EXPORT_PATH}"',
+                    "safety check -r requirements/requirements-lambda.txt",
+                ),
+                (
+                    "safety-drops-export",
+                    f'uv tool run safety check -r "{LAMBDA_EXPORT_PATH}"',
+                    "uv tool run safety check",
+                ),
+                (
+                    "safety-drops-json-report",
+                    "--output json > safety-results.json || true",
+                    "--output json || true",
+                ),
+                (
+                    "safety-continue-on-error",
+                    "      - name: Safety check (known vulnerabilities, "
+                    "advisory only)\n",
+                    "      - name: Safety check (known vulnerabilities, "
+                    "advisory only)\n"
+                    "        continue-on-error: true\n",
+                ),
+            )
+        )
+
+    def test_artifact_and_no_pip_mutations_are_detected(self):
+        self._assert_mutations_rejected(
+            (
+                (
+                    "artifact-name-changed",
+                    "          name: security-scan-results\n",
+                    "          name: scan-results\n",
+                ),
+                (
+                    "artifact-drops-pip-audit",
+                    "            pip-audit-results.json\n",
+                    "",
+                ),
+                (
+                    "artifact-drops-safety",
+                    "            safety-results.json\n",
+                    "",
+                ),
+                (
+                    "artifact-retention-changed",
+                    "            safety-results.json\n"
+                    "          retention-days: 30",
+                    "            safety-results.json\n"
+                    "          retention-days: 7",
+                ),
+                (
+                    "artifact-action-drift",
+                    "uses: actions/upload-artifact@v5",
+                    "uses: actions/upload-artifact@v4",
+                ),
+                (
+                    "security-scan-pip-install-restored",
+                    "      - name: Export locked Lambda requirements "
+                    "(ephemeral)\n",
+                    "      - name: Install legacy requirements\n"
+                    "        run: pip install -r "
+                    "requirements/requirements-lambda.txt\n\n"
+                    "      - name: Export locked Lambda requirements "
+                    "(ephemeral)\n",
+                ),
+            )
         )
 
 
