@@ -9,7 +9,7 @@ level-progress aggregation.
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, Optional, Tuple, Union
 
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError
@@ -222,7 +222,7 @@ def _build_run_score(
 
 def _calculate_run_score(
     payload: Dict[str, Any], level: Level
-) -> tuple[float, bool]:
+) -> Tuple[float, bool]:
     """Compute the authoritative score and success flag for the Run."""
     return calculate_score(
         total_run_time=payload['total_run_time'],
