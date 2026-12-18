@@ -212,13 +212,16 @@ class UserScore(models.Model):
                 f'{self.level.max_pressure_bar:.0f} bar; overpressure flag must be set'
             )
         metadata_errors = {}
+        available_columns = None
+        if self.level_id:
+            available_columns = contract.normalize_available_columns(
+                self.level.available_columns
+            )
         issues = contract.validate_stored_metadata(
             self.mobile_phase,
             self.column_config,
             self.operation_config,
-            available_columns=(
-                self.level.available_columns if self.level_id else None
-            ),
+            available_columns=available_columns,
         )
         for issue in issues:
             field = issue.path[0]

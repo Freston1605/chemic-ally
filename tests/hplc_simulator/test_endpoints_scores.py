@@ -393,6 +393,61 @@ class TestStoredMetadataScoreRecording:
         assert 'column_config' in body['errors']
         assert UserScore.objects.count() == 0
 
+    @pytest.mark.parametrize(
+        ('operation_config', 'message'),
+        [
+            ({'flow_rate_ml_min': 0.0},
+             'Flow rate must be strictly positive'),
+            ({'temperature_c': 100}, 'Temperature must be 20-80 C'),
+            ({'injection_volume_ul': 0},
+             'Injection volume must be 1-100 uL'),
+        ],
+    )
+    def test_invalid_stored_operation_metadata_keeps_legacy_message(
+        self, client, api_level, valid_score_payload, fresh_result_token,
+        operation_config, message,
+    ):
+        payload = copy.deepcopy(valid_score_payload)
+        payload['operation_config'] = operation_config
+
+        response = client.post(
+            _scores_url(),
+            _with_token(payload, _fresh_token(fresh_result_token)),
+            format='json',
+        )
+
+        assert response.status_code == 400
+        body = response.json()
+        assert body['errors']['operation_config'] == [message]
+        assert UserScore.objects.count() == 0
+
+    @pytest.mark.parametrize(
+        ('field', 'config'),
+        [
+            ('mobile_phase', {'start_b': 'NaN'}),
+            ('column_config', {'chemistry': 'C18', 'length_mm': 'Infinity'}),
+            ('operation_config', {'flow_rate_ml_min': 'NaN'}),
+        ],
+    )
+    def test_non_finite_stored_metadata_returns_structured_400(
+        self, client, api_level, valid_score_payload, fresh_result_token,
+        field, config,
+    ):
+        payload = copy.deepcopy(valid_score_payload)
+        payload[field] = config
+
+        response = client.post(
+            _scores_url(),
+            _with_token(payload, _fresh_token(fresh_result_token)),
+            format='json',
+        )
+
+        assert response.status_code == 400
+        body = response.json()
+        assert set(body) == {'errors'}
+        assert field in body['errors']
+        assert UserScore.objects.count() == 0
+
 
 class TestScoreHistoryEndpoint:
     """``GET /hplc/api/scores/history/`` reads the calling session's scores."""

@@ -92,6 +92,7 @@ class TestSimulateViewDoesNotLeak:
         # database-backed cache. The VIEW is still exercised without any
         # database of its own -- the level lookup and the engine are mocked.
         level = MagicMock()
+        level.available_columns = ['C18']
         level.max_pressure_bar = 400.0
         level.analytes.all.return_value = []
 

@@ -212,6 +212,32 @@ class TestSimulateEndpointParameterContract:
         assert response.status_code == 400
         assert 'length_mm' in response.json()['errors']['column']
 
+    @pytest.mark.parametrize(
+        ('group', 'field', 'value'),
+        [
+            ('mobile_phase', 'start_b', 'NaN'),
+            ('mobile_phase', 'ph', 'Infinity'),
+            ('column', 'length_mm', 'NaN'),
+            ('column', 'id_mm', 'Infinity'),
+            ('column', 'particle_size_um', '-Infinity'),
+            ('operation', 'flow_rate_ml_min', 'NaN'),
+            ('operation', 'temperature_c', 'Infinity'),
+            ('operation', 'injection_volume_ul', 'NaN'),
+            ('operation', 'dwell_time_min', 'Infinity'),
+        ],
+    )
+    def test_non_finite_numeric_strings_rejected(
+        self, client, valid_simulate_payload, group, field, value
+    ):
+        payload = copy.deepcopy(valid_simulate_payload)
+        payload[group][field] = value
+
+        response = client.post(_simulate_url(), payload, format='json')
+
+        assert response.status_code == 400
+        errors = response.json()['errors']
+        assert errors[group][field] == ['A valid number is required.']
+
     def test_json_nonfinite_constant_rejected(
         self, client, valid_simulate_payload
     ):
@@ -240,6 +266,46 @@ class TestSimulateEndpointParameterContract:
         errors = response.json()['errors']
         assert errors['column']['chemistry'] == [
             'Column chemistry C8 is not available for this level',
+        ]
+
+    @pytest.mark.parametrize(
+        'malformed', ['C18', {'C18': True}, 123, []]
+    )
+    def test_malformed_level_available_columns_rejects_chemistry(
+        self, client, valid_simulate_payload, api_level_with_analytes,
+        malformed,
+    ):
+        api_level_with_analytes.available_columns = malformed
+        api_level_with_analytes.save(update_fields=['available_columns'])
+
+        response = client.post(
+            _simulate_url(), valid_simulate_payload, format='json'
+        )
+
+        assert response.status_code == 400
+        errors = response.json()['errors']
+        assert errors['column']['chemistry'] == [
+            'Column chemistry C18 is not available for this level',
+        ]
+
+    def test_missing_level_available_columns_rejects_chemistry(
+        self, client, valid_simulate_payload
+    ):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        level = SimpleNamespace(available_columns=None)
+        with patch(
+            'hplc_simulator.views.get_object_or_404', return_value=level
+        ):
+            response = client.post(
+                _simulate_url(), valid_simulate_payload, format='json'
+            )
+
+        assert response.status_code == 400
+        errors = response.json()['errors']
+        assert errors['column']['chemistry'] == [
+            'Column chemistry C18 is not available for this level',
         ]
 
     @pytest.mark.parametrize('chemistry', ['HILIC', 'NP'])

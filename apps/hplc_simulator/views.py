@@ -136,9 +136,9 @@ class SimulateView(APIView):
         level_id = data['level_id']
         level = get_object_or_404(Level, id=level_id, is_active=True)
 
-        available_columns = level.available_columns
-        if not isinstance(available_columns, (list, tuple, set)):
-            available_columns = None
+        available_columns = contract.normalize_available_columns(
+            level.available_columns
+        )
         issues = contract.validate_column_chemistry(
             data['column']['chemistry'],
             available_columns=available_columns,

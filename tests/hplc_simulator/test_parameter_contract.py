@@ -114,6 +114,16 @@ class TestContractNumericChecks:
         )
         assert issues == []
 
+    @pytest.mark.parametrize('value', ['NaN', 'Infinity', '-Infinity'])
+    def test_rejects_non_finite_numeric_strings(self, value):
+        issues = contract.validate_column(
+            {'chemistry': 'C18', 'length_mm': value}
+        )
+        assert [issue.path for issue in issues] == [
+            ('column', 'length_mm'),
+        ]
+        assert issues[0].message == contract.INVALID_NUMBER_MESSAGE
+
     def test_column_bounds_inclusive(self):
         issues = contract.validate_column(
             {
@@ -175,6 +185,32 @@ class TestContractChemistry:
             'C18', available_columns=['C18']
         ) == []
 
+    @pytest.mark.parametrize(
+        'available_columns', ['C18', {'C18': True}, 123, []]
+    )
+    def test_malformed_or_empty_available_columns_rejects_chemistry(
+        self, available_columns
+    ):
+        issues = contract.validate_column_chemistry(
+            'C18', available_columns=available_columns
+        )
+        assert len(issues) == 1
+        assert issues[0].path == ('column', 'chemistry')
+        assert issues[0].code == 'unavailable_chemistry'
+
+    def test_normalize_available_columns(self):
+        assert contract.normalize_available_columns(
+            ['C18', 'C8']
+        ) == ('C18', 'C8')
+        assert contract.normalize_available_columns(('C18',)) == ('C18',)
+        assert contract.normalize_available_columns({'C18'}) == ('C18',)
+        assert contract.normalize_available_columns('C18') == ()
+        assert contract.normalize_available_columns({'C18': True}) == ()
+        assert contract.normalize_available_columns(None) == ()
+        assert contract.normalize_available_columns([1, 'C18', None]) == (
+            'C18',
+        )
+
 
 class TestContractCrossFieldRules:
     """Ordering and silica pH safety rule."""
@@ -217,16 +253,16 @@ class TestContractCrossFieldRules:
         ) == []
 
     def test_full_validation_reports_nested_paths(self):
-        issues = contract.validate_simulation_parameters(
+        issues = contract.validate_stored_metadata(
             mobile_phase={
                 'start_b': 5, 'end_b': 95, 'ramp_time': 20,
                 'ph': 8.0, 'buffer_concentration_mm': 10,
             },
-            column={
+            column_config={
                 'chemistry': 'C18', 'length_mm': 150,
                 'id_mm': 4.6, 'particle_size_um': 5.0,
             },
-            operation={
+            operation_config={
                 'flow_rate_ml_min': 1.0, 'temperature_c': 30,
                 'injection_volume_ul': 10, 'dwell_time_min': 1.0,
             },
@@ -292,6 +328,54 @@ class TestContractStoredMetadata:
             ('column_config', 'chemistry'),
         ]
 
+    @pytest.mark.parametrize(
+        ('operation_config', 'field', 'message'),
+        [
+            ({'flow_rate_ml_min': 0.0}, 'flow_rate_ml_min',
+             'Flow rate must be strictly positive'),
+            ({'flow_rate_ml_min': -0.5}, 'flow_rate_ml_min',
+             'Flow rate must be strictly positive'),
+            ({'temperature_c': 10}, 'temperature_c',
+             'Temperature must be 20-80 C'),
+            ({'temperature_c': 100}, 'temperature_c',
+             'Temperature must be 20-80 C'),
+            ({'injection_volume_ul': 0.5}, 'injection_volume_ul',
+             'Injection volume must be 1-100 uL'),
+            ({'injection_volume_ul': 101}, 'injection_volume_ul',
+             'Injection volume must be 1-100 uL'),
+        ],
+    )
+    def test_legacy_operation_messages_preserved(
+        self, operation_config, field, message
+    ):
+        issues = contract.validate_stored_metadata(
+            operation_config=operation_config
+        )
+        assert len(issues) == 1
+        assert issues[0].path == ('operation_config', field)
+        assert issues[0].message == message
+
+    @pytest.mark.parametrize(
+        ('operation_config', 'field', 'message'),
+        [
+            ({'flow_rate_ml_min': 0.05}, 'flow_rate_ml_min',
+             'Ensure this value is greater than or equal to 0.1.'),
+            ({'flow_rate_ml_min': 10}, 'flow_rate_ml_min',
+             'Ensure this value is less than or equal to 5.0.'),
+            ({'dwell_time_min': 11}, 'dwell_time_min',
+             'Ensure this value is less than or equal to 10.0.'),
+        ],
+    )
+    def test_new_operation_bound_checks_retained(
+        self, operation_config, field, message
+    ):
+        issues = contract.validate_stored_metadata(
+            operation_config=operation_config
+        )
+        assert len(issues) == 1
+        assert issues[0].path == ('operation_config', field)
+        assert issues[0].message == message
+
     def test_cross_field_and_pH_rules_apply(self):
         issues = contract.validate_stored_metadata(
             mobile_phase={'start_b': 60, 'end_b': 50, 'ph': 8.0},
@@ -309,6 +393,18 @@ class TestContractStoredMetadata:
         assert [issue.path for issue in issues] == [
             ('operation_config', 'flow_rate_ml_min'),
         ]
+
+    @pytest.mark.parametrize(
+        'value', ['NaN', 'Infinity', '-Infinity', math.nan, math.inf]
+    )
+    def test_non_finite_stored_values_reject_invalid_number(self, value):
+        issues = contract.validate_stored_metadata(
+            operation_config={'flow_rate_ml_min': value},
+        )
+        assert [issue.path for issue in issues] == [
+            ('operation_config', 'flow_rate_ml_min'),
+        ]
+        assert issues[0].message == contract.INVALID_NUMBER_MESSAGE
 
 
 class TestContractEngineBuilders:
@@ -370,6 +466,36 @@ class TestContractEngineBuilders:
         assert config.injection_volume_ul == 10
         assert config.dwell_time_min == 1.0
 
+    @pytest.mark.parametrize('data', [
+        {'start_b': math.nan},
+        {'end_b': 'Infinity'},
+        {'ph': 99},
+        {'start_b': 60, 'end_b': 50},
+    ])
+    def test_mobile_phase_builder_rejects_invalid_values(self, data):
+        with pytest.raises(ValueError):
+            contract.build_mobile_phase_config(data)
+
+    @pytest.mark.parametrize('data', [
+        {'length_mm': math.nan},
+        {'id_mm': 'Infinity'},
+        {'particle_size_um': 99},
+        {'chemistry': 'HILIC'},
+    ])
+    def test_column_builder_rejects_invalid_values(self, data):
+        with pytest.raises(ValueError):
+            contract.build_column_config(data)
+
+    @pytest.mark.parametrize('data', [
+        {'flow_rate_ml_min': math.nan},
+        {'temperature_c': 'Infinity'},
+        {'injection_volume_ul': 0},
+        {'dwell_time_min': 11},
+    ])
+    def test_operation_builder_rejects_invalid_values(self, data):
+        with pytest.raises(ValueError):
+            contract.build_operation_config(data)
+
 
 class TestContractBrowserExport:
     """Browser contract carries bounds, defaults, standard sizes, rules."""
@@ -405,6 +531,7 @@ class TestContractBrowserExport:
         )
         assert data['rules']['silica_ph_max'] == 7.5
         assert data['rules']['silica_chemistries'] == ['C18', 'C8', 'C4']
+        assert data['rules']['particle_size_warning_below_um'] == 2.0
 
     def test_browser_contract_is_json_serializable_and_isolated(self):
         import json
