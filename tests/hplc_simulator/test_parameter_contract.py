@@ -364,6 +364,16 @@ class TestContractStoredMetadata(SimpleTestCase):
             ('column_config', 'chemistry'),
         ]
 
+    def test_explicit_absent_available_columns_rejects_chemistry(self):
+        issues = contract.validate_stored_metadata(
+            column_config={'chemistry': 'C18'},
+            available_columns=None,
+        )
+        assert [issue.path for issue in issues] == [
+            ('column_config', 'chemistry'),
+        ]
+        assert issues[0].code == 'unavailable_chemistry'
+
     def test_unsupported_chemistry_rejected(self):
         issues = contract.validate_stored_metadata(
             column_config={'chemistry': 'HILIC'},
@@ -579,6 +589,23 @@ class TestContractBrowserExport(SimpleTestCase):
         assert data['rules']['silica_ph_max'] == 7.5
         assert data['rules']['silica_chemistries'] == ['C18', 'C8', 'C4']
         assert data['rules']['particle_size_warning_below_um'] == 2.0
+        assert data['rules']['messages'] == {
+            'invalid_number': 'A valid number is required.',
+            'bound_range': '{label} must be {min}-{max}',
+            'end_b_before_start_b': 'End B% must be >= Start B%',
+            'unsupported_chemistry': (
+                'Unsupported column chemistry {chemistry}'
+            ),
+            'unavailable_chemistry': (
+                'Column chemistry {chemistry} is not available for this level'
+            ),
+            'silica_ph_exceeded': (
+                'pH {ph} may damage {chemistry} silica columns'
+            ),
+            'pressure_warning': (
+                'Estimated pressure {pressure} bar exceeds {limit} bar limit'
+            ),
+        }
 
     def test_browser_contract_is_json_serializable_and_isolated(self):
         import json
@@ -594,79 +621,4 @@ class TestContractBrowserExport(SimpleTestCase):
         ]
 
 
-class TestContractErrorMapping(SimpleTestCase):
-    """Canonical issue paths map to nested field-error dictionaries."""
 
-    def test_errors_from_issues_nests_and_accumulates_messages(self):
-        issues = [
-            contract.ValidationIssue(
-                ('column', 'length_mm'), 'too short', 'min_value'
-            ),
-            contract.ValidationIssue(
-                ('column', 'length_mm'), 'too long', 'max_value'
-            ),
-            contract.ValidationIssue(
-                ('column', 'chemistry'), 'bad chemistry', 'unknown_chemistry'
-            ),
-            contract.ValidationIssue(
-                ('mobile_phase', 'ph'), 'unsafe pH', 'silica_ph_exceeded'
-            ),
-        ]
-        assert contract.errors_from_issues(issues) == {
-            'column': {
-                'length_mm': ['too short', 'too long'],
-                'chemistry': ['bad chemistry'],
-            },
-            'mobile_phase': {'ph': ['unsafe pH']},
-        }
-
-    def test_errors_from_issues_empty_and_top_level_paths(self):
-        assert contract.errors_from_issues([]) == {}
-        issue = contract.ValidationIssue(('field',), 'bad', 'unknown')
-        assert contract.errors_from_issues([issue]) == {'field': ['bad']}
-
-    def test_errors_from_issues_single_leaf_message_keeps_scalar_shape(self):
-        issues = [
-            contract.ValidationIssue(
-                ('mobile_phase', 'ph'),
-                'pH 8.0 exceeds safe range for C18 silica columns (max ~7.5)',
-                'silica_ph_exceeded',
-            ),
-        ]
-        assert contract.errors_from_issues(
-            issues, single_leaf_message=True
-        ) == {
-            'mobile_phase': {
-                'ph': (
-                    'pH 8.0 exceeds safe range for C18 silica columns '
-                    '(max ~7.5)'
-                ),
-            },
-        }
-
-    def test_collapsed_errors_from_issues_joins_by_top_level_field(self):
-        issues = [
-            contract.ValidationIssue(
-                ('column', 'length_mm'), 'too short', 'min_value'
-            ),
-            contract.ValidationIssue(
-                ('column', 'id_mm'), 'too narrow', 'min_value'
-            ),
-            contract.ValidationIssue(
-                ('column', 'length_mm'), 'too long', 'max_value'
-            ),
-            contract.ValidationIssue(
-                ('mobile_phase', 'ph'), 'unsafe pH', 'silica_ph_exceeded'
-            ),
-        ]
-        assert contract.collapsed_errors_from_issues(issues) == {
-            'column': 'too short too narrow too long',
-            'mobile_phase': 'unsafe pH',
-        }
-
-    def test_collapsed_errors_from_issues_empty_and_top_level(self):
-        assert contract.collapsed_errors_from_issues([]) == {}
-        issue = contract.ValidationIssue(('field',), 'bad', 'unknown')
-        assert contract.collapsed_errors_from_issues([issue]) == {
-            'field': 'bad',
-        }

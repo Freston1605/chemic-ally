@@ -4,12 +4,13 @@ This module is the single source of truth for parameter bounds, defaults,
 allowed column chemistries, Standard column sizes, cross-field rules, engine
 configuration construction, stored-metadata validation, and browser contract
 export data. It intentionally has no framework dependencies so it can be
-imported and tested on its own.
+imported and tested on its own. Error-shape adapters for DRF and model
+presentation live separately in ``contract_errors``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -74,6 +75,22 @@ STANDARD_COLUMN_SIZES = {
 }
 
 INVALID_NUMBER_MESSAGE = 'A valid number is required.'
+
+BROWSER_MESSAGE_TEMPLATES: dict[str, str] = {
+    'invalid_number': INVALID_NUMBER_MESSAGE,
+    'bound_range': '{label} must be {min}-{max}',
+    'end_b_before_start_b': 'End B% must be >= Start B%',
+    'unsupported_chemistry': 'Unsupported column chemistry {chemistry}',
+    'unavailable_chemistry': (
+        'Column chemistry {chemistry} is not available for this level'
+    ),
+    'silica_ph_exceeded': 'pH {ph} may damage {chemistry} silica columns',
+    'pressure_warning': (
+        'Estimated pressure {pressure} bar exceeds {limit} bar limit'
+    ),
+}
+
+_AVAILABLE_COLUMNS_UNSPECIFIED = object()
 
 
 @dataclass(frozen=True)
@@ -177,10 +194,15 @@ def validate_column_availability(
 def validate_column_chemistry(
     chemistry: Any,
     *,
-    available_columns: Any = None,
+    available_columns: Any = _AVAILABLE_COLUMNS_UNSPECIFIED,
     prefix: tuple[str, ...] = ('column',),
 ) -> list[ValidationIssue]:
-    """Validate the chemistry whitelist and optional Level availability."""
+    """Validate the chemistry whitelist and optional Level availability.
+
+    Omitting ``available_columns`` skips the Level-availability check. Passing
+    any value, including ``None`` for an absent or malformed Level list, runs
+    availability validation.
+    """
     path = prefix + ('chemistry',)
     if chemistry in UNSUPPORTED_COLUMN_CHEMISTRIES:
         return [ValidationIssue(
@@ -196,7 +218,7 @@ def validate_column_chemistry(
             'Choose from C18, C8, C4, Phenyl.',
             'unknown_chemistry',
         )]
-    if available_columns is not None:
+    if available_columns is not _AVAILABLE_COLUMNS_UNSPECIFIED:
         return validate_column_availability(
             chemistry,
             available_columns=available_columns,
@@ -208,7 +230,7 @@ def validate_column_chemistry(
 def validate_column(
     data: Mapping[str, Any],
     *,
-    available_columns: Sequence[str] | None = None,
+    available_columns: Any = _AVAILABLE_COLUMNS_UNSPECIFIED,
     prefix: tuple[str, ...] = ('column',),
 ) -> list[ValidationIssue]:
     """Validate present column fields, chemistry, and dimensions."""
@@ -292,7 +314,7 @@ def validate_stored_metadata(
     column_config: Mapping[str, Any] | None = None,
     operation_config: Mapping[str, Any] | None = None,
     *,
-    available_columns: Sequence[str] | None = None,
+    available_columns: Any = _AVAILABLE_COLUMNS_UNSPECIFIED,
 ) -> list[ValidationIssue]:
     """Validate present fields of stored run metadata.
 
@@ -329,48 +351,6 @@ def validate_stored_metadata(
         mobile_prefix=('mobile_phase',),
     ))
     return issues
-
-
-def errors_from_issues(
-    issues: Sequence[ValidationIssue],
-    *,
-    single_leaf_message: bool = False,
-) -> dict[str, Any]:
-    """Translate canonical contract issue paths into nested error dicts.
-
-    Leaves map to lists of all messages by default. With
-    ``single_leaf_message=True`` each leaf maps to its first message string so
-    legacy scalar error shapes stay exact.
-    """
-    errors: dict[str, Any] = {}
-    for issue in issues:
-        cursor: dict[str, Any] = errors
-        for part in issue.path[:-1]:
-            nested = cursor.get(part)
-            if not isinstance(nested, dict):
-                nested = {}
-                cursor[part] = nested
-            cursor = nested
-        leaf = issue.path[-1]
-        if single_leaf_message:
-            cursor.setdefault(leaf, issue.message)
-            continue
-        messages = cursor.setdefault(leaf, [])
-        messages.append(issue.message)
-    return errors
-
-
-def collapsed_errors_from_issues(
-    issues: Sequence[ValidationIssue],
-) -> dict[str, str]:
-    """Translate issues into top-level field keys with space-joined messages."""
-    grouped: dict[str, list[str]] = {}
-    for issue in issues:
-        grouped.setdefault(issue.path[0], []).append(issue.message)
-    return {
-        field: ' '.join(messages)
-        for field, messages in grouped.items()
-    }
 
 
 def _validated_config_values(
@@ -463,5 +443,6 @@ def get_browser_contract() -> dict[str, Any]:
             'particle_size_warning_below_um': (
                 PARTICLE_SIZE_WARNING_BELOW_UM
             ),
+            'messages': dict(BROWSER_MESSAGE_TEMPLATES),
         },
     }

@@ -1,5 +1,6 @@
 from rest_framework import serializers
 
+from . import contract_errors
 from . import parameter_contract as contract
 from .models import Analyte, Level, LevelProgress, UserScore
 
@@ -30,7 +31,7 @@ def serializer_errors(
     field_issues = [
         issue for issue in issues if issue.code not in diverted_codes
     ]
-    errors = contract.errors_from_issues(
+    errors = contract_errors.errors_from_issues(
         field_issues,
         single_leaf_message=single_leaf_message,
     )

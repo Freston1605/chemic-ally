@@ -1,5 +1,6 @@
 from django.db import models
 
+from . import contract_errors
 from . import parameter_contract as contract
 
 
@@ -211,18 +212,20 @@ class UserScore(models.Model):
                 f'Pressure {self.max_pressure_bar:.0f} bar exceeds level limit '
                 f'{self.level.max_pressure_bar:.0f} bar; overpressure flag must be set'
             )
-        available_columns = None
         if self.level_id:
-            available_columns = contract.normalize_available_columns(
-                self.level.available_columns
+            issues = contract.validate_stored_metadata(
+                self.mobile_phase,
+                self.column_config,
+                self.operation_config,
+                available_columns=self.level.available_columns,
             )
-        issues = contract.validate_stored_metadata(
-            self.mobile_phase,
-            self.column_config,
-            self.operation_config,
-            available_columns=available_columns,
-        )
-        errors.update(contract.collapsed_errors_from_issues(issues))
+        else:
+            issues = contract.validate_stored_metadata(
+                self.mobile_phase,
+                self.column_config,
+                self.operation_config,
+            )
+        errors.update(contract_errors.collapsed_errors_from_issues(issues))
         if errors:
             from django.core.exceptions import ValidationError
             raise ValidationError(errors)
