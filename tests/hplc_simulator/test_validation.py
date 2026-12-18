@@ -3,6 +3,7 @@ from django.core.exceptions import ValidationError
 from hplc_simulator.models import Level, UserScore
 from hplc_simulator.serializers import (
     ColumnConfigSerializer,
+    MobilePhaseSerializer,
     OperationConfigSerializer,
     SimulationRequestSerializer,
 )
@@ -99,6 +100,52 @@ class TestColumnConfigSerializer:
         serializer = ColumnConfigSerializer(data=data)
         assert not serializer.is_valid()
         assert 'chemistry' in serializer.errors
+
+    @pytest.mark.parametrize(
+        'field', ['length_mm', 'id_mm', 'particle_size_um']
+    )
+    @pytest.mark.parametrize('value', ['NaN', 'Infinity', '-Infinity'])
+    def test_rejects_non_finite_dimension_values(self, field, value):
+        data = {
+            'chemistry': 'C18',
+            'length_mm': 150,
+            'id_mm': 4.6,
+            'particle_size_um': 5.0,
+        }
+        data[field] = value
+        serializer = ColumnConfigSerializer(data=data)
+        assert not serializer.is_valid()
+        assert serializer.errors[field] == ['A valid number is required.']
+
+
+class TestNonFiniteRequestParameters:
+    """Non-finite numeric strings are rejected by contract rules."""
+
+    @pytest.mark.parametrize('value', ['NaN', 'Infinity', '-Infinity'])
+    def test_mobile_phase_rejects_non_finite_values(self, value):
+        data = {
+            'start_b': value,
+            'end_b': 95,
+            'ramp_time': 20,
+            'ph': 3.0,
+            'buffer_concentration_mm': 10,
+        }
+        serializer = MobilePhaseSerializer(data=data)
+        assert not serializer.is_valid()
+        assert serializer.errors['start_b'] == ['A valid number is required.']
+
+    @pytest.mark.parametrize('value', ['NaN', 'Infinity', '-Infinity'])
+    def test_operation_rejects_non_finite_values(self, value):
+        data = {
+            'flow_rate_ml_min': value,
+            'temperature_c': 30,
+            'injection_volume_ul': 10,
+        }
+        serializer = OperationConfigSerializer(data=data)
+        assert not serializer.is_valid()
+        assert serializer.errors['flow_rate_ml_min'] == [
+            'A valid number is required.',
+        ]
 
 
 class TestOperationConfigSerializer:
@@ -382,6 +429,43 @@ class TestUserScoreClean:
             score.full_clean()
         assert 'operation_config' in exc_info.value.message_dict
 
+    @pytest.mark.parametrize(
+        'malformed', ['C18', {'C18': True}, 123, None]
+    )
+    def test_malformed_level_available_columns_rejects_chemistry(
+        self, db, sample_level, malformed
+    ):
+        score = self._make_score(sample_level)
+        score.level.available_columns = malformed
+        with pytest.raises(ValidationError) as exc_info:
+            score.full_clean()
+        assert 'column_config' in exc_info.value.message_dict
+
+    @pytest.mark.parametrize(
+        ('operation_config', 'message'),
+        [
+            ({'flow_rate_ml_min': 0.0},
+             'Flow rate must be strictly positive'),
+            ({'flow_rate_ml_min': -0.5},
+             'Flow rate must be strictly positive'),
+            ({'temperature_c': 10}, 'Temperature must be 20-80 C'),
+            ({'temperature_c': 100}, 'Temperature must be 20-80 C'),
+            ({'injection_volume_ul': 0.5},
+             'Injection volume must be 1-100 uL'),
+            ({'injection_volume_ul': 101},
+             'Injection volume must be 1-100 uL'),
+        ],
+    )
+    def test_legacy_operation_messages_preserved(
+        self, db, sample_level, operation_config, message
+    ):
+        score = self._make_score(
+            sample_level, operation_config=operation_config
+        )
+        with pytest.raises(ValidationError) as exc_info:
+            score.full_clean()
+        assert exc_info.value.message_dict['operation_config'] == [message]
+
     def test_non_object_metadata_rejected(self, db, sample_level):
         score = self._make_score(
             sample_level,
@@ -390,3 +474,19 @@ class TestUserScoreClean:
         with pytest.raises(ValidationError) as exc_info:
             score.full_clean()
         assert 'operation_config' in exc_info.value.message_dict
+
+    @pytest.mark.parametrize(
+        ('field', 'value'),
+        [
+            ('mobile_phase', {'start_b': 'NaN'}),
+            ('column_config', {'chemistry': 'C18', 'length_mm': 'Infinity'}),
+            ('operation_config', {'flow_rate_ml_min': 'NaN'}),
+        ],
+    )
+    def test_non_finite_or_non_numeric_stored_metadata_rejected(
+        self, db, sample_level, field, value
+    ):
+        score = self._make_score(sample_level, **{field: value})
+        with pytest.raises(ValidationError) as exc_info:
+            score.full_clean()
+        assert field in exc_info.value.message_dict

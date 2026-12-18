@@ -53,7 +53,9 @@ class LevelDetailSerializer(serializers.ModelSerializer):
 
     def get_constraints(self, obj):
         return {
-            'available_columns': obj.available_columns,
+            'available_columns': list(
+                contract.normalize_available_columns(obj.available_columns)
+            ),
             'max_pressure_bar': obj.max_pressure_bar,
             'solvent_a': obj.solvent_a,
             'solvent_b': obj.solvent_b,
@@ -61,97 +63,75 @@ class LevelDetailSerializer(serializers.ModelSerializer):
 
 
 class MobilePhaseSerializer(serializers.Serializer):
-    start_b = serializers.FloatField(
-        min_value=contract.MOBILE_PHASE_BOUNDS['start_b'][0],
-        max_value=contract.MOBILE_PHASE_BOUNDS['start_b'][1],
-    )
-    end_b = serializers.FloatField(
-        min_value=contract.MOBILE_PHASE_BOUNDS['end_b'][0],
-        max_value=contract.MOBILE_PHASE_BOUNDS['end_b'][1],
-    )
-    ramp_time = serializers.FloatField(
-        min_value=contract.MOBILE_PHASE_BOUNDS['ramp_time'][0],
-        max_value=contract.MOBILE_PHASE_BOUNDS['ramp_time'][1],
-    )
-    ph = serializers.FloatField(
-        min_value=contract.MOBILE_PHASE_BOUNDS['ph'][0],
-        max_value=contract.MOBILE_PHASE_BOUNDS['ph'][1],
-    )
-    buffer_concentration_mm = serializers.FloatField(
-        min_value=contract.MOBILE_PHASE_BOUNDS[
-            'buffer_concentration_mm'
-        ][0],
-        max_value=contract.MOBILE_PHASE_BOUNDS[
-            'buffer_concentration_mm'
-        ][1],
-    )
+    start_b = serializers.FloatField()
+    end_b = serializers.FloatField()
+    ramp_time = serializers.FloatField()
+    ph = serializers.FloatField()
+    buffer_concentration_mm = serializers.FloatField()
     is_gradient = serializers.BooleanField(
         required=False,
         default=contract.MOBILE_PHASE_DEFAULTS['is_gradient'],
     )
 
     def validate(self, data):
-        issues = contract.validate_mobile_phase(
-            data, prefix=('mobile_phase',)
-        )
+        issues = contract.validate_mobile_phase(data, prefix=())
         if issues:
-            raise serializers.ValidationError([i.message for i in issues])
+            ordering = [
+                i.message for i in issues
+                if i.code == 'end_b_before_start_b'
+            ]
+            field_issues = [
+                i for i in issues if i.code != 'end_b_before_start_b'
+            ]
+            errors = serializer_errors_from_issues(field_issues)
+            if ordering:
+                errors.setdefault('non_field_errors', []).extend(ordering)
+            raise serializers.ValidationError(errors)
         return data
 
 
 class ColumnConfigSerializer(serializers.Serializer):
     chemistry = serializers.CharField()
-    length_mm = serializers.FloatField(
-        min_value=contract.COLUMN_BOUNDS['length_mm'][0],
-        max_value=contract.COLUMN_BOUNDS['length_mm'][1],
-    )
-    id_mm = serializers.FloatField(
-        min_value=contract.COLUMN_BOUNDS['id_mm'][0],
-        max_value=contract.COLUMN_BOUNDS['id_mm'][1],
-    )
-    particle_size_um = serializers.FloatField(
-        min_value=contract.COLUMN_BOUNDS['particle_size_um'][0],
-        max_value=contract.COLUMN_BOUNDS['particle_size_um'][1],
-    )
+    length_mm = serializers.FloatField()
+    id_mm = serializers.FloatField()
+    particle_size_um = serializers.FloatField()
 
     def validate(self, data):
         data = super().validate(data)
-        issues = contract.validate_column_chemistry(data['chemistry'])
+        issues = contract.validate_column(data, prefix=())
         if not issues:
             return data
+        dimension_issues = [
+            issue for issue in issues if issue.path != ('chemistry',)
+        ]
+        if dimension_issues:
+            raise serializers.ValidationError(
+                serializer_errors_from_issues(dimension_issues)
+            )
         if issues[0].code == 'unsupported_chemistry':
             raise serializers.ValidationError(
                 [i.message for i in issues]
             )
-        raise serializers.ValidationError({
-            'chemistry': [i.message for i in issues],
-        })
+        raise serializers.ValidationError(
+            serializer_errors_from_issues(issues)
+        )
 
 
 class OperationConfigSerializer(serializers.Serializer):
-    flow_rate_ml_min = serializers.FloatField(
-        min_value=contract.OPERATION_BOUNDS['flow_rate_ml_min'][0],
-        max_value=contract.OPERATION_BOUNDS['flow_rate_ml_min'][1],
-    )
-    temperature_c = serializers.FloatField(
-        min_value=contract.OPERATION_BOUNDS['temperature_c'][0],
-        max_value=contract.OPERATION_BOUNDS['temperature_c'][1],
-    )
-    injection_volume_ul = serializers.FloatField(
-        min_value=contract.OPERATION_BOUNDS['injection_volume_ul'][0],
-        max_value=contract.OPERATION_BOUNDS['injection_volume_ul'][1],
-    )
+    flow_rate_ml_min = serializers.FloatField()
+    temperature_c = serializers.FloatField()
+    injection_volume_ul = serializers.FloatField()
     dwell_time_min = serializers.FloatField(
-        min_value=contract.OPERATION_BOUNDS['dwell_time_min'][0],
-        max_value=contract.OPERATION_BOUNDS['dwell_time_min'][1],
         default=contract.OPERATION_DEFAULTS['dwell_time_min'],
         required=False,
     )
 
     def validate(self, data):
-        issues = contract.validate_operation(data, prefix=('operation',))
+        issues = contract.validate_operation(data, prefix=())
         if issues:
-            raise serializers.ValidationError([i.message for i in issues])
+            raise serializers.ValidationError(
+                serializer_errors_from_issues(issues)
+            )
         return data
 
 

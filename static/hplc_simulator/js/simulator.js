@@ -198,22 +198,36 @@ function hplcSimulator() {
             return nearest;
         },
 
-        refreshDimensionControl(field) {
+        getDimensionElements(field) {
             const mapping = this.dimensionFields[field];
-            if (!mapping) return;
-            const value = this.params[field];
-            if (typeof value === 'number' && Number.isFinite(value)) {
-                const slider = document.getElementById(mapping.sliderId);
-                if (slider) {
-                    slider.value = String(value);
-                    this.updateSliderFill(slider);
-                }
+            if (!mapping) return null;
+            return {
+                mapping,
+                slider: document.getElementById(mapping.sliderId),
+                number: document.getElementById(mapping.numberId),
+            };
+        },
+
+        applyDimensionValue(field, value) {
+            const controls = this.getDimensionElements(field);
+            if (!controls) return;
+            this.params[field] = value;
+            if (
+                controls.slider &&
+                typeof value === 'number' &&
+                Number.isFinite(value)
+            ) {
+                controls.slider.value = String(value);
+                this.updateSliderFill(controls.slider);
             }
-            const number = document.getElementById(mapping.numberId);
-            if (number && value !== undefined) {
-                number.value =
+            if (controls.number && value !== undefined) {
+                controls.number.value =
                     typeof value === 'number' ? String(value) : value;
             }
+        },
+
+        refreshDimensionControl(field) {
+            this.applyDimensionValue(field, this.params[field]);
         },
 
         onDimensionSlider(field, event) {
@@ -222,29 +236,23 @@ function hplcSimulator() {
             const value = this.snapToStandard
                 ? this.snapDimension(field, raw)
                 : raw;
-            this.params[field] = value;
-            event.target.value = String(value);
-            this.updateSliderFill(event);
-            const mapping = this.dimensionFields[field];
-            const number = document.getElementById(mapping.numberId);
-            if (number) number.value = String(value);
+            this.applyDimensionValue(field, value);
         },
 
         syncDimensionSlider(field, event) {
-            const mapping = this.dimensionFields[field];
-            if (!mapping) return;
-            const slider = document.getElementById(mapping.sliderId);
-            if (!slider) return;
+            const controls = this.getDimensionElements(field);
+            if (!controls || !controls.slider) return;
             const raw =
                 event && event.target ? event.target.value : this.params[field];
             if (raw === '') return;
             const numeric = Number(raw);
             if (!Number.isFinite(numeric)) return;
-            const bounds =
-                this.parameterContract.bounds.column[mapping.contractKey];
+            const bounds = this.parameterContract.bounds.column[
+                controls.mapping.contractKey
+            ];
             const clamped = Math.min(bounds.max, Math.max(bounds.min, numeric));
-            slider.value = String(clamped);
-            this.updateSliderFill(slider);
+            controls.slider.value = String(clamped);
+            this.updateSliderFill(controls.slider);
         },
 
         onDimensionNumberCommit(field, event) {
@@ -257,23 +265,21 @@ function hplcSimulator() {
             const value = this.snapToStandard
                 ? this.snapDimension(field, numeric)
                 : numeric;
-            this.params[field] = value;
-            event.target.value = String(value);
-            this.refreshDimensionControl(field);
+            this.applyDimensionValue(field, value);
         },
 
         onSnapToggle(event) {
             this.snapToStandard = Boolean(event.target.checked);
             if (!this.snapToStandard) return;
             Object.keys(this.dimensionFields).forEach((field) => {
-                const current = this.params[field];
+                let value = this.params[field];
                 if (
-                    typeof current === 'number' &&
-                    Number.isFinite(current)
+                    typeof value === 'number' &&
+                    Number.isFinite(value)
                 ) {
-                    this.params[field] = this.snapDimension(field, current);
+                    value = this.snapDimension(field, value);
                 }
-                this.refreshDimensionControl(field);
+                this.applyDimensionValue(field, value);
             });
         },
 
@@ -310,58 +316,48 @@ function hplcSimulator() {
                 }
             };
 
-            validateBound('start_b', 'mobile_phase', 'start_b', 'Start B%');
-            validateBound('end_b', 'mobile_phase', 'end_b', 'End B%');
-            validateBound('ramp_time', 'mobile_phase', 'ramp_time', 'Ramp time');
-            validateBound('ph', 'mobile_phase', 'ph', 'pH');
-            validateBound(
-                'buffer_concentration_mm',
-                'mobile_phase',
-                'buffer_concentration_mm',
-                'Buffer concentration',
-            );
-            validateBound(
-                'column_length_mm',
-                'column',
-                'length_mm',
-                'Column length',
-            );
-            validateBound(
-                'column_id_mm',
-                'column',
-                'id_mm',
-                'Column inner diameter',
-            );
-            validateBound(
-                'particle_size_um',
-                'column',
-                'particle_size_um',
-                'Particle size',
-            );
-            validateBound(
-                'flow_rate_ml_min',
-                'operation',
-                'flow_rate_ml_min',
-                'Flow rate',
-            );
-            validateBound(
-                'temperature_c',
-                'operation',
-                'temperature_c',
-                'Temperature',
-            );
-            validateBound(
-                'injection_volume_ul',
-                'operation',
-                'injection_volume_ul',
-                'Injection volume',
-            );
-            validateBound(
-                'dwell_time_min',
-                'operation',
-                'dwell_time_min',
-                'Dwell time',
-            );
+            const boundFields = [
+                ['start_b', 'mobile_phase', 'start_b', 'Start B%'],
+                ['end_b', 'mobile_phase', 'end_b', 'End B%'],
+                ['ramp_time', 'mobile_phase', 'ramp_time', 'Ramp time'],
+                ['ph', 'mobile_phase', 'ph', 'pH'],
+                [
+                    'buffer_concentration_mm',
+                    'mobile_phase',
+                    'buffer_concentration_mm',
+                    'Buffer concentration',
+                ],
+                ['column_length_mm', 'column', 'length_mm', 'Column length'],
+                [
+                    'column_id_mm',
+                    'column',
+                    'id_mm',
+                    'Column inner diameter',
+                ],
+                [
+                    'particle_size_um',
+                    'column',
+                    'particle_size_um',
+                    'Particle size',
+                ],
+                [
+                    'flow_rate_ml_min',
+                    'operation',
+                    'flow_rate_ml_min',
+                    'Flow rate',
+                ],
+                ['temperature_c', 'operation', 'temperature_c', 'Temperature'],
+                [
+                    'injection_volume_ul',
+                    'operation',
+                    'injection_volume_ul',
+                    'Injection volume',
+                ],
+                ['dwell_time_min', 'operation', 'dwell_time_min', 'Dwell time'],
+            ];
+            for (const [key, group, boundKey, label] of boundFields) {
+                validateBound(key, group, boundKey, label);
+            }
 
             const isFiniteNumber = (value) =>
                 typeof value === 'number' && Number.isFinite(value);
@@ -402,7 +398,7 @@ function hplcSimulator() {
 
             if (
                 isFiniteNumber(p.particle_size_um) &&
-                p.particle_size_um < 2.0
+                p.particle_size_um < rules.particle_size_warning_below_um
             ) {
                 const estPressure = this.estimatePressure();
                 const limit = this.level.max_pressure_bar || 400;

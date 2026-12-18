@@ -18,6 +18,7 @@ COLUMN_CHEMISTRIES = ('C18', 'C8', 'C4', 'Phenyl')
 SILICA_COLUMN_CHEMISTRIES = ('C18', 'C8', 'C4')
 UNSUPPORTED_COLUMN_CHEMISTRIES = ('HILIC', 'NP')
 SILICA_PH_MAX = 7.5
+PARTICLE_SIZE_WARNING_BELOW_UM = 2.0
 
 MOBILE_PHASE_BOUNDS: dict[str, tuple[float, float]] = {
     'start_b': (0, 100),
@@ -151,10 +152,19 @@ def validate_mobile_phase(
     return issues
 
 
+def normalize_available_columns(available_columns: Any) -> tuple[str, ...]:
+    """Return a clean tuple of chemistry codes; malformed input is empty."""
+    if not isinstance(available_columns, (list, tuple, set, frozenset)):
+        return ()
+    return tuple(
+        value for value in available_columns if isinstance(value, str)
+    )
+
+
 def validate_column_chemistry(
     chemistry: Any,
     *,
-    available_columns: Sequence[str] | None = None,
+    available_columns: Any = None,
     prefix: tuple[str, ...] = ('column',),
 ) -> list[ValidationIssue]:
     """Validate the chemistry whitelist and optional Level availability."""
@@ -173,7 +183,9 @@ def validate_column_chemistry(
             'Choose from C18, C8, C4, Phenyl.',
             'unknown_chemistry',
         )]
-    if available_columns is not None and chemistry not in available_columns:
+    if available_columns is not None and chemistry not in (
+        normalize_available_columns(available_columns)
+    ):
         return [ValidationIssue(
             path,
             f'Column chemistry {chemistry} is not available for this level',
@@ -208,12 +220,34 @@ def validate_operation(
     return _validate_numeric_group(data, OPERATION_BOUNDS, prefix)
 
 
+def _validate_stored_operation(
+    data: Mapping[str, Any],
+    *,
+    prefix: tuple[str, ...],
+) -> list[ValidationIssue]:
+    issues = validate_operation(data, prefix=prefix)
+    messages = []
+    for issue in issues:
+        field = issue.path[-1]
+        value = data.get(field)
+        message = issue.message
+        if issue.code == 'min_value' and field == 'flow_rate_ml_min':
+            if is_finite_number(value) and value <= 0:
+                message = 'Flow rate must be strictly positive'
+        elif issue.code in ('min_value', 'max_value'):
+            if field == 'temperature_c':
+                message = 'Temperature must be 20-80 C'
+            elif field == 'injection_volume_ul':
+                message = 'Injection volume must be 1-100 uL'
+        messages.append(ValidationIssue(issue.path, message, issue.code))
+    return messages
+
+
 def validate_silica_ph(
     mobile_phase: Mapping[str, Any],
     column: Mapping[str, Any],
     *,
     mobile_prefix: tuple[str, ...] = ('mobile_phase',),
-    column_prefix: tuple[str, ...] = ('column',),
 ) -> list[ValidationIssue]:
     """Apply the silica pH safety rule when both inputs are present."""
     ph = mobile_phase.get('ph')
@@ -230,21 +264,6 @@ def validate_silica_ph(
         'silica columns (max ~7.5)',
         'silica_ph_exceeded',
     )]
-
-
-def validate_simulation_parameters(
-    mobile_phase: Mapping[str, Any],
-    column: Mapping[str, Any],
-    operation: Mapping[str, Any],
-    *,
-    available_columns: Sequence[str] | None = None,
-) -> list[ValidationIssue]:
-    """Validate a complete or partial simulation parameter set."""
-    issues = validate_mobile_phase(mobile_phase)
-    issues.extend(validate_column(column, available_columns=available_columns))
-    issues.extend(validate_operation(operation))
-    issues.extend(validate_silica_ph(mobile_phase, column))
-    return issues
 
 
 def validate_stored_metadata(
@@ -291,7 +310,7 @@ def validate_stored_metadata(
         ))
         operation = {}
     else:
-        issues.extend(validate_operation(
+        issues.extend(_validate_stored_operation(
             operation, prefix=('operation_config',)
         ))
 
@@ -299,9 +318,14 @@ def validate_stored_metadata(
         mobile,
         column,
         mobile_prefix=('mobile_phase',),
-        column_prefix=('column_config',),
     ))
     return issues
+
+
+def _raise_builder_issues(issues: Sequence[ValidationIssue], label: str):
+    if issues:
+        details = ' '.join(issue.message for issue in issues)
+        raise ValueError(f'Invalid {label} configuration: {details}')
 
 
 def build_mobile_phase_config(data: Mapping[str, Any]):
@@ -309,6 +333,9 @@ def build_mobile_phase_config(data: Mapping[str, Any]):
     from .simulation.engine import MobilePhaseConfig
 
     values = {**MOBILE_PHASE_DEFAULTS, **data}
+    _raise_builder_issues(
+        validate_mobile_phase(values), 'mobile phase'
+    )
     return MobilePhaseConfig(
         start_b=values['start_b'],
         end_b=values['end_b'],
@@ -324,6 +351,7 @@ def build_column_config(data: Mapping[str, Any]):
     from .simulation.engine import ColumnConfig
 
     values = {**COLUMN_DEFAULTS, **data}
+    _raise_builder_issues(validate_column(values), 'column')
     return ColumnConfig(
         chemistry=values['chemistry'],
         length_mm=values['length_mm'],
@@ -337,6 +365,7 @@ def build_operation_config(data: Mapping[str, Any]):
     from .simulation.engine import OperationConfig
 
     values = {**OPERATION_DEFAULTS, **data}
+    _raise_builder_issues(validate_operation(values), 'operation')
     return OperationConfig(
         flow_rate_ml_min=values['flow_rate_ml_min'],
         temperature_c=values['temperature_c'],
@@ -370,5 +399,8 @@ def get_browser_contract() -> dict[str, Any]:
             'silica_chemistries': list(SILICA_COLUMN_CHEMISTRIES),
             'supported_chemistries': list(COLUMN_CHEMISTRIES),
             'end_b_min_start_b': True,
+            'particle_size_warning_below_um': (
+                PARTICLE_SIZE_WARNING_BELOW_UM
+            ),
         },
     }
