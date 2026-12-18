@@ -1,3 +1,5 @@
+from typing import Any
+
 from rest_framework import serializers
 
 from . import contract_errors
@@ -104,7 +106,26 @@ class LevelDetailSerializer(serializers.ModelSerializer):
         }
 
 
-class MobilePhaseSerializer(serializers.Serializer):
+class ContractSerializer(serializers.Serializer):
+    """Serializer that runs a prefix-less parameter-contract validator."""
+
+    contract_validator: Any
+    contract_non_field_codes: frozenset[str] = frozenset()
+
+    def validate(self, data):
+        data = super().validate(data)
+        validator = type(self).contract_validator
+        return validate_with_contract(
+            data,
+            lambda values: validator(values, prefix=()),
+            non_field_codes=self.contract_non_field_codes,
+        )
+
+
+class MobilePhaseSerializer(ContractSerializer):
+    contract_validator = contract.validate_mobile_phase
+    contract_non_field_codes = frozenset({'end_b_before_start_b'})
+
     start_b = ContractFloatField()
     end_b = ContractFloatField()
     ramp_time = ContractFloatField()
@@ -115,32 +136,20 @@ class MobilePhaseSerializer(serializers.Serializer):
         default=contract.MOBILE_PHASE_DEFAULTS['is_gradient'],
     )
 
-    def validate(self, data):
-        return validate_with_contract(
-            data,
-            lambda values: contract.validate_mobile_phase(
-                values, prefix=()
-            ),
-            non_field_codes={'end_b_before_start_b'},
-        )
 
+class ColumnConfigSerializer(ContractSerializer):
+    contract_validator = contract.validate_column
+    contract_non_field_codes = frozenset({'unsupported_chemistry'})
 
-class ColumnConfigSerializer(serializers.Serializer):
     chemistry = serializers.CharField()
     length_mm = ContractFloatField()
     id_mm = ContractFloatField()
     particle_size_um = ContractFloatField()
 
-    def validate(self, data):
-        data = super().validate(data)
-        return validate_with_contract(
-            data,
-            lambda values: contract.validate_column(values, prefix=()),
-            non_field_codes={'unsupported_chemistry'},
-        )
 
+class OperationConfigSerializer(ContractSerializer):
+    contract_validator = contract.validate_operation
 
-class OperationConfigSerializer(serializers.Serializer):
     flow_rate_ml_min = ContractFloatField()
     temperature_c = ContractFloatField()
     injection_volume_ul = ContractFloatField()
@@ -148,14 +157,6 @@ class OperationConfigSerializer(serializers.Serializer):
         default=contract.OPERATION_DEFAULTS['dwell_time_min'],
         required=False,
     )
-
-    def validate(self, data):
-        return validate_with_contract(
-            data,
-            lambda values: contract.validate_operation(
-                values, prefix=()
-            ),
-        )
 
 
 class SimulationRequestSerializer(serializers.Serializer):
