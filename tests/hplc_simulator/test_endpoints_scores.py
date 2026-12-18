@@ -102,7 +102,7 @@ def _fresh_token(fresh_result_token, **overrides):
     return fresh_result_token(**overrides)
 
 
-def _score_token_factory(level_id):
+def _result_token_factory(level_id):
     """Return a factory minting valid result tokens for ``level_id``."""
     def _make(**overrides):
         payload = {
@@ -386,7 +386,7 @@ class TestStoredMetadataScoreRecording(TestCase):
                 'injection_volume_ul': 10,
             },
         }
-        self.fresh_result_token = _score_token_factory(self.api_level.id)
+        self.fresh_result_token = _result_token_factory(self.api_level.id)
 
     def test_partial_legacy_metadata_is_accepted(self):
         payload = copy.deepcopy(self.valid_score_payload)

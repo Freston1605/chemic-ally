@@ -132,6 +132,12 @@ function buildContractParams(contract, availableColumns) {
     };
 }
 
+function parseFiniteNumber(rawValue) {
+    if (rawValue === '') return null;
+    const numeric = Number(rawValue);
+    return Number.isFinite(numeric) ? numeric : null;
+}
+
 function hplcSimulator() {
     const parameterContract = loadBrowserContract();
     return {
@@ -291,26 +297,30 @@ function hplcSimulator() {
             this.commitDimensionValue(field, raw);
         },
 
+        clampToColumnBounds(field, value) {
+            const mapping = this.dimensionFields[field];
+            const bounds = this.parameterContract.bounds.column[
+                mapping.contractKey
+            ];
+            return Math.min(bounds.max, Math.max(bounds.min, value));
+        },
+
         syncDimensionSlider(field, event) {
             const controls = this.getDimensionElements(field);
             if (!controls || !controls.slider) return;
             const raw =
                 event && event.target ? event.target.value : this.params[field];
-            if (raw === '') return;
-            const numeric = Number(raw);
-            if (!Number.isFinite(numeric)) return;
-            const bounds = this.parameterContract.bounds.column[
-                controls.mapping.contractKey
-            ];
-            const clamped = Math.min(bounds.max, Math.max(bounds.min, numeric));
+            const numeric = parseFiniteNumber(raw);
+            if (numeric === null) return;
+            const clamped = this.clampToColumnBounds(field, numeric);
             controls.slider.value = String(clamped);
             this.updateSliderFill(controls.slider);
         },
 
         onDimensionNumberCommit(field, event) {
             const rawValue = event.target.value;
-            const numeric = Number(rawValue);
-            if (rawValue === '' || !Number.isFinite(numeric)) {
+            const numeric = parseFiniteNumber(rawValue);
+            if (numeric === null) {
                 this.params[field] = rawValue;
                 return;
             }
@@ -390,14 +400,13 @@ function hplcSimulator() {
 
             if (!rules.supported_chemistries.includes(p.column_chemistry)) {
                 errors.column_chemistry =
-                    'Unsupported column chemistry ' + p.column_chemistry;
+                    `Unsupported column chemistry ${p.column_chemistry}`;
             } else if (
                 !this.availableColumns.includes(p.column_chemistry)
             ) {
                 errors.column_chemistry =
-                    'Column chemistry ' +
-                    p.column_chemistry +
-                    ' is not available for this level';
+                    `Column chemistry ${p.column_chemistry} ` +
+                    'is not available for this level';
             }
 
             if (
@@ -406,11 +415,8 @@ function hplcSimulator() {
                 p.ph > rules.silica_ph_max
             ) {
                 errors.ph =
-                    'pH ' +
-                    p.ph +
-                    ' may damage ' +
-                    p.column_chemistry +
-                    ' silica columns';
+                    `pH ${p.ph} may damage ` +
+                    `${p.column_chemistry} silica columns`;
             }
 
             if (
@@ -424,11 +430,8 @@ function hplcSimulator() {
                     estPressure > limit
                 ) {
                     errors.pressure_warning =
-                        'Estimated pressure ' +
-                        estPressure.toFixed(0) +
-                        ' bar exceeds ' +
-                        limit +
-                        ' bar limit';
+                        `Estimated pressure ${estPressure.toFixed(0)} bar ` +
+                        `exceeds ${limit} bar limit`;
                 }
             }
 

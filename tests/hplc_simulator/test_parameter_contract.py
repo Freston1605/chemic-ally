@@ -87,6 +87,14 @@ class TestContractConstants(SimpleTestCase):
 class TestContractNumericChecks(SimpleTestCase):
     """Finite-number checks and bounds on present fields."""
 
+    def test_public_finite_number_check_rejects_booleans_and_non_finite(self):
+        for value in (0, 1.5, -2):
+            with self.subTest(value=value):
+                assert contract.is_finite_number(value) is True
+        for value in (True, False, '1', None, math.nan, math.inf, -math.inf):
+            with self.subTest(value=value):
+                assert contract.is_finite_number(value) is False
+
     def test_rejects_non_finite_and_non_numeric(self):
         for value in [float('nan'), float('inf'), float('-inf'), '150',
                       None, True]:
@@ -616,6 +624,25 @@ class TestContractErrorMapping(SimpleTestCase):
         assert contract.errors_from_issues([]) == {}
         issue = contract.ValidationIssue(('field',), 'bad', 'unknown')
         assert contract.errors_from_issues([issue]) == {'field': ['bad']}
+
+    def test_errors_from_issues_single_leaf_message_keeps_scalar_shape(self):
+        issues = [
+            contract.ValidationIssue(
+                ('mobile_phase', 'ph'),
+                'pH 8.0 exceeds safe range for C18 silica columns (max ~7.5)',
+                'silica_ph_exceeded',
+            ),
+        ]
+        assert contract.errors_from_issues(
+            issues, single_leaf_message=True
+        ) == {
+            'mobile_phase': {
+                'ph': (
+                    'pH 8.0 exceeds safe range for C18 silica columns '
+                    '(max ~7.5)'
+                ),
+            },
+        }
 
     def test_collapsed_errors_from_issues_joins_by_top_level_field(self):
         issues = [
