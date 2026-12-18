@@ -1,0 +1,157 @@
+"""Page-render seam tests for the HPLC simulator detail page (ticket #116)."""
+
+import json
+import re
+from html.parser import HTMLParser
+
+from django.test import Client, SimpleTestCase
+from django.urls import reverse
+
+
+class _PageElements(HTMLParser):
+    """Collect inputs and label text from rendered HTML with stdlib only."""
+
+    def __init__(self):
+        super().__init__()
+        self.inputs = []
+        self.labels = {}
+        self._label_for = None
+        self._label_parts = []
+
+    def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
+        if tag == 'input':
+            self.inputs.append(attributes)
+        elif tag == 'label':
+            self._label_for = attributes.get('for')
+            self._label_parts = []
+
+    def handle_data(self, data):
+        if self._label_for is not None:
+            self._label_parts.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == 'label' and self._label_for is not None:
+            text = ' '.join(''.join(self._label_parts).split())
+            self.labels[self._label_for] = text
+            self._label_for = None
+            self._label_parts = []
+
+
+def _page_elements(response):
+    parser = _PageElements()
+    parser.feed(response.content.decode())
+    return parser
+
+
+def _simulator_url(slug='api-level'):
+    return reverse('hplc_simulator:simulator', kwargs={'slug': slug})
+
+
+def _rendered_contract(response):
+    html = response.content.decode()
+    match = re.search(
+        r'<script[^>]*\bid="hplc-parameter-contract"[^>]*>'
+        r'(.*?)</script>',
+        html,
+        re.DOTALL,
+    )
+    assert match is not None, (
+        'Expected the browser parameter contract to be rendered via '
+        'json_script with id "hplc-parameter-contract".'
+    )
+    return json.loads(match.group(1))
+
+
+class TestSimulatorPageParameterContract(SimpleTestCase):
+    """The simulator page delivers the contract without an extra request."""
+
+    def test_page_renders_browser_contract_through_json_script(self):
+        response = Client().get(_simulator_url())
+
+        assert response.status_code == 200
+        contract = _rendered_contract(response)
+
+        assert contract['chemistries'] == ['C18', 'C8', 'C4', 'Phenyl']
+        assert contract['bounds']['column'] == {
+            'length_mm': {'min': 50, 'max': 250},
+            'id_mm': {'min': 2.1, 'max': 4.6},
+            'particle_size_um': {'min': 1.8, 'max': 5.0},
+        }
+        assert contract['bounds']['mobile_phase'] == {
+            'start_b': {'min': 0, 'max': 100},
+            'end_b': {'min': 0, 'max': 100},
+            'ramp_time': {'min': 0.5, 'max': 60},
+            'ph': {'min': 2.0, 'max': 8.0},
+            'buffer_concentration_mm': {'min': 1, 'max': 100},
+        }
+        assert contract['bounds']['operation'] == {
+            'flow_rate_ml_min': {'min': 0.1, 'max': 5.0},
+            'temperature_c': {'min': 20, 'max': 80},
+            'injection_volume_ul': {'min': 1, 'max': 100},
+            'dwell_time_min': {'min': 0.1, 'max': 10.0},
+        }
+        assert contract['standard_column_sizes'] == {
+            'length_mm': [50, 100, 150, 250],
+            'id_mm': [2.1, 3.0, 4.6],
+            'particle_size_um': [1.8, 3.0, 5.0],
+        }
+        assert contract['defaults']['column'] == {
+            'chemistry': 'C18',
+            'length_mm': 150,
+            'id_mm': 4.6,
+            'particle_size_um': 5.0,
+        }
+        assert contract['defaults']['mobile_phase']['start_b'] == 5
+        assert contract['defaults']['mobile_phase']['end_b'] == 95
+        assert contract['defaults']['operation']['flow_rate_ml_min'] == 1.0
+        assert contract['rules']['silica_ph_max'] == 7.5
+        assert contract['rules']['silica_chemistries'] == ['C18', 'C8', 'C4']
+        assert contract['rules']['supported_chemistries'] == [
+            'C18', 'C8', 'C4', 'Phenyl',
+        ]
+        assert contract['rules']['end_b_min_start_b'] is True
+
+    def test_snap_checkbox_is_labelled_and_checked_by_default(self):
+        response = Client().get(_simulator_url())
+
+        assert response.status_code == 200
+        page = _page_elements(response)
+        snap = next(
+            (
+                control
+                for control in page.inputs
+                if control.get('id') == 'snap-column-sizes'
+            ),
+            None,
+        )
+        assert snap is not None
+        assert snap.get('type') == 'checkbox'
+        assert 'checked' in snap
+        assert page.labels.get('snap-column-sizes') == (
+            'Snap dimensions to standard column sizes'
+        )
+
+    def test_column_dimensions_have_contract_bound_slider_and_number_field(self):
+        response = Client().get(_simulator_url())
+
+        assert response.status_code == 200
+        controls = {
+            control['id']: control
+            for control in _page_elements(response).inputs
+            if 'id' in control
+        }
+        dimensions = (
+            ('column-length-mm', 50, 250),
+            ('column-id-mm', 2.1, 4.6),
+            ('column-particle-size-um', 1.8, 5.0),
+        )
+        for prefix, minimum, maximum in dimensions:
+            slider = controls[f'{prefix}-slider']
+            number = controls[f'{prefix}-number']
+            assert slider['type'] == 'range'
+            assert number['type'] == 'number'
+            assert float(slider['min']) == minimum
+            assert float(slider['max']) == maximum
+            assert float(number['min']) == minimum
+            assert float(number['max']) == maximum
