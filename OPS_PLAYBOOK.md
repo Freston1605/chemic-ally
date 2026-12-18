@@ -17,7 +17,7 @@
 │  Developer   │────▶│  GitHub Actions Runner             │────▶│  ECR + Lambda      │────▶│  Production Environment  │
 │  Push to     │     │  (ubuntu-latest)                   │     │  (us-east-2)       │     │                          │
 │  main        │     │                                    │     │                    │     │  Lambda (1024MB, 30s)    │
-│              │     │  1. Lint, Typecheck & Test (3.14)  │     │  1. Docker build   │     │  └─ Function URL         │
+│              │     │  1. Parallel lint/type/test (3.14) │     │  1. Docker build   │     │  └─ Function URL         │
 │              │     │  2. Security Scan (pip-audit)      │     │  2. Push to ECR    │     │  CloudFront (CDN + SSL)  │
 │              │     │  3. Build Docker image             │     │  3. SAM deploy     │     │  RDS: PostgreSQL 18.3    │
 │              │     │  4. Deploy via SAM                 │     │                    │     │  S3: chemically-env      │
@@ -215,7 +215,7 @@ aws rds restore-db-instance-from-db-snapshot \
 
 **Automated (CI/CD):**
 1. Merge code to `main` branch
-2. GitHub Actions pipeline: Lint (ruff + cfn-lint) → Typecheck (ty) → Test → Security Scan → Docker build/push → SAM deploy
+2. GitHub Actions pipeline: parallel jobs Lint (ruff + cfn-lint), Typecheck (ty), Test, and Security Scan all gate the Docker build/push → SAM deploy
 3. Monitor: AWS Lambda console or CloudWatch
 
 **Local quality gates (optional):**

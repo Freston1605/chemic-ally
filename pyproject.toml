@@ -5,12 +5,18 @@ exclude = [
     ".git",
     "__pycache__",
     "*/migrations/*",
+    # Vendored agent/skill tooling is not project code.
+    ".agents",
+    "agent",
+    "_bmad",
     ".venv",
 ]
 
 [tool.ruff.lint]
-# W503 is a removed selector in Ruff; preview parsing accepts it as a no-op
-# warning, while explicit-preview-rules keeps E/W/F to stable rules only.
+# Ruff 0.17.8 exits 2 on the required W503 ignore ("Unknown rule selector")
+# unless preview parsing is enabled. With preview = true it accepts W503 as
+# a no-op warning (exit 0), and explicit-preview-rules = true keeps rule
+# selection limited to the stable E/W/F rules.
 preview = true
 explicit-preview-rules = true
 select = ["E", "W", "F"]
@@ -30,6 +36,10 @@ exclude = [
     "*/migrations/*",
     # ty's glob syntax needs '**' to span nested package directories.
     "**/migrations/**",
+    # Vendored agent/skill tooling is not project code.
+    ".agents",
+    "agent",
+    "_bmad",
     ".venv",
 ]
 

@@ -204,11 +204,27 @@ def _ruff_config_errors(pyproject_text):
             errors.append(
                 "[tool.ruff.lint] ignore must cover E203 and W503"
             )
+        if lint.get("preview") is True and (
+            lint.get("explicit-preview-rules") is not True
+        ):
+            errors.append(
+                "[tool.ruff.lint] preview mode requires "
+                "explicit-preview-rules = true so rule selection stays "
+                "limited to the stable E/W/F rules"
+            )
     exclude = ruff.get("exclude")
     if not isinstance(exclude, list):
         errors.append("[tool.ruff] exclude must be a list")
     else:
-        for pattern in (".git", "__pycache__", "*/migrations/*", ".venv"):
+        for pattern in (
+            ".git",
+            "__pycache__",
+            "*/migrations/*",
+            ".agents",
+            "agent",
+            "_bmad",
+            ".venv",
+        ):
             if pattern not in exclude:
                 errors.append(f"[tool.ruff] exclude must cover {pattern}")
     return errors
@@ -350,6 +366,9 @@ def _ty_config_errors(pyproject_text):
                 "__pycache__",
                 "*/migrations/*",
                 "**/migrations/**",
+                ".agents",
+                "agent",
+                "_bmad",
                 ".venv",
             ):
                 if pattern not in exclude:
@@ -464,9 +483,23 @@ def _precommit_config_errors(text):
     return errors
 
 
+def _common_gate_doc_errors(text):
+    """Return violations shared by every developer doc's gate contract."""
+    errors = []
+    if re.search(r"(?i)flake8", text):
+        errors.append("documentation must not reference flake8")
+    if "ruff check ." not in text:
+        errors.append("documentation must retain 'ruff check .'")
+    if "ty check" not in text:
+        errors.append("documentation must retain 'ty check'")
+    if STRICT_MODE_CLAIM_RE.search(text):
+        errors.append("documentation must not claim ty strict-mode enforcement")
+    return errors
+
+
 def _precommit_doc_errors(text):
     """Return violations of the #102 local pre-commit documentation contract."""
-    errors = []
+    errors = _common_gate_doc_errors(text)
     if "pre-commit install" not in text:
         errors.append("documentation must include 'pre-commit install'")
     if "pre-commit run --all-files" not in text:
@@ -478,10 +511,6 @@ def _precommit_doc_errors(text):
             "documentation must explain that pre-commit hooks are a "
             "local-only convenience"
         )
-    if "ruff check ." not in text:
-        errors.append("documentation must retain 'ruff check .'")
-    if "ty check" not in text:
-        errors.append("documentation must retain 'ty check'")
     return errors
 
 
@@ -496,15 +525,18 @@ def _precommit_workflow_errors(workflow_text):
 
 def _agents_doc_errors(text):
     """Return violations of the developer-doc ruff/Python 3.14 contract."""
-    errors = []
-    if re.search(r"(?i)flake8", text):
-        errors.append("AGENTS.md must not reference flake8")
-    if "ruff check ." not in text:
-        errors.append("AGENTS.md must document 'ruff check .'")
+    errors = _common_gate_doc_errors(text)
     if "Python 3.14" not in text:
         errors.append("AGENTS.md must state Python 3.14")
     if re.search(r"\b3\.1[12]\b", text):
         errors.append("AGENTS.md must not claim Python 3.11/3.12")
+    if "pytest" not in text:
+        errors.append("AGENTS.md must document pytest as the CI test command")
+    if "CI runs both" in text:
+        errors.append(
+            "AGENTS.md must not claim CI runs both test runners "
+            "(python manage.py test is local-only)"
+        )
     ci_order_lines = [
         line for line in text.splitlines() if "CI order" in line
     ]
@@ -514,32 +546,30 @@ def _agents_doc_errors(text):
         errors.append(
             "AGENTS.md CI order must document the ruff lint gate"
         )
-    if "ty check" not in text:
-        errors.append("AGENTS.md must document 'ty check'")
     if not any(TY_DOC_WORD_RE.search(line) for line in ci_order_lines):
         errors.append(
             "AGENTS.md CI order must document the ty typecheck gate"
         )
-    if STRICT_MODE_CLAIM_RE.search(text):
-        errors.append("AGENTS.md must not claim ty strict-mode enforcement")
     return errors
 
 
 def _readme_doc_errors(text):
-    """Return violations of the README ty/typecheck-gate contract."""
-    errors = []
-    if "ty check" not in text:
-        errors.append("README.md must document 'ty check'")
+    """Return violations of the README quality-gate and CI-test contract."""
+    errors = _common_gate_doc_errors(text)
     if "typecheck" not in text.lower():
         errors.append("README.md must document the typecheck CI job")
-    if STRICT_MODE_CLAIM_RE.search(text):
-        errors.append("README.md must not claim ty strict-mode enforcement")
+    if "makemigrations --check" not in text:
+        errors.append(
+            "README.md must document the missing-migration CI check"
+        )
+    if not text.endswith("\n"):
+        errors.append("README.md must end with a trailing newline")
     return errors
 
 
 def _ops_playbook_doc_errors(text):
-    """Return violations of the OPS_PLAYBOOK ty/typecheck-gate contract."""
-    errors = []
+    """Return violations of the OPS_PLAYBOOK quality-gate contract."""
+    errors = _common_gate_doc_errors(text)
     pipeline_lines = [
         line
         for line in text.splitlines()
@@ -560,10 +590,11 @@ def _ops_playbook_doc_errors(text):
             errors.append(
                 "OPS_PLAYBOOK.md CI order must name the ty typecheck gate."
             )
-    if STRICT_MODE_CLAIM_RE.search(text):
-        errors.append(
-            "OPS_PLAYBOOK.md must not claim ty strict-mode enforcement"
-        )
+        if not any("parallel" in line.lower() for line in pipeline_lines):
+            errors.append(
+                "OPS_PLAYBOOK.md CI order must describe the independent "
+                "lint/typecheck/test jobs as parallel."
+            )
     return errors
 
 
@@ -1070,6 +1101,29 @@ class TyTypecheckGateNegativeTests(SimpleTestCase):
                     f"ty contract guard missed mutation: {label}",
                 )
 
+    def test_ty_config_vendored_exclusion_mutations_are_detected(self):
+        text = PYPROJECT.read_text(encoding="utf-8")
+        marker = text.index("[tool.ty.src]")
+        for label, pattern in (
+            ("exclude-agents", ".agents"),
+            ("exclude-agent", "agent"),
+            ("exclude-bmad", "_bmad"),
+        ):
+            with self.subTest(mutation=label):
+                old = f'    "{pattern}",'
+                self.assertIn(old, text[marker:])
+                mutated = (
+                    text[:marker]
+                    + text[marker:].replace(
+                        old, f'    "{pattern}-missing",', 1
+                    )
+                )
+                self.assertNotEqual(mutated, text)
+                self.assertTrue(
+                    _ty_config_errors(mutated),
+                    f"ty contract guard missed mutation: {label}",
+                )
+
     def test_typecheck_job_mutations_are_detected(self):
         text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
         mutations = (
@@ -1145,6 +1199,12 @@ class TyTypecheckDocsNegativeTests(SimpleTestCase):
                 ("missing-ty-command", "ty check", "mypy ."),
                 ("missing-ty-ci-order", " / typecheck (ty)", ""),
                 ("strict-mode-claim", "ty check", "ty check --strict"),
+                (
+                    "stale-ci-runs-both",
+                    "# Tests (pytest runs in CI; the Django runner is "
+                    "local-only)",
+                    "# Tests (CI runs both)",
+                ),
             ),
             _agents_doc_errors,
         )
@@ -1157,21 +1217,34 @@ class TyTypecheckDocsNegativeTests(SimpleTestCase):
                 ("missing-ty-command", "ty check", "mypy ."),
                 ("missing-typecheck-job", "typecheck", "lint"),
                 ("strict-mode-claim", "ty check", "ty check --strict"),
+                (
+                    "missing-migration-check",
+                    "makemigrations --check",
+                    "migrate --check",
+                ),
             ),
             _readme_doc_errors,
         )
+
+    def test_readme_missing_trailing_newline_is_rejected(self):
+        text = README.read_text(encoding="utf-8")
+        self.assertTrue(text.endswith("\n"))
+        mutated = text.rstrip("\n")
+        self.assertNotEqual(mutated, text)
+        self.assertTrue(_readme_doc_errors(mutated))
 
     def test_ops_playbook_ty_guards(self):
         text = OPS_PLAYBOOK.read_text(encoding="utf-8")
         self._assert_mutations_rejected(
             text,
             (
-                ("missing-typecheck-order", "Typecheck (ty) → ", ""),
+                ("missing-typecheck-order", "Typecheck (ty), ", ""),
                 (
                     "strict-mode-claim",
                     "Typecheck (ty)",
                     "Typecheck (ty strict mode)",
                 ),
+                ("missing-parallelism", "parallel jobs", "serial jobs"),
             ),
             _ops_playbook_doc_errors,
         )
@@ -1212,11 +1285,24 @@ class RuffLintGateNegativeTests(SimpleTestCase):
                 'select = ["E", "W"]',
             ),
             (
+                "select-widened",
+                'select = ["E", "W", "F"]',
+                'select = ["E", "W", "F", "B"]',
+            ),
+            (
+                "preview-explicit-rules",
+                "preview = true\nexplicit-preview-rules = true\n",
+                "preview = true\nexplicit-preview-rules = false\n",
+            ),
+            (
                 "ignore",
                 'ignore = ["E203", "W503"]',
                 'ignore = ["W503"]',
             ),
             ("exclude", '    ".venv",', '    ".env",'),
+            ("exclude-agents", '    ".agents",', '    ".agents-old",'),
+            ("exclude-agent", '    "agent",', '    "agent-old",'),
+            ("exclude-bmad", '    "_bmad",', '    "_bmad-old",'),
             (
                 "pytest-table",
                 "[tool.ruff]",

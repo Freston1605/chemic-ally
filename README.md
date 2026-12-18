@@ -201,7 +201,7 @@ A basic AWS deployment follows the same steps as local setup but using environme
 
 ## Continuous Integration
 
-Automated checks run via GitHub Actions in `.github/workflows/deploy.yml` on pushes to `main` and pull requests. On Python 3.14, the lint job runs `ruff check .` and `cfn-lint` over the CloudFormation templates, the typecheck job runs `ty check`, and the test job runs the Django deploy checks and pytest suite.
+Automated checks run via GitHub Actions in `.github/workflows/deploy.yml` on pushes to `main` and pull requests. On Python 3.14, the lint job runs `ruff check .` and `cfn-lint` over the CloudFormation templates, the typecheck job runs `ty check`, and the test job runs the Django deploy checks, the missing-migration check (`makemigrations --check`), and the pytest suite.
 
 ### Local pre-commit hooks
 

@@ -30,11 +30,11 @@ ty check
 pre-commit install
 pre-commit run --all-files
 
-# Tests (CI runs both)
+# Tests (pytest runs in CI; the Django runner is local-only)
 pytest -v                      # preferred, covers chemistry_calculators + hplc_simulator
-python manage.py test chemistry_calculators   # Django runner, chemistry_calculators only (no HPLC tests)
+python manage.py test chemistry_calculators   # local-only Django runner, chemistry_calculators only (no HPLC tests)
 
-# CI order: lint (ruff + cfn-lint) / typecheck (ty) → deploy check → pytest → Django tests → security scan → Docker build → SAM deploy
+# CI order: parallel lint (ruff + cfn-lint) / test (deploy checks, missing-migration check, pytest) / typecheck (ty) / security scan → Docker build → SAM deploy
 ```
 
 Pre-commit hooks are a local-only developer convenience: `.pre-commit-config.yaml` defines commit-stage `language: system` hooks that run `ruff check --fix` on staged files and whole-project `ty check` using the pinned tools in your development environment. CI runs the direct pinned `ruff check .` and `ty check` commands and does not execute or validate the hooks.
@@ -97,7 +97,7 @@ tests/
 
 - **Compute:** Lambda (container image, 1024MB, 30s timeout, Python 3.14) via Mangum ASGI adapter. Region: us-east-2.
 - **Deploy branch:** `main`
-- **CI/CD pipeline** (`.github/workflows/deploy.yml`): push to `main` → lint (ruff + cfn-lint) / test / typecheck (ty) → security scan (pip-audit, safety) → Docker build/push to ECR → SAM deploy
+- **CI/CD pipeline** (`.github/workflows/deploy.yml`): push to `main` → parallel lint (ruff + cfn-lint) / test (deploy checks, missing-migration check, pytest) / typecheck (ty) / security scan (pip-audit, safety) → Docker build/push to ECR → SAM deploy
 - Manual fallback: `docker build && docker push && sam deploy` (see OPS_PLAYBOOK.md)
 - **Infrastructure:** managed via SAM (`template.yaml`): Lambda + Function URL + CloudFront + ACM + Route 53
 - Production requires RDS env vars (`RDS_DB_NAME`, `RDS_HOSTNAME`, etc.) set as Lambda environment variables
