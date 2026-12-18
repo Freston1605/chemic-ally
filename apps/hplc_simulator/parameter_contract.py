@@ -9,12 +9,12 @@ imported and tested on its own.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from .legacy_operation_messages import legacy_operation_message
+from .numeric_values import is_finite_number
 
 COLUMN_CHEMISTRIES = ('C18', 'C8', 'C4', 'Phenyl')
 SILICA_COLUMN_CHEMISTRIES = ('C18', 'C8', 'C4')
@@ -83,15 +83,6 @@ class ValidationIssue:
     path: tuple[str, ...]
     message: str
     code: str
-
-
-def is_finite_number(value: Any) -> bool:
-    """Return True only for non-boolean finite int/float values."""
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(value)
-    )
 
 
 def _bound_issue(
@@ -342,8 +333,15 @@ def validate_stored_metadata(
 
 def errors_from_issues(
     issues: Sequence[ValidationIssue],
+    *,
+    single_leaf_message: bool = False,
 ) -> dict[str, Any]:
-    """Translate canonical contract issue paths into nested error dicts."""
+    """Translate canonical contract issue paths into nested error dicts.
+
+    Leaves map to lists of all messages by default. With
+    ``single_leaf_message=True`` each leaf maps to its first message string so
+    legacy scalar error shapes stay exact.
+    """
     errors: dict[str, Any] = {}
     for issue in issues:
         cursor: dict[str, Any] = errors
@@ -354,6 +352,9 @@ def errors_from_issues(
                 cursor[part] = nested
             cursor = nested
         leaf = issue.path[-1]
+        if single_leaf_message:
+            cursor.setdefault(leaf, issue.message)
+            continue
         messages = cursor.setdefault(leaf, [])
         messages.append(issue.message)
     return errors

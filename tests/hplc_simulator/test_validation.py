@@ -314,7 +314,14 @@ class TestSimulationRequestSerializer(SimpleTestCase):
         )
         serializer = SimulationRequestSerializer(data=data)
         assert not serializer.is_valid()
-        assert 'mobile_phase' in serializer.errors
+        assert serializer.errors == {
+            'mobile_phase': {
+                'ph': (
+                    'pH 8.0 exceeds safe range for C18 silica columns '
+                    '(max ~7.5)'
+                ),
+            },
+        }
 
     def test_safe_ph_on_silica_accepted(self):
         data = self._valid_payload(

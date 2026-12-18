@@ -16,7 +16,12 @@ class ContractFloatField(serializers.FloatField):
         return super().to_internal_value(data)
 
 
-def serializer_errors(issues, *, non_field_codes=()):
+def serializer_errors(
+    issues,
+    *,
+    non_field_codes=(),
+    single_leaf_message=False,
+):
     """Translate contract issues into DRF field/non-field errors."""
     diverted_codes = set(non_field_codes)
     non_field_messages = [
@@ -25,10 +30,31 @@ def serializer_errors(issues, *, non_field_codes=()):
     field_issues = [
         issue for issue in issues if issue.code not in diverted_codes
     ]
-    errors = contract.errors_from_issues(field_issues)
+    errors = contract.errors_from_issues(
+        field_issues,
+        single_leaf_message=single_leaf_message,
+    )
     if non_field_messages:
         errors.setdefault('non_field_errors', []).extend(non_field_messages)
     return errors
+
+
+def validate_with_contract(
+    data,
+    validator,
+    *,
+    non_field_codes=(),
+    single_leaf_message=False,
+):
+    """Run a contract validator and raise DRF errors for any issues."""
+    issues = validator(data)
+    if issues:
+        raise serializers.ValidationError(serializer_errors(
+            issues,
+            non_field_codes=non_field_codes,
+            single_leaf_message=single_leaf_message,
+        ))
+    return data
 
 
 class AnalyteSerializer(serializers.ModelSerializer):
@@ -89,13 +115,13 @@ class MobilePhaseSerializer(serializers.Serializer):
     )
 
     def validate(self, data):
-        issues = contract.validate_mobile_phase(data, prefix=())
-        if issues:
-            raise serializers.ValidationError(serializer_errors(
-                issues,
-                non_field_codes={'end_b_before_start_b'},
-            ))
-        return data
+        return validate_with_contract(
+            data,
+            lambda values: contract.validate_mobile_phase(
+                values, prefix=()
+            ),
+            non_field_codes={'end_b_before_start_b'},
+        )
 
 
 class ColumnConfigSerializer(serializers.Serializer):
@@ -106,13 +132,11 @@ class ColumnConfigSerializer(serializers.Serializer):
 
     def validate(self, data):
         data = super().validate(data)
-        issues = contract.validate_column(data, prefix=())
-        if issues:
-            raise serializers.ValidationError(serializer_errors(
-                issues,
-                non_field_codes={'unsupported_chemistry'},
-            ))
-        return data
+        return validate_with_contract(
+            data,
+            lambda values: contract.validate_column(values, prefix=()),
+            non_field_codes={'unsupported_chemistry'},
+        )
 
 
 class OperationConfigSerializer(serializers.Serializer):
@@ -125,10 +149,12 @@ class OperationConfigSerializer(serializers.Serializer):
     )
 
     def validate(self, data):
-        issues = contract.validate_operation(data, prefix=())
-        if issues:
-            raise serializers.ValidationError(serializer_errors(issues))
-        return data
+        return validate_with_contract(
+            data,
+            lambda values: contract.validate_operation(
+                values, prefix=()
+            ),
+        )
 
 
 class SimulationRequestSerializer(serializers.Serializer):
@@ -139,16 +165,13 @@ class SimulationRequestSerializer(serializers.Serializer):
 
     def validate(self, data):
         data = super().validate(data)
-        issues = contract.validate_silica_ph(
-            data['mobile_phase'], data['column']
+        return validate_with_contract(
+            data,
+            lambda values: contract.validate_silica_ph(
+                values['mobile_phase'], values['column']
+            ),
+            single_leaf_message=True,
         )
-        if issues:
-            raise serializers.ValidationError({
-                'mobile_phase': {
-                    'ph': issues[0].message,
-                },
-            })
-        return data
 
 
 class PeakSerializer(serializers.Serializer):
