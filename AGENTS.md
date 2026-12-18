@@ -7,28 +7,36 @@ Django 5.2 web app providing chemistry calculators (molecular weight, reaction b
 ## Commands
 
 ```bash
-# Setup
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements/development.txt
+# Setup (uv sync creates and manages .venv from pyproject.toml + uv.lock)
+uv sync
 cp .env.example .env          # set SECRET_KEY at minimum
-python manage.py migrate      # creates HPLC simulator tables + Django framework tables
-python manage.py createcachetable  # creates the Django cache table (M006/S02: the DB-backed cache the DRF throttles use)
 
-# Seed HPLC simulator data (required after first migrate or new migrations)
-python manage.py seed_hplc_data
+# Migrate and seed HPLC simulator data
+uv run python manage.py migrate      # creates HPLC simulator tables + Django framework tables
+uv run python manage.py createcachetable  # creates the Django cache table (M006/S02: the DB-backed cache the DRF throttles use)
+uv run python manage.py seed_hplc_data   # required after first migrate or new migrations
 
 # Dev server (defaults to config.settings.development)
-python manage.py runserver
+uv run python manage.py runserver
 
 # Lint
-flake8 .
+uv run ruff check .
 
-# Tests (CI runs both)
-pytest -v                      # preferred, covers chemistry_calculators + hplc_simulator
-python manage.py test chemistry_calculators   # Django runner, chemistry_calculators only (no HPLC tests)
+# Type check
+uv run ty check
 
-# CI order: lint → deploy check → pytest → Django tests → security scan → Docker build → SAM deploy
+# Local commit-stage hooks (local-only convenience; CI does not run them)
+uv run pre-commit install
+uv run pre-commit run --all-files
+
+# Tests (pytest runs in CI; the Django runner is local-only)
+uv run pytest -v                      # preferred, covers chemistry_calculators + hplc_simulator
+uv run python manage.py test chemistry_calculators   # local-only Django runner, chemistry_calculators only (no HPLC tests)
+
+# CI order: parallel lint (ruff + cfn-lint) / test (deploy checks, missing-migration check, pytest) / typecheck (ty) / security scan → Docker build → SAM deploy
 ```
+
+Pre-commit hooks are a local-only developer convenience: `.pre-commit-config.yaml` defines commit-stage `language: system` hooks that run `ruff check --fix` on staged files and whole-project `ty check` using the pinned tools in your development environment. CI runs the direct pinned `ruff check .` and `ty check` commands and does not execute or validate the hooks.
 
 ## Settings
 
@@ -69,7 +77,7 @@ tests/
 ```
 
 - `base.py` adds `apps/` and `chemically/` to `sys.path` so imports work as `chemistry_calculators` and `hplc_simulator`.
-- **HPLC simulator is the first app with real database models.** `python manage.py migrate` is no longer a no-op — it creates Analyte, Level, UserScore, LevelProgress tables.
+- **HPLC simulator is the first app with real database models.** `uv run python manage.py migrate` is no longer a no-op — it creates Analyte, Level, UserScore, LevelProgress tables.
 - DRF is used for the HPLC simulator API (`/hplc/api/*`). Webapp remains server-rendered.
 - No Celery, no Redis. App is server-rendered Django with Bootstrap 5.3.
 
@@ -88,7 +96,7 @@ tests/
 
 - **Compute:** Lambda (container image, 1024MB, 30s timeout, Python 3.14) via Mangum ASGI adapter. Region: us-east-2.
 - **Deploy branch:** `main`
-- **CI/CD pipeline** (`.github/workflows/deploy.yml`): push to `main` → lint/test → security scan (pip-audit, safety) → Docker build/push to ECR → SAM deploy
+- **CI/CD pipeline** (`.github/workflows/deploy.yml`): push to `main` → parallel lint (ruff + cfn-lint) / test (deploy checks, missing-migration check, pytest) / typecheck (ty) / security scan (pip-audit, safety) → Docker build/push to ECR → SAM deploy
 - Manual fallback: `docker build && docker push && sam deploy` (see OPS_PLAYBOOK.md)
 - **Infrastructure:** managed via SAM (`template.yaml`): Lambda + Function URL + CloudFront + ACM + Route 53
 - Production requires RDS env vars (`RDS_DB_NAME`, `RDS_HOSTNAME`, etc.) set as Lambda environment variables
@@ -97,8 +105,11 @@ tests/
 
 ## Conventions
 
-- Flake8: max line length 88, ignores E203/W503 (Black-compatible)
-- Python 3.11/3.12 in CI
+- uv: dependencies are declared in `pyproject.toml` (base project dependencies, `lambda`/`production` extras, and the `dev` group) and pinned in the committed universal `uv.lock`. Run commands through `uv run ...`; `uv sync` creates and manages `.venv`.
+- Ruff: config in `pyproject.toml`, targets Python 3.14, max line length 88, selects E/W/F, ignores E203/W503 (Black-compatible)
+- ty: config in `pyproject.toml`, targets Python 3.14, checks apps/chemically/config/scripts/tests/manage.py with the same exclusions as ruff; errors block, warnings remain visible but non-blocking
+- pre-commit: root `.pre-commit-config.yaml` holds local `language: system` commit-stage hooks (`ruff check --fix` on staged files, whole-project `ty check` with `pass_filenames: false`); local-only convenience, not run by CI
+- Python 3.14 in CI
 - Tests use `pytest-django` with Django `TestCase` classes (not pytest-style functions)
 - Session stores substance history and calculator form state
 - Templates live in `templates/chemistry_calculators/` and `templates/hplc_simulator/` (project-level `TEMPLATES.DIRS`)

@@ -54,12 +54,12 @@ class MobilePhaseSerializer(serializers.Serializer):
     buffer_concentration_mm = serializers.FloatField(min_value=1, max_value=100)
     is_gradient = serializers.BooleanField(required=False, default=True)
 
-    def validate(self, data):
-        if data['end_b'] < data['start_b']:
+    def validate(self, attrs):
+        if attrs['end_b'] < attrs['start_b']:
             raise serializers.ValidationError(
                 "end_b must be greater than or equal to start_b"
             )
-        return data
+        return attrs
 
 
 class ColumnConfigSerializer(serializers.Serializer):
@@ -68,14 +68,14 @@ class ColumnConfigSerializer(serializers.Serializer):
     id_mm = serializers.FloatField()
     particle_size_um = serializers.FloatField()
 
-    def validate(self, data):
-        data = super().validate(data)
-        if data['chemistry'] in ('HILIC', 'NP'):
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        if attrs['chemistry'] in ('HILIC', 'NP'):
             raise serializers.ValidationError(
-                f"{data['chemistry']} retention model is not implemented. "
+                f"{attrs['chemistry']} retention model is not implemented. "
                 "Only reversed-phase (C18, C8, C4, Phenyl) is supported."
             )
-        return data
+        return attrs
 
     def validate_length_mm(self, value):
         valid = [50, 100, 150, 250]
@@ -124,10 +124,10 @@ class SimulationRequestSerializer(serializers.Serializer):
     column = ColumnConfigSerializer()
     operation = OperationConfigSerializer()
 
-    def validate(self, data):
-        data = super().validate(data)
-        ph = data['mobile_phase']['ph']
-        chemistry = data['column']['chemistry']
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        ph = attrs['mobile_phase']['ph']
+        chemistry = attrs['column']['chemistry']
         if chemistry in ('C18', 'C8', 'C4') and ph > 7.5:
             raise serializers.ValidationError({
                 'mobile_phase': {
@@ -137,7 +137,7 @@ class SimulationRequestSerializer(serializers.Serializer):
                     )
                 }
             })
-        return data
+        return attrs
 
 
 class PeakSerializer(serializers.Serializer):

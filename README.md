@@ -36,6 +36,8 @@ ChemicAlly is a web platform designed to facilitate quick and efficient calculat
 
 ```
 chemic-ally/
+├── pyproject.toml          # uv project manifest (deps, extras, dev group, ruff/ty config)
+├── uv.lock                 # Committed universal lockfile
 ├── apps/chemistry_calculators/ # Main Django application
 │   ├── calculations/       # Calculation engine (MolecularWeight, Reaction, Dilution)
 │   ├── utils/              # Utility helpers (session persistence, etc.)
@@ -51,7 +53,6 @@ chemic-ally/
 │   └── calculator/         # Per-calculator templates
 ├── static/                 # Static assets (CSS, JS)
 ├── tests/                  # Test suite
-├── requirements/           # Dependency files per environment
 ├── manage.py               # Django management script
 └── .env.example            # Environment variable template
 ```
@@ -62,28 +63,12 @@ To run the project on your machine, follow the steps below.
 
 ### Prerequisites
 
-1. **Python Installation:**
-   - Ensure Python is installed on your machine. You can download it from [Python's official website](https://www.python.org/downloads/).
+1. **Python 3.14:**
+   - ChemicAlly targets Python 3.14 (`>=3.14,<3.15`). You can download it from [Python's official website](https://www.python.org/downloads/).
 
-2. **Virtual Environment (Optional but Recommended):**
-   - Create a virtual environment to isolate project dependencies:
-
-     ```bash
-     python -m venv venv
-     ```
-
-   - Activate the virtual environment:
-     - On Windows:
-
-       ```bash
-       .\venv\Scripts\activate
-       ```
-
-     - On Unix or MacOS:
-
-       ```bash
-       source venv/bin/activate
-       ```
+2. **uv:**
+   - Install [uv](https://docs.astral.sh/uv/) (`uv sync` creates and manages the project's `.venv` from `pyproject.toml` and `uv.lock`; no manual virtual environment setup is needed).
+   - All project commands run through `uv run ...`, so they use the synchronized `.venv`.
 
 ### Running the Django Project
 
@@ -97,26 +82,28 @@ To run the project on your machine, follow the steps below.
 2. **Install Dependencies:**
 
    ```bash
-   pip install -r requirements/development.txt
+   uv sync
    ```
+
+   This creates/updates `.venv` from `uv.lock`, including the `dev` dependency group.
 
 3. **Run Database Migrations:**
 
    ```bash
-   python manage.py migrate
+   uv run python manage.py migrate
    ```
 
 4. **Create a Superuser (Optional):**
    - If you need access to the Django Admin:
 
      ```bash
-     python manage.py createsuperuser
+     uv run python manage.py createsuperuser
      ```
 
 5. **Run the Development Server:**
 
    ```bash
-   python manage.py runserver
+   uv run python manage.py runserver
    ```
 
 6. **Access the Application:**
@@ -132,7 +119,7 @@ To run the project on your machine, follow the steps below.
   - Use the `DJANGO_SETTINGS_MODULE` environment variable to select the active settings module (e.g., `config.settings.development`).
 
 - **Static Files:**
-  - Run `python manage.py collectstatic` to gather static assets into the directory specified by `STATIC_ROOT`.
+  - Run `uv run python manage.py collectstatic` to gather static assets into the directory specified by `STATIC_ROOT`.
 
 - **Environment Variables:**
   - See the **Environment Variables** section below for required keys.
@@ -175,30 +162,44 @@ The RDS variables below are injected automatically by AWS Elastic Beanstalk when
 
 A basic AWS deployment follows the same steps as local setup but using environment variables provided by the hosting service. Ensure the values from `.env.example` are configured in your instance or container.
 
-1. Install dependencies:
+1. Install dependencies using the `production` extra in the locked, non-dev environment:
 
    ```bash
-   pip install -r requirements/production.txt
+   uv sync --locked --no-dev --extra production
    ```
 
 2. Run migrations:
 
    ```bash
-   python manage.py migrate
+   uv run --locked --no-dev --extra production python manage.py migrate
    ```
 
 3. Collect static files:
 
    ```bash
-   python manage.py collectstatic --noinput
+   uv run --locked --no-dev --extra production python manage.py collectstatic --noinput
    ```
 
 4. Start the application with `gunicorn`:
 
    ```bash
-   gunicorn config.wsgi --bind 0.0.0.0:8000
+   uv run --locked --no-dev --extra production gunicorn config.wsgi --bind 0.0.0.0:8000
    ```
 
 ## Continuous Integration
 
-Automated Django tests run via GitHub Actions. The workflow in `.github/workflows/tests.yml` executes the test suite on pushes and pull requests to `main`.
+Automated checks run via GitHub Actions in `.github/workflows/deploy.yml` on pushes to `main` and pull requests. CI installs dependencies from `uv.lock` with locked `uv sync` and runs project commands through `uv run --locked`. On Python 3.14, the lint job runs `ruff check .` and `cfn-lint` over the CloudFormation templates, the typecheck job runs `ty check`, and the test job runs the Django deploy checks, the missing-migration check (`makemigrations --check`), and the pytest suite.
+
+### Local pre-commit hooks
+
+The repository ships local commit-stage hooks for ruff and ty in `.pre-commit-config.yaml`. They are a local-only developer convenience: CI keeps running the direct pinned `ruff check .` and `ty check` commands and does not execute or validate the hooks. Hook tool versions come from your synchronized uv environment (`language: system`), matching the exact pins in `pyproject.toml`'s `dev` dependency group and locked in `uv.lock`.
+
+```bash
+uv sync                     # create/update .venv from pyproject.toml + uv.lock
+uv run pre-commit install          # install the commit-stage git hooks once
+uv run pre-commit run --all-files  # run hooks across the whole repository
+
+uv run ruff check .         # direct lint command (same as CI)
+uv run ty check             # direct type-check command (same as CI)
+uv run pytest -v            # run the test suite in the uv-managed environment
+```

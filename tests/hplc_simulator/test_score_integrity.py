@@ -657,14 +657,16 @@ class TestReplayContract:
         import time as time_module
 
         real_time = time_module.time
-        django_signing.time.time = lambda: real_time() + 5
+        django_signing.time.time = (  # ty: ignore[missing-attribute]
+            lambda: real_time() + 5
+        )
         try:
             second_token = _sign_with_signer(
                 django_signing.TimestampSigner(salt=_score_token_salt()),
                 metrics,
             )
         finally:
-            django_signing.time.time = real_time
+            django_signing.time.time = real_time  # ty: ignore[missing-attribute]
 
         assert second_token != first_token
         assert hash_result_token(second_token) != hash_result_token(

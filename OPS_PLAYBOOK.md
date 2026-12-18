@@ -17,7 +17,7 @@
 │  Developer   │────▶│  GitHub Actions Runner             │────▶│  ECR + Lambda      │────▶│  Production Environment  │
 │  Push to     │     │  (ubuntu-latest)                   │     │  (us-east-2)       │     │                          │
 │  main        │     │                                    │     │                    │     │  Lambda (1024MB, 30s)    │
-│              │     │  1. Lint & Test (3.14)             │     │  1. Docker build   │     │  └─ Function URL         │
+│              │     │  1. Parallel lint/type/test (3.14) │     │  1. Docker build   │     │  └─ Function URL         │
 │              │     │  2. Security Scan (pip-audit)      │     │  2. Push to ECR    │     │  CloudFront (CDN + SSL)  │
 │              │     │  3. Build Docker image             │     │  3. SAM deploy     │     │  RDS: PostgreSQL 18.3    │
 │              │     │  4. Deploy via SAM                 │     │                    │     │  S3: chemically-env      │
@@ -29,7 +29,7 @@
 
 | Environment | Branch | Settings Module | Database | Deploy Trigger |
 |-------------|--------|-----------------|----------|----------------|
-| **Local Dev** | Any feature branch | `config.settings.development` | SQLite (`db.sqlite3`) | N/A — `python manage.py runserver` |
+| **Local Dev** | Any feature branch | `config.settings.development` | SQLite (`db.sqlite3`) | N/A — `uv run python manage.py runserver` |
 | **CI/Runner** | PR to `main` | `config.settings.development` | SQLite (ephemeral) | Push/PR to `main` |
 | **Production** | `main` | `config.settings.production` | RDS PostgreSQL 18.3 (5GB, single-AZ) | Push to `main` via CI |
 
@@ -173,7 +173,7 @@ git push origin main
 # Invoke a one-off Lambda with a management command
 # Temporarily set the handler to run migrations, or run locally:
 # (requires network access to RDS)
-python manage.py migrate chemistry_calculators <previous_migration_number>
+uv run python manage.py migrate chemistry_calculators <previous_migration_number>
 
 # Or via Lambda: create a custom handler that runs migrations
 ```
@@ -215,8 +215,20 @@ aws rds restore-db-instance-from-db-snapshot \
 
 **Automated (CI/CD):**
 1. Merge code to `main` branch
-2. GitHub Actions pipeline: Lint → Test → Security Scan → Docker build/push → SAM deploy
+2. GitHub Actions pipeline (locked uv dependencies from `uv.lock`): parallel jobs Lint (ruff + cfn-lint), Typecheck (ty), Test, and Security Scan all gate the Docker build/push → SAM deploy
 3. Monitor: AWS Lambda console or CloudWatch
+
+**Local quality gates (optional):**
+`uv sync --locked` creates and manages `.venv` from `pyproject.toml` and `uv.lock` (including the `dev` dependency group). Pre-commit hooks are a local-only developer convenience; the CI pipeline runs the direct pinned `ruff check .` and `ty check` commands and does not execute or validate hooks. To reproduce the gates locally:
+
+```bash
+uv sync --locked
+uv run pre-commit install
+uv run pre-commit run --all-files
+uv run ruff check .
+uv run ty check
+uv run pytest -v
+```
 
 **Manual (fallback):**
 ```bash
@@ -292,12 +304,12 @@ distribution is caught instead of silently detaching the edge association:
 
 ```bash
 # BEFORE the app-stack deploy: capture the live identity
-python scripts/verify_distribution_identity.py --region us-east-2 \
+uv run --locked --no-dev python scripts/verify_distribution_identity.py --region us-east-2 \
   | tee /tmp/distribution-before.txt
 BEFORE_ID=$(grep '^DISTRIBUTION_ID=' /tmp/distribution-before.txt | cut -d= -f2)
 
 # AFTER the app-stack deploy: the ID must be unchanged
-python scripts/verify_distribution_identity.py --region us-east-2 \
+uv run --locked --no-dev python scripts/verify_distribution_identity.py --region us-east-2 \
   --expect-distribution-id "$BEFORE_ID"
 ```
 
@@ -342,7 +354,7 @@ sam deploy \
   --no-fail-on-empty-changeset
 
 # 4. Verify the attachment: the live distribution must carry that ACL
-python scripts/verify_edge.py \
+uv run --locked --no-dev python scripts/verify_edge.py \
   --app-stack-name chemically --app-region us-east-2 \
   --edge-stack-name chemically-edge --edge-region us-east-1
 ```
@@ -424,7 +436,7 @@ window first, then choose it. The deploy job observes 24 hours by default
 **The observer.** Read the live Count window with:
 
 ```bash
-python scripts/verify_edge_canary.py --edge-stack-name chemically-edge --edge-region us-east-1 --expect-action Count --minutes 1440 --site-url https://chemic-ally.xyz --record-out edge-canary-count-record.json
+uv run --locked --no-dev python scripts/verify_edge_canary.py --edge-stack-name chemically-edge --edge-region us-east-1 --expect-action Count --minutes 1440 --site-url https://chemic-ally.xyz --record-out edge-canary-count-record.json
 ```
 
 It is read-only: it creates, changes and deletes nothing. In one run it
@@ -488,7 +500,7 @@ it:
 The deploy job runs exactly this command:
 
 ```bash
-python scripts/verify_edge_block.py --edge-stack-name chemically-edge --edge-region us-east-1 --site-url https://chemic-ally.xyz --path /hplc/api/levels/ --confirm-live --record-out edge-canary-block-record.json
+uv run --locked --no-dev python scripts/verify_edge_block.py --edge-stack-name chemically-edge --edge-region us-east-1 --site-url https://chemic-ally.xyz --path /hplc/api/levels/ --confirm-live --record-out edge-canary-block-record.json
 ```
 
 **The safety bounds.** The burst is capped (`--requests`, default 2600)
@@ -578,7 +590,7 @@ the only order in which that window cannot happen.
 **The pre-flight (run this before flipping the switch).**
 
 ```bash
-python scripts/verify_origin_guard.py --expect header-live
+uv run --locked --no-dev python scripts/verify_origin_guard.py --expect header-live
 ```
 
 It proves, read-only, that the origin that actually serves the Function URL
@@ -685,7 +697,7 @@ aws lambda invoke \
   response.json
 
 # Option 2: Run locally with production settings (requires RDS network access)
-DJANGO_SETTINGS_MODULE=config.settings.production python manage.py <command>
+DJANGO_SETTINGS_MODULE=config.settings.production uv run --locked --no-dev --extra production python manage.py <command>
 ```
 
 ### Viewing Application Logs
@@ -705,7 +717,7 @@ aws logs tail /aws/lambda/chemically-DjangoFunction-XXXXX --follow --region us-e
 ### Rotating Secrets
 
 1. **Django SECRET_KEY:**
-   - Generate: `python -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"`
+   - Generate: `uv run python -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"`
    - Update Lambda environment variable
    - Update GitHub secret `DJANGO_SECRET_KEY`
    - Redeploy
@@ -716,7 +728,7 @@ aws logs tail /aws/lambda/chemically-DjangoFunction-XXXXX --follow --region us-e
    - No redeploy needed
 
 3. **Origin secret (M006/S03, R029):**
-   - Generate: `python -c "import secrets; print(secrets.token_urlsafe(48))"`
+   - Generate: `uv run python -c "import secrets; print(secrets.token_urlsafe(48))"`
    - Update the GitHub secret `ORIGIN_SECRET`
    - Redeploy: the new value must reach BOTH the Lambda environment
      (`ORIGIN_HEADER_SECRET`) and the CloudFront origin custom header. They are
@@ -733,7 +745,7 @@ aws logs tail /aws/lambda/chemically-DjangoFunction-XXXXX --follow --region us-e
 
 ```bash
 # Option 1: Standard Django dev server
-python manage.py runserver
+uv run python manage.py runserver
 
 # Option 2: Test the container locally
 docker build -t chemically .

@@ -41,6 +41,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 MODULE_PATH = REPO_ROOT / "scripts" / "verify_edge_canary.py"
 
 _spec = importlib.util.spec_from_file_location("verify_edge_canary", MODULE_PATH)
+assert _spec is not None
+assert _spec.loader is not None
 verify_edge_canary = importlib.util.module_from_spec(_spec)
 sys.modules["verify_edge_canary"] = verify_edge_canary
 _spec.loader.exec_module(verify_edge_canary)
@@ -287,6 +289,8 @@ def _load_mutated_module(case, old, new):
         handle.write(mutated_source)
     name = "verify_edge_canary_mutated_{}".format(abs(hash(mutated_source)))
     spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)

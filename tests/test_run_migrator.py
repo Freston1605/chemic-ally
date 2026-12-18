@@ -31,6 +31,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 MODULE_PATH = REPO_ROOT / "scripts" / "run_migrator.py"
 
 _spec = importlib.util.spec_from_file_location("run_migrator", MODULE_PATH)
+assert _spec is not None
+assert _spec.loader is not None
 run_migrator = importlib.util.module_from_spec(_spec)
 sys.modules["run_migrator"] = run_migrator
 _spec.loader.exec_module(run_migrator)

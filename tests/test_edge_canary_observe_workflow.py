@@ -42,8 +42,20 @@ from pathlib import Path
 import yaml
 from django.test import SimpleTestCase
 
+from tests.uv_guard_shared import (
+    PIP_INSTALL_RE,
+    SETUP_UV_ACTION,
+    UV_VERSION,
+    pinned_uv_step_indices,
+)
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 OBSERVE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "edge_canary_observe.yml"
+
+#: Ticket #109: the observer runs in the canonical pinned locked uv env.
+OBSERVER_COMMAND_PREFIX = (
+    "uv run --locked --no-dev python scripts/verify_edge_canary.py"
+)
 
 #: The artifact the record is uploaded as (the deploy job uses the same
 #: name on purpose: the budget review must be able to read either).
@@ -240,6 +252,8 @@ def _runs_the_observer(text):
             break
     if body is None:
         return False
+    if OBSERVER_COMMAND_PREFIX not in body:
+        return False
     if "--edge-stack-name" not in body:
         return False
     if "--edge-region us-east-1" not in body:
@@ -284,6 +298,47 @@ def _uploads_the_record(text):
             return False
         return True
     return False
+
+
+def _uses_locked_uv_environment(text):
+    """The observer must run in the canonical locked non-dev uv env.
+
+    Ticket #109: the workflow keeps Python 3.14 from setup-python, adds
+    the pinned setup-uv action with a uv.lock-keyed cache, synchronizes
+    the locked non-dev project environment and runs the observer through
+    ``uv run --locked --no-dev``.
+    """
+    document = _document(text)
+    if not isinstance(document, dict):
+        return False
+    env = document.get("env")
+    if not isinstance(env, dict):
+        return False
+    if env.get("PYTHON_VERSION") != "3.14":
+        return False
+    if env.get("UV_VERSION") != UV_VERSION:
+        return False
+    steps = _steps(text)
+    if steps is None:
+        return False
+    indices = pinned_uv_step_indices(steps)
+    checkout = indices["checkout"]
+    setup_python = indices["setup-python"]
+    setup_uv = indices["setup-uv"]
+    sync = indices["sync"]
+    if (
+        checkout is None
+        or setup_python is None
+        or setup_uv is None
+        or sync is None
+    ):
+        return False
+    return checkout < setup_python < setup_uv < sync
+
+
+def _contains_no_pip_install(text):
+    """No active workflow may run or mention an ad-hoc pip install."""
+    return PIP_INSTALL_RE.search(text) is None
 
 
 def _configures_aws_credentials(text):
@@ -388,6 +443,22 @@ class EdgeCanaryObserveWorkflowTests(SimpleTestCase):
             "observer still has to be allowed to read.",
         )
 
+    def test_the_workflow_uses_locked_uv_environment(self):
+        self.assertTrue(
+            _uses_locked_uv_environment(self.workflow),
+            "the observation workflow must set up Python 3.14, install "
+            "the pinned setup-uv action with a uv.lock cache, sync the "
+            "locked non-dev environment and run the observer through "
+            "'uv run --locked --no-dev python'.",
+        )
+
+    def test_the_workflow_contains_no_pip_install(self):
+        self.assertTrue(
+            _contains_no_pip_install(self.workflow),
+            "the observation workflow must not run or mention ad-hoc pip "
+            "installations; dependencies come from the locked uv sync.",
+        )
+
 
 class EdgeCanaryObserveWorkflowNegativeTests(SimpleTestCase):
     """The guards above must fail when the workflow is changed.
@@ -438,9 +509,11 @@ class EdgeCanaryObserveWorkflowNegativeTests(SimpleTestCase):
 
     def test_a_write_verb_is_detected(self):
         mutated = self._mutate(
-            "          python scripts/verify_edge_canary.py \\\n",
+            "          uv run --locked --no-dev python "
+            "scripts/verify_edge_canary.py \\\n",
             "          sam deploy --template-file template.yaml\n"
-            "          python scripts/verify_edge_canary.py \\\n",
+            "          uv run --locked --no-dev python "
+            "scripts/verify_edge_canary.py \\\n",
         )
         self.assertFalse(
             _contains_no_write_verbs(mutated),
@@ -450,9 +523,11 @@ class EdgeCanaryObserveWorkflowNegativeTests(SimpleTestCase):
 
     def test_an_image_build_is_detected(self):
         mutated = self._mutate(
-            "          python scripts/verify_edge_canary.py \\\n",
+            "          uv run --locked --no-dev python "
+            "scripts/verify_edge_canary.py \\\n",
             "          docker build -t chemically .\n"
-            "          python scripts/verify_edge_canary.py \\\n",
+            "          uv run --locked --no-dev python "
+            "scripts/verify_edge_canary.py \\\n",
         )
         self.assertFalse(
             _contains_no_write_verbs(mutated),
@@ -462,13 +537,95 @@ class EdgeCanaryObserveWorkflowNegativeTests(SimpleTestCase):
 
     def test_not_running_the_observer_is_detected(self):
         mutated = self._mutate(
-            "          python scripts/verify_edge_canary.py \\\n",
-            "          python scripts/verify_edge_block.py \\\n",
+            "          uv run --locked --no-dev python "
+            "scripts/verify_edge_canary.py \\\n",
+            "          uv run --locked --no-dev python "
+            "scripts/verify_edge_block.py \\\n",
         )
         self.assertFalse(
             _runs_the_observer(mutated),
             "the observer guard must fail when the workflow stops running "
             "the observer: the record would never be produced.",
+        )
+
+    def test_running_the_observer_outside_locked_uv_is_detected(self):
+        mutated = self._mutate(
+            "          uv run --locked --no-dev python "
+            "scripts/verify_edge_canary.py \\\n",
+            "          python scripts/verify_edge_canary.py \\\n",
+        )
+        self.assertFalse(
+            _runs_the_observer(mutated),
+            "the observer guard must fail when the observer is run "
+            "outside the locked non-dev uv environment.",
+        )
+
+    def test_uv_environment_mutations_are_detected(self):
+        mutations = (
+            (
+                "python-version-drift",
+                '  PYTHON_VERSION: "3.14"',
+                '  PYTHON_VERSION: "3.12"',
+            ),
+            (
+                "uv-version-missing",
+                '  UV_VERSION: "0.14.0"\n',
+                "",
+            ),
+            (
+                "uv-version-drift",
+                '  UV_VERSION: "0.14.0"',
+                '  UV_VERSION: "0.13.7"',
+            ),
+            (
+                "setup-uv-action-drift",
+                f"uses: {SETUP_UV_ACTION}",
+                "uses: astral-sh/setup-uv@v9",
+            ),
+            (
+                "setup-uv-cache-disabled",
+                "          enable-cache: true\n",
+                "          enable-cache: false\n",
+            ),
+            (
+                "setup-uv-cache-glob-drift",
+                "          cache-dependency-glob: uv.lock\n",
+                "          cache-dependency-glob: requirements/*.txt\n",
+            ),
+            (
+                "sync-unlocked",
+                "        run: uv sync --locked --no-dev\n",
+                "        run: uv sync --no-dev\n",
+            ),
+            (
+                "sync-includes-dev",
+                "        run: uv sync --locked --no-dev\n",
+                "        run: uv sync --locked\n",
+            ),
+        )
+        for label, old, new in mutations:
+            with self.subTest(mutation=label):
+                mutated = self._mutate(old, new)
+                self.assertFalse(
+                    _uses_locked_uv_environment(mutated),
+                    f"the uv environment guard must fail for mutation "
+                    f"{label}.",
+                )
+
+    def test_pip_install_restoration_is_detected(self):
+        mutated = self._mutate(
+            "        run: uv sync --locked --no-dev\n",
+            "        run: pip install boto3\n",
+        )
+        self.assertFalse(
+            _contains_no_pip_install(mutated),
+            "the no-pip guard must fail when the ad-hoc pip install is "
+            "restored.",
+        )
+        self.assertFalse(
+            _uses_locked_uv_environment(mutated),
+            "the uv environment guard must fail when the locked sync is "
+            "replaced by pip.",
         )
 
     def test_a_hard_coded_expectation_is_detected(self):

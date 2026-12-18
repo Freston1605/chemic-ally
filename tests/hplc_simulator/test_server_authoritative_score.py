@@ -199,14 +199,14 @@ def _fresh_tokens(level, count):
     minted = []
     try:
         for index in range(1, count + 1):
-            django_signing.time.time = (
+            django_signing.time.time = (  # ty: ignore[missing-attribute]
                 lambda offset=index: real_time() + offset
             )
             minted.append(
                 sign_result_token(_valid_signed_payload(level))
             )
     finally:
-        django_signing.time.time = real_time
+        django_signing.time.time = real_time  # ty: ignore[missing-attribute]
     return minted
 
 
