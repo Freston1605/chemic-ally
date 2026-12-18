@@ -304,12 +304,12 @@ distribution is caught instead of silently detaching the edge association:
 
 ```bash
 # BEFORE the app-stack deploy: capture the live identity
-python scripts/verify_distribution_identity.py --region us-east-2 \
+uv run --locked --no-dev python scripts/verify_distribution_identity.py --region us-east-2 \
   | tee /tmp/distribution-before.txt
 BEFORE_ID=$(grep '^DISTRIBUTION_ID=' /tmp/distribution-before.txt | cut -d= -f2)
 
 # AFTER the app-stack deploy: the ID must be unchanged
-python scripts/verify_distribution_identity.py --region us-east-2 \
+uv run --locked --no-dev python scripts/verify_distribution_identity.py --region us-east-2 \
   --expect-distribution-id "$BEFORE_ID"
 ```
 
@@ -354,7 +354,7 @@ sam deploy \
   --no-fail-on-empty-changeset
 
 # 4. Verify the attachment: the live distribution must carry that ACL
-python scripts/verify_edge.py \
+uv run --locked --no-dev python scripts/verify_edge.py \
   --app-stack-name chemically --app-region us-east-2 \
   --edge-stack-name chemically-edge --edge-region us-east-1
 ```
@@ -436,7 +436,7 @@ window first, then choose it. The deploy job observes 24 hours by default
 **The observer.** Read the live Count window with:
 
 ```bash
-python scripts/verify_edge_canary.py --edge-stack-name chemically-edge --edge-region us-east-1 --expect-action Count --minutes 1440 --site-url https://chemic-ally.xyz --record-out edge-canary-count-record.json
+uv run --locked --no-dev python scripts/verify_edge_canary.py --edge-stack-name chemically-edge --edge-region us-east-1 --expect-action Count --minutes 1440 --site-url https://chemic-ally.xyz --record-out edge-canary-count-record.json
 ```
 
 It is read-only: it creates, changes and deletes nothing. In one run it
@@ -500,7 +500,7 @@ it:
 The deploy job runs exactly this command:
 
 ```bash
-python scripts/verify_edge_block.py --edge-stack-name chemically-edge --edge-region us-east-1 --site-url https://chemic-ally.xyz --path /hplc/api/levels/ --confirm-live --record-out edge-canary-block-record.json
+uv run --locked --no-dev python scripts/verify_edge_block.py --edge-stack-name chemically-edge --edge-region us-east-1 --site-url https://chemic-ally.xyz --path /hplc/api/levels/ --confirm-live --record-out edge-canary-block-record.json
 ```
 
 **The safety bounds.** The burst is capped (`--requests`, default 2600)
@@ -590,7 +590,7 @@ the only order in which that window cannot happen.
 **The pre-flight (run this before flipping the switch).**
 
 ```bash
-python scripts/verify_origin_guard.py --expect header-live
+uv run --locked --no-dev python scripts/verify_origin_guard.py --expect header-live
 ```
 
 It proves, read-only, that the origin that actually serves the Function URL

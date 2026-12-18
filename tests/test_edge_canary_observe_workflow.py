@@ -37,24 +37,24 @@ dependency), so the guards see the real document and not a regex
 approximation of it. ``SimpleTestCase`` blocks all DB access.
 """
 
-import re
 from pathlib import Path
 
 import yaml
 from django.test import SimpleTestCase
 
+from tests.uv_guard_shared import (
+    PIP_INSTALL_RE,
+    SETUP_UV_ACTION,
+    UV_VERSION,
+    pinned_uv_step_indices,
+)
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 OBSERVE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "edge_canary_observe.yml"
 
 #: Ticket #109: the observer runs in the canonical pinned locked uv env.
-UV_VERSION = "0.14.0"
-SETUP_UV_ACTION = "astral-sh/setup-uv@v10"
-DEPLOY_SYNC_COMMAND = "uv sync --locked --no-dev"
 OBSERVER_COMMAND_PREFIX = (
     "uv run --locked --no-dev python scripts/verify_edge_canary.py"
-)
-PIP_INSTALL_RE = re.compile(
-    r"(?i)\bpip3?[ \t]+install\b|\bpython3?[ \t]+-m[ \t]+pip\b"
 )
 
 #: The artifact the record is uploaded as (the deploy job uses the same
@@ -321,41 +321,11 @@ def _uses_locked_uv_environment(text):
     steps = _steps(text)
     if steps is None:
         return False
-    checkout = None
-    setup_python = None
-    setup_uv = None
-    sync = None
-    for index, step in enumerate(steps):
-        if not isinstance(step, dict):
-            continue
-        uses = step.get("uses")
-        with_block = step.get("with")
-        run = step.get("run")
-        if uses == "actions/checkout@v5" and checkout is None:
-            checkout = index
-        if (
-            uses == "actions/setup-python@v6"
-            and isinstance(with_block, dict)
-            and with_block.get("python-version")
-            == "${{ env.PYTHON_VERSION }}"
-            and setup_python is None
-        ):
-            setup_python = index
-        if (
-            uses == SETUP_UV_ACTION
-            and isinstance(with_block, dict)
-            and with_block.get("version") == "${{ env.UV_VERSION }}"
-            and with_block.get("enable-cache") is True
-            and with_block.get("cache-dependency-glob") == "uv.lock"
-            and setup_uv is None
-        ):
-            setup_uv = index
-        if (
-            isinstance(run, str)
-            and run.strip() == DEPLOY_SYNC_COMMAND
-            and sync is None
-        ):
-            sync = index
+    indices = pinned_uv_step_indices(steps)
+    checkout = indices["checkout"]
+    setup_python = indices["setup-python"]
+    setup_uv = indices["setup-uv"]
+    sync = indices["sync"]
     if (
         checkout is None
         or setup_python is None
