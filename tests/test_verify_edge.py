@@ -38,6 +38,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 MODULE_PATH = REPO_ROOT / "scripts" / "verify_edge.py"
 
 _spec = importlib.util.spec_from_file_location("verify_edge", MODULE_PATH)
+assert _spec is not None
+assert _spec.loader is not None
 verify_edge = importlib.util.module_from_spec(_spec)
 sys.modules["verify_edge"] = verify_edge
 _spec.loader.exec_module(verify_edge)

@@ -40,6 +40,7 @@ import tempfile
 import urllib.error
 from contextlib import redirect_stdout
 from datetime import datetime, timezone
+from email.message import Message
 from pathlib import Path
 from unittest import mock
 
@@ -51,6 +52,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 MODULE_PATH = REPO_ROOT / "scripts" / "verify_edge_block.py"
 
 _spec = importlib.util.spec_from_file_location("verify_edge_block", MODULE_PATH)
+assert _spec is not None
+assert _spec.loader is not None
 verify_edge_block = importlib.util.module_from_spec(_spec)
 sys.modules["verify_edge_block"] = verify_edge_block
 _spec.loader.exec_module(verify_edge_block)
@@ -593,7 +596,7 @@ class ProbeSafetyGateTests(SimpleTestCase):
 
         def fake_urlopen(request, timeout=None):
             raise urllib.error.HTTPError(
-                request.full_url, 403, "Forbidden", {}, None
+                request.full_url, 403, "Forbidden", Message(), None
             )
 
         with mock.patch.object(

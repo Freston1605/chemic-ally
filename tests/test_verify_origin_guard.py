@@ -52,6 +52,8 @@ MODULE_PATH = REPO_ROOT / "scripts" / "verify_origin_guard.py"
 _spec = importlib.util.spec_from_file_location(
     "verify_origin_guard", MODULE_PATH
 )
+assert _spec is not None
+assert _spec.loader is not None
 verify_origin_guard = importlib.util.module_from_spec(_spec)
 sys.modules["verify_origin_guard"] = verify_origin_guard
 _spec.loader.exec_module(verify_origin_guard)

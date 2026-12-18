@@ -44,6 +44,8 @@ MODULE_PATH = REPO_ROOT / "scripts" / "verify_distribution_identity.py"
 _spec = importlib.util.spec_from_file_location(
     "verify_distribution_identity", MODULE_PATH
 )
+assert _spec is not None
+assert _spec.loader is not None
 verify_distribution_identity = importlib.util.module_from_spec(_spec)
 sys.modules["verify_distribution_identity"] = verify_distribution_identity
 _spec.loader.exec_module(verify_distribution_identity)

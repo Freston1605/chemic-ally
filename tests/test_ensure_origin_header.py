@@ -40,6 +40,8 @@ MODULE_PATH = REPO_ROOT / "scripts" / "ensure_origin_header.py"
 _spec = importlib.util.spec_from_file_location(
     "ensure_origin_header", MODULE_PATH
 )
+assert _spec is not None
+assert _spec.loader is not None
 ensure_origin_header = importlib.util.module_from_spec(_spec)
 sys.modules["ensure_origin_header"] = ensure_origin_header
 _spec.loader.exec_module(ensure_origin_header)

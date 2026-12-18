@@ -59,6 +59,8 @@ def _load_production_settings():
         spec = importlib.util.spec_from_file_location(
             "config.settings.production_under_test", PRODUCTION_SETTINGS_PATH
         )
+        assert spec is not None
+        assert spec.loader is not None
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
     # production.py does ``ALLOWED_HOSTS += [...]`` on the list exported by

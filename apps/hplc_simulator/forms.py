@@ -53,7 +53,7 @@ class SimulationParameterForm(forms.Form):
         ],
         initial='C18',
     )
-    column_length_mm = forms.ChoiceField(
+    column_length_mm = forms.TypedChoiceField(
         choices=[
             (50, '50 mm'),
             (100, '100 mm'),
@@ -63,7 +63,7 @@ class SimulationParameterForm(forms.Form):
         initial=150,
         coerce=float,
     )
-    column_id_mm = forms.ChoiceField(
+    column_id_mm = forms.TypedChoiceField(
         choices=[
             (2.1, '2.1 mm'),
             (3.0, '3.0 mm'),
@@ -72,7 +72,7 @@ class SimulationParameterForm(forms.Form):
         initial=4.6,
         coerce=float,
     )
-    particle_size_um = forms.ChoiceField(
+    particle_size_um = forms.TypedChoiceField(
         choices=[
             (1.8, '1.8 um'),
             (3.0, '3.0 um'),
@@ -103,6 +103,8 @@ class SimulationParameterForm(forms.Form):
 
     def clean(self):
         cleaned_data = super().clean()
+        if cleaned_data is None:
+            return cleaned_data
         start_b = cleaned_data.get('start_b')
         end_b = cleaned_data.get('end_b')
 

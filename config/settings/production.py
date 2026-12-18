@@ -9,6 +9,8 @@ environment variables (injected by the Lambda runtime or environment).
 import os
 import re
 
+from typing import cast
+
 from django.core.exceptions import ImproperlyConfigured
 from config.settings.base import *  # noqa: F403
 from config.settings.base import LOGGING as BASE_LOGGING
@@ -128,7 +130,9 @@ def _throttle_rate(env_var, default):
     return value
 
 
-_BASE_RATES = BASE_REST_FRAMEWORK['DEFAULT_THROTTLE_RATES']
+_BASE_RATES = cast(
+    dict[str, str], BASE_REST_FRAMEWORK['DEFAULT_THROTTLE_RATES']
+)
 
 REST_FRAMEWORK = {
     **BASE_REST_FRAMEWORK,

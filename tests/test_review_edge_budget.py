@@ -43,6 +43,8 @@ EDGE_TEMPLATE = REPO_ROOT / "edge-template.yaml"
 _spec = importlib.util.spec_from_file_location(
     "review_edge_budget", MODULE_PATH
 )
+assert _spec is not None
+assert _spec.loader is not None
 review_edge_budget = importlib.util.module_from_spec(_spec)
 sys.modules["review_edge_budget"] = review_edge_budget
 _spec.loader.exec_module(review_edge_budget)
@@ -535,6 +537,8 @@ class MutationTests(SimpleTestCase):
             handle.write(mutated_source)
         name = "review_edge_budget_mutated_{}".format(abs(hash(mutated_source)))
         spec = importlib.util.spec_from_file_location(name, path)
+        assert spec is not None
+        assert spec.loader is not None
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
         spec.loader.exec_module(module)

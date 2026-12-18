@@ -34,6 +34,12 @@ README = REPO_ROOT / "README.md"
 OPS_PLAYBOOK = REPO_ROOT / "OPS_PLAYBOOK.md"
 
 RUFF_PIN = "ruff==0.17.8"
+TY_PIN = "ty==1.5.0"
+DJANGO_STUBS_PIN = "django-stubs==6.1.3"
+STRICT_MODE_CLAIM_RE = re.compile(
+    r"(?i)\bstrict[\s-]+mode\b|--strict\b|--error-on-warning\b"
+)
+TY_DOC_WORD_RE = re.compile(r"(?i)\b(?:ty|typecheck)\b")
 
 SCOPED_COV_MODULES = (
     "hplc_simulator.views",
@@ -125,6 +131,26 @@ def _development_requirements_errors(text):
             "requirements/development.txt must exact-pin ruff as "
             f"{RUFF_PIN} (found {ruff_lines!r})"
         )
+    ty_lines = re.findall(r"(?m)^ty\b.*$", text)
+    if ty_lines != [TY_PIN]:
+        errors.append(
+            "requirements/development.txt must exact-pin ty as "
+            f"{TY_PIN} (found {ty_lines!r})"
+        )
+    stub_lines = re.findall(r"(?m)^django-stubs\b.*$", text)
+    if stub_lines != [DJANGO_STUBS_PIN]:
+        errors.append(
+            "requirements/development.txt must exact-pin django-stubs as "
+            f"{DJANGO_STUBS_PIN} (found {stub_lines!r})"
+        )
+    for pinned in re.findall(
+        r"(?m)^(?:django-stubs|types-[\w.-]+).*$", text
+    ):
+        if not re.match(r"^(?:django-stubs|types-[\w.-]+)==\S+$", pinned):
+            errors.append(
+                "any type stub in requirements/development.txt must use an "
+                f"exact '==' pin (found {pinned!r})"
+            )
     if re.search(r"(?i)flake8", text):
         errors.append("requirements/development.txt must not reference flake8")
     return errors
@@ -207,6 +233,133 @@ def _lint_job_errors(workflow_text):
     return errors
 
 
+def _typecheck_job_errors(workflow_text):
+    """Return violations of the blocking ty typecheck-job wiring."""
+    job = _job_block(workflow_text, "typecheck")
+    if not job:
+        return [".github/workflows/deploy.yml must define a typecheck job"]
+    errors = []
+    install_re = re.compile(
+        r"(?m)^[ \t]*(?:run:[ \t]*)?pip install -r "
+        r"requirements/development\.txt[ \t]*$"
+    )
+    run_re = re.compile(r"(?m)^[ \t]*run:[ \t]*ty check[ \t]*$")
+    install_match = install_re.search(job)
+    if install_match is None:
+        errors.append(
+            "the typecheck job must install requirements/development.txt"
+        )
+    run_match = run_re.search(job)
+    if run_match is None:
+        errors.append(
+            "the typecheck job must run a blocking 'ty check' step"
+        )
+    elif install_match is not None and install_match.start() > run_match.start():
+        errors.append(
+            "the typecheck job must install development requirements before "
+            "running ty check"
+        )
+    if re.search(r"continue-on-error[ \t]*:[ \t]*true", job):
+        errors.append(
+            "typecheck job steps must not set continue-on-error: true"
+        )
+    if "|| true" in job or "|| exit 0" in job:
+        errors.append(
+            "typecheck job commands must not be made non-blocking"
+        )
+    build = _job_block(workflow_text, "build")
+    if not build:
+        errors.append(".github/workflows/deploy.yml must define a build job")
+    else:
+        needs_match = re.search(
+            r"^[ \t]*needs:[ \t]*\[([^\]]*)\][ \t]*$", build, re.MULTILINE
+        )
+        if needs_match is None:
+            errors.append(
+                "the build job must declare an inline needs list including "
+                "typecheck"
+            )
+        else:
+            needs = [
+                item.strip()
+                for item in needs_match.group(1).split(",")
+                if item.strip()
+            ]
+            for required in ("lint", "test", "typecheck", "security-scan"):
+                if required not in needs:
+                    errors.append(
+                        f"the build job needs list must include {required}"
+                    )
+    return errors
+
+
+def _ty_config_errors(pyproject_text):
+    """Return violations of the ty contract in pyproject.toml."""
+    try:
+        data = tomllib.loads(pyproject_text)
+    except tomllib.TOMLDecodeError as exc:
+        return [f"pyproject.toml is not valid TOML: {exc}"]
+    tool = data.get("tool", {})
+    if "pytest" in tool:
+        return [
+            "pytest configuration must stay in pytest.ini, not pyproject.toml"
+        ]
+    ty = tool.get("ty")
+    if not isinstance(ty, dict):
+        return ["pyproject.toml must define a [tool.ty] configuration"]
+    errors = []
+    environment = ty.get("environment")
+    if not isinstance(environment, dict):
+        errors.append(
+            "pyproject.toml must define [tool.ty.environment] settings"
+        )
+    else:
+        if environment.get("python-version") != "3.14":
+            errors.append("[tool.ty.environment] python-version must be '3.14'")
+        root = environment.get("root")
+        if not isinstance(root, list) or not {".", "apps", "chemically"}.issubset(
+            set(root)
+        ):
+            errors.append(
+                "[tool.ty.environment] root must include '.', 'apps', and "
+                "'chemically' so all project packages resolve"
+            )
+    src = ty.get("src")
+    if not isinstance(src, dict):
+        errors.append("pyproject.toml must define [tool.ty.src] settings")
+    else:
+        exclude = src.get("exclude")
+        if not isinstance(exclude, list):
+            errors.append("[tool.ty.src] exclude must be a list")
+        else:
+            for pattern in (
+                ".git",
+                "__pycache__",
+                "*/migrations/*",
+                "**/migrations/**",
+                ".venv",
+            ):
+                if pattern not in exclude:
+                    errors.append(f"[tool.ty.src] exclude must cover {pattern}")
+    terminal = ty.get("terminal")
+    if not isinstance(terminal, dict):
+        errors.append(
+            "pyproject.toml must define [tool.ty.terminal] with "
+            "error-on-warning = false"
+        )
+    elif terminal.get("error-on-warning") is not False:
+        errors.append(
+            "[tool.ty.terminal] error-on-warning must be false so warning "
+            "diagnostics stay visible and non-blocking"
+        )
+    rules = ty.get("rules")
+    if isinstance(rules, dict) and rules.get("all") == "ignore":
+        errors.append(
+            "[tool.ty.rules] must not globally ignore all diagnostics"
+        )
+    return errors
+
+
 def _agents_doc_errors(text):
     """Return violations of the developer-doc ruff/Python 3.14 contract."""
     errors = []
@@ -226,6 +379,56 @@ def _agents_doc_errors(text):
     ):
         errors.append(
             "AGENTS.md CI order must document the ruff lint gate"
+        )
+    if "ty check" not in text:
+        errors.append("AGENTS.md must document 'ty check'")
+    if not any(TY_DOC_WORD_RE.search(line) for line in ci_order_lines):
+        errors.append(
+            "AGENTS.md CI order must document the ty typecheck gate"
+        )
+    if STRICT_MODE_CLAIM_RE.search(text):
+        errors.append("AGENTS.md must not claim ty strict-mode enforcement")
+    return errors
+
+
+def _readme_doc_errors(text):
+    """Return violations of the README ty/typecheck-gate contract."""
+    errors = []
+    if "ty check" not in text:
+        errors.append("README.md must document 'ty check'")
+    if "typecheck" not in text.lower():
+        errors.append("README.md must document the typecheck CI job")
+    if STRICT_MODE_CLAIM_RE.search(text):
+        errors.append("README.md must not claim ty strict-mode enforcement")
+    return errors
+
+
+def _ops_playbook_doc_errors(text):
+    """Return violations of the OPS_PLAYBOOK ty/typecheck-gate contract."""
+    errors = []
+    pipeline_lines = [
+        line
+        for line in text.splitlines()
+        if "Security Scan" in line and "Lint" in line
+    ]
+    if not pipeline_lines:
+        errors.append(
+            "OPS_PLAYBOOK.md must keep a documented CI pipeline order."
+        )
+    else:
+        if not any("ruff" in line.lower() for line in pipeline_lines):
+            errors.append(
+                "OPS_PLAYBOOK.md CI order must name the ruff lint gate."
+            )
+        if not any(
+            TY_DOC_WORD_RE.search(line) for line in pipeline_lines
+        ):
+            errors.append(
+                "OPS_PLAYBOOK.md CI order must name the ty typecheck gate."
+            )
+    if STRICT_MODE_CLAIM_RE.search(text):
+        errors.append(
+            "OPS_PLAYBOOK.md must not claim ty strict-mode enforcement"
         )
     return errors
 
@@ -252,6 +455,7 @@ class CoverageGateWiringTests(SimpleTestCase):
             ".github/workflows/deploy.yml must pass --cov-fail-under= so the "
             "test job fails below the scoped coverage threshold.",
         )
+        assert threshold is not None
         self.assertGreater(
             int(threshold.group(1)),
             0,
@@ -291,6 +495,7 @@ class DependencyAuditGateTests(SimpleTestCase):
             ".github/workflows/deploy.yml must run a pip-audit step so the "
             "dependency scan is wired into CI (R008).",
         )
+        assert match is not None
         return match.group(1)
 
     def test_pip_audit_step_cannot_be_swallowed(self):
@@ -344,6 +549,7 @@ class DependencyAuditGateTests(SimpleTestCase):
         text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
         match = SAFETY_RUN_RE.search(text)
         self.assertIsNotNone(match, "the safety step should remain wired.")
+        assert match is not None
         self.assertIn(
             "|| true",
             match.group(1),
@@ -640,6 +846,200 @@ class RuffLintGateTests(SimpleTestCase):
         self.assertTrue(
             any("ruff" in line.lower() for line in pipeline_lines),
             "OPS_PLAYBOOK.md CI order must name the ruff lint gate.",
+        )
+
+
+class TyTypecheckGateTests(SimpleTestCase):
+    """#99/#101: ty is a blocking type-check gate over all project code.
+
+    The ty contract lives next to ruff in the root pyproject.toml, the
+    exact-pinned ty release (and any required stubs) live in the developer
+    requirements, and a dedicated CI typecheck job gates the build.
+    """
+
+    def test_development_requirements_pin_ty_and_stubs_exactly(self):
+        text = DEVELOPMENT_REQUIREMENTS.read_text(encoding="utf-8")
+        self.assertEqual(_development_requirements_errors(text), [])
+
+    def test_pyproject_expresses_ty_contract(self):
+        self.assertTrue(
+            PYPROJECT.is_file(),
+            "pyproject.toml must hold the root [tool.ty] configuration.",
+        )
+        text = PYPROJECT.read_text(encoding="utf-8")
+        data = tomllib.loads(text)
+        self.assertIn("ty", data.get("tool", {}))
+        self.assertEqual(_ty_config_errors(text), [])
+
+    def test_typecheck_job_runs_blocking_ty_and_gates_build(self):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(_typecheck_job_errors(text), [])
+
+
+class TyTypecheckGateNegativeTests(SimpleTestCase):
+    """Mutation negatives prove the ty guards are not vacuous."""
+
+    def test_loose_ty_pin_is_rejected(self):
+        text = DEVELOPMENT_REQUIREMENTS.read_text(encoding="utf-8")
+        mutated = text.replace(TY_PIN, "ty>=1.5.0")
+        self.assertNotEqual(mutated, text)
+        self.assertTrue(_development_requirements_errors(mutated))
+
+    def test_ty_version_drift_is_rejected(self):
+        text = DEVELOPMENT_REQUIREMENTS.read_text(encoding="utf-8")
+        mutated = text.replace(TY_PIN, "ty==1.5.1")
+        self.assertNotEqual(mutated, text)
+        self.assertTrue(_development_requirements_errors(mutated))
+
+    def test_loose_django_stubs_pin_is_rejected(self):
+        text = DEVELOPMENT_REQUIREMENTS.read_text(encoding="utf-8")
+        mutated = text.replace(DJANGO_STUBS_PIN, "django-stubs>=6.1.3")
+        self.assertNotEqual(mutated, text)
+        self.assertTrue(_development_requirements_errors(mutated))
+
+    def test_ty_config_contract_mutations_are_detected(self):
+        text = PYPROJECT.read_text(encoding="utf-8")
+        mutations = (
+            (
+                "python-version",
+                'python-version = "3.14"',
+                'python-version = "3.12"',
+            ),
+            (
+                "root",
+                'root = [".", "apps", "chemically"]',
+                'root = ["."]',
+            ),
+            (
+                "exclude-venv",
+                '    ".venv",\n]\n\n[tool.ty.terminal]',
+                '    ".env",\n]\n\n[tool.ty.terminal]',
+            ),
+            (
+                "exclude-migrations",
+                '    "**/migrations/**",',
+                '    "**/migration/**",',
+            ),
+            (
+                "error-on-warning",
+                "error-on-warning = false",
+                "error-on-warning = true",
+            ),
+        )
+        for label, old, new in mutations:
+            with self.subTest(mutation=label):
+                self.assertIn(old, text)
+                mutated = text.replace(old, new, 1)
+                self.assertNotEqual(mutated, text)
+                self.assertTrue(
+                    _ty_config_errors(mutated),
+                    f"ty contract guard missed mutation: {label}",
+                )
+
+    def test_typecheck_job_mutations_are_detected(self):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        mutations = (
+            (
+                "skip-ty-command",
+                "run: ty check",
+                "run: echo ty check",
+            ),
+            (
+                "nonblocking-suffix",
+                "run: ty check",
+                "run: ty check || true",
+            ),
+            (
+                "continue-on-error",
+                "        run: ty check",
+                "        continue-on-error: true\n"
+                "        run: ty check",
+            ),
+            (
+                "missing-dev-requirements",
+                "pip install -r requirements/development.txt",
+                "pip install -r requirements/base.txt",
+            ),
+            (
+                "build-drops-typecheck",
+                "needs: [lint, test, typecheck, security-scan]",
+                "needs: [lint, test, security-scan]",
+            ),
+        )
+        for label, old, new in mutations:
+            with self.subTest(mutation=label):
+                self.assertIn(old, text)
+                mutated = text.replace(old, new)
+                self.assertNotEqual(mutated, text)
+                self.assertTrue(
+                    _typecheck_job_errors(mutated),
+                    f"typecheck wiring guard missed mutation: {label}",
+                )
+
+
+class TyTypecheckDocsGuardTests(SimpleTestCase):
+    """#99/#101: developer docs document ty check and the typecheck gate."""
+
+    def test_readme_documents_ty_check_and_typecheck_gate(self):
+        text = README.read_text(encoding="utf-8")
+        self.assertEqual(_readme_doc_errors(text), [])
+
+    def test_ops_playbook_ci_order_includes_typecheck(self):
+        text = OPS_PLAYBOOK.read_text(encoding="utf-8")
+        self.assertEqual(_ops_playbook_doc_errors(text), [])
+
+
+class TyTypecheckDocsNegativeTests(SimpleTestCase):
+    """Mutation negatives prove the ty documentation guards are not vacuous."""
+
+    def _assert_mutations_rejected(self, text, mutations, guard):
+        for label, old, new in mutations:
+            with self.subTest(mutation=label):
+                self.assertIn(old, text)
+                mutated = text.replace(old, new)
+                self.assertNotEqual(mutated, text)
+                self.assertTrue(
+                    guard(mutated),
+                    f"docs guard missed mutation: {label}",
+                )
+
+    def test_agents_docs_ty_guards(self):
+        text = AGENTS_DOC.read_text(encoding="utf-8")
+        self._assert_mutations_rejected(
+            text,
+            (
+                ("missing-ty-command", "ty check", "mypy ."),
+                ("missing-ty-ci-order", " / typecheck (ty)", ""),
+                ("strict-mode-claim", "ty check", "ty check --strict"),
+            ),
+            _agents_doc_errors,
+        )
+
+    def test_readme_ty_guards(self):
+        text = README.read_text(encoding="utf-8")
+        self._assert_mutations_rejected(
+            text,
+            (
+                ("missing-ty-command", "ty check", "mypy ."),
+                ("missing-typecheck-job", "typecheck", "lint"),
+                ("strict-mode-claim", "ty check", "ty check --strict"),
+            ),
+            _readme_doc_errors,
+        )
+
+    def test_ops_playbook_ty_guards(self):
+        text = OPS_PLAYBOOK.read_text(encoding="utf-8")
+        self._assert_mutations_rejected(
+            text,
+            (
+                ("missing-typecheck-order", "Typecheck (ty) → ", ""),
+                (
+                    "strict-mode-claim",
+                    "Typecheck (ty)",
+                    "Typecheck (ty strict mode)",
+                ),
+            ),
+            _ops_playbook_doc_errors,
         )
 
 
