@@ -16,14 +16,14 @@ storable in the existing schema, preserving the legacy validation response.
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Optional, Union
 
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError
 
 from .models import Level, LevelProgress, UserScore
 from .serializers import ScoreSubmissionSerializer
-from .simulation.engine import calculate_score
+from .simulation.scoring import ScoreResult, evaluate_run
 from .tokens import hash_result_token, verify_result_token
 
 logger = logging.getLogger(__name__)
@@ -128,8 +128,8 @@ def _signed_metric_rejection_reason(
     so a signed-but-impossible result is refused with the uniform 400 instead
     of tripping a 500 or a DB constraint later.
 
-    ``total_run_time`` must be strictly positive because it is the divisor in
-    :func:`calculate_score`. ``max_pressure_bar`` must not exceed the level's
+    ``total_run_time`` must be strictly positive because Scoring divides by
+    it. ``max_pressure_bar`` must not exceed the level's
     own limit: a signed overpressure flag cannot launder an over-limit Run
     into an accepted one.
 
@@ -223,7 +223,7 @@ def _build_run_score(
         payload: Verified Result token payload.
         score: Server-recomputed score for the Run.
         is_successful: Server-recomputed success flag for the Run.
-        overpressure: Signed overpressure flag.
+        overpressure: Scoring-computed overpressure flag for the Run.
         result_token_hash: Hex digest identifying the submitted Result token.
 
     Returns:
@@ -246,19 +246,19 @@ def _build_run_score(
     )
 
 
-def _calculate_run_score(
+def _evaluate_run(
     payload: Dict[str, Any], level: Level
-) -> Tuple[float, bool]:
-    """Compute the authoritative score and success flag for the Run.
+) -> ScoreResult:
+    """Compute the authoritative Scoring result for the Run.
 
     Args:
         payload: Verified Result token payload.
         level: Resolved active level for the Run.
 
     Returns:
-        The ``(score, is_successful)`` pair computed by the server.
+        The ``ScoreResult`` computed by Scoring from the verified metrics.
     """
-    return calculate_score(
+    return evaluate_run(
         total_run_time=payload['total_run_time'],
         min_resolution=payload['min_resolution'],
         max_pressure_bar=payload['max_pressure_bar'],
@@ -375,7 +375,7 @@ def _persist_recorded_run(
         result_token: Raw submitted Result token.
         score: Server-recomputed score for the Run.
         is_successful: Server-recomputed success flag for the Run.
-        overpressure: Signed overpressure flag.
+        overpressure: Scoring-computed overpressure flag for the Run.
 
     Returns:
         ``Rejected`` for a replay, ``InvalidInput`` for model validation
@@ -452,25 +452,19 @@ def record_run(
     if reason is not None:
         return _reject(reason)
 
-    # Defensive redundancy: the range check above already refuses over-limit
-    # pressure, but this keeps consistency explicit in the documented order.
-    overpressure = bool(payload['overpressure'])
-    if payload['max_pressure_bar'] > level.max_pressure_bar and not overpressure:
-        return _reject('overpressure flag missing')
-
     serializer = ScoreSubmissionSerializer(data=raw_body)
     if not serializer.is_valid():
         return InvalidInput(serializer.errors)
 
     data: Dict[str, Any] = serializer.validated_data
-    score, is_successful = _calculate_run_score(payload, level)
+    score_result = _evaluate_run(payload, level)
     return _persist_recorded_run(
         level=level,
         session_key=session_key_source,
         data=data,
         payload=payload,
         result_token=result_token,
-        score=score,
-        is_successful=is_successful,
-        overpressure=overpressure,
+        score=score_result.score,
+        is_successful=score_result.is_successful,
+        overpressure=score_result.overpressure,
     )

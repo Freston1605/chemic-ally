@@ -34,8 +34,8 @@ from .simulation.engine import (
     MobilePhaseConfig,
     OperationConfig,
     generate_chromatogram,
-    calculate_score,
 )
+from .simulation.scoring import evaluate_run
 from .tokens import sign_result_token
 
 logger = logging.getLogger(__name__)
@@ -162,7 +162,6 @@ class SimulateView(APIView):
                 column=column_config,
                 mobile=mobile_config,
                 operation=operation_config,
-                max_pressure_bar=level.max_pressure_bar,
             )
         except Exception:
             logger.exception("Simulation error")
@@ -171,7 +170,7 @@ class SimulateView(APIView):
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
-        score, is_successful = calculate_score(
+        score_result = evaluate_run(
             total_run_time=result.total_run_time,
             min_resolution=result.min_resolution,
             max_pressure_bar=result.max_pressure_bar,
@@ -204,13 +203,10 @@ class SimulateView(APIView):
                 'min_resolution': result.min_resolution,
                 'critical_pair': critical_pair,
             },
-            'score': score,
-            'success': is_successful,
-            'overpressure': result.overpressure,
-            'message': (
-                'Run complete' if not result.overpressure
-                else 'System overpressure!'
-            ),
+            'score': score_result.score,
+            'success': score_result.is_successful,
+            'overpressure': score_result.overpressure,
+            'message': score_result.message,
         }
 
         # R013/D021: hand the client a server-signed summary of the run the
@@ -226,7 +222,7 @@ class SimulateView(APIView):
             'max_pressure_bar': result.max_pressure_bar,
             'min_resolution': result.min_resolution,
             'critical_pair': critical_pair,
-            'overpressure': result.overpressure,
+            'overpressure': score_result.overpressure,
         })
 
         # The serializer validates exactly what it will return, so the token is

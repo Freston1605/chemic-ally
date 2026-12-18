@@ -33,27 +33,27 @@ from django.urls import reverse
 from rest_framework.test import APIClient
 
 from hplc_simulator.models import LevelProgress, UserScore
-from hplc_simulator.simulation.engine import calculate_score
+from hplc_simulator.simulation.scoring import evaluate_run
 
 
 def server_score(total_run_time, api_level, min_resolution=1.8,
                  max_pressure_bar=120.0):
     """The score the SERVER computes for the fixture's signed metrics.
 
-    Derived by calling ``calculate_score`` with the level's own limits rather
+    Derived by calling ``evaluate_run`` with the level's own limits rather
     than by hand-arithmetic: the formula has a pressure-penalty term and a
     resolution bonus whose thresholds (``pressure_ratio > 0.8``,
     ``min_resolution >= 1.5``) make a hand-written constant a silent lie if the
     scoring model ever changes. The fixture metrics are 120 bar against a
     400 bar limit with Rs 1.8, i.e. NO penalty and a bonus.
     """
-    return calculate_score(
+    return evaluate_run(
         total_run_time=total_run_time,
         min_resolution=min_resolution,
         max_pressure_bar=max_pressure_bar,
         pressure_limit=api_level.max_pressure_bar,
         base_points=api_level.base_points,
-    )[0]
+    ).score
 
 
 @pytest.fixture

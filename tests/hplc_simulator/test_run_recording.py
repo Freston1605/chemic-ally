@@ -20,7 +20,7 @@ from hplc_simulator.run_recording import (
     Rejected,
     record_run,
 )
-from hplc_simulator.simulation.engine import calculate_score
+from hplc_simulator.simulation.scoring import evaluate_run
 from hplc_simulator.tokens import (
     hash_result_token,
     sign_result_token,
@@ -135,7 +135,7 @@ def _server_score(level, **metrics):
         'max_pressure_bar': 120.0,
     }
     values.update(metrics)
-    return calculate_score(
+    return evaluate_run(
         total_run_time=values['total_run_time'],
         min_resolution=values['min_resolution'],
         max_pressure_bar=values['max_pressure_bar'],
@@ -190,7 +190,7 @@ class TestRecordedOutcome(RunRecordingTestCase):
         recorded = cast(Recorded, outcome)
         self.assertIsInstance(recorded.score_id, int)
         record = UserScore.objects.get(id=recorded.score_id)
-        expected_score, expected_success = _server_score(self.api_level)
+        expected = _server_score(self.api_level)
         self.assertEqual(record.level_id, self.api_level.id)
         self.assertEqual(record.session_key, 'session-recorded')
         self.assertEqual(record.mobile_phase, body['mobile_phase'])
@@ -202,9 +202,9 @@ class TestRecordedOutcome(RunRecordingTestCase):
         self.assertEqual(
             record.critical_pair, ['Caffeine', 'Acetaminophen']
         )
-        self.assertAlmostEqual(record.score, expected_score)
-        self.assertIs(record.is_successful, expected_success)
-        self.assertIs(record.overpressure, False)
+        self.assertAlmostEqual(record.score, expected.score)
+        self.assertIs(record.is_successful, expected.is_successful)
+        self.assertIs(record.overpressure, expected.overpressure)
         self.assertEqual(
             record.result_token_hash, hash_result_token(token)
         )
@@ -213,10 +213,10 @@ class TestRecordedOutcome(RunRecordingTestCase):
             level=self.api_level, session_key='session-recorded'
         )
         self.assertEqual(progress.attempts, 1)
-        self.assertAlmostEqual(progress.best_score, expected_score)
+        self.assertAlmostEqual(progress.best_score, expected.score)
         self.assertAlmostEqual(progress.best_resolution, 1.8)
         self.assertAlmostEqual(progress.best_run_time, 24.5)
-        self.assertIs(progress.completed, expected_success)
+        self.assertIs(progress.completed, expected.is_successful)
 
     def test_empty_session_key_is_a_programming_error(self):
         """An empty session key is rejected as a programming error."""
@@ -255,11 +255,11 @@ class TestRecordedOutcome(RunRecordingTestCase):
 
         self.assertIsInstance(outcome, Recorded)
         record = UserScore.objects.get(id=outcome.score_id)
-        expected_score, expected_success = _server_score(
+        expected = _server_score(
             self.api_level, total_run_time=30.0, min_resolution=1.2
         )
-        self.assertIs(expected_success, False)
-        self.assertAlmostEqual(record.score, expected_score)
+        self.assertIs(expected.is_successful, False)
+        self.assertAlmostEqual(record.score, expected.score)
         self.assertNotAlmostEqual(record.score, 9_999_999.0)
         self.assertIs(record.is_successful, False)
         self.assertIs(record.overpressure, False)
@@ -268,8 +268,8 @@ class TestRecordedOutcome(RunRecordingTestCase):
         )
         self.assertIs(progress.completed, False)
 
-    def test_within_limit_overpressure_flag_is_recorded(self):
-        """An in-limit overpressure flag is mirrored from the token."""
+    def test_within_limit_overpressure_flag_is_recomputed_by_scoring(self):
+        """The recorded overpressure flag comes from Scoring, not the token."""
 
         outcome = _record(
             self.api_level,
@@ -279,7 +279,9 @@ class TestRecordedOutcome(RunRecordingTestCase):
 
         self.assertIsInstance(outcome, Recorded)
         record = UserScore.objects.get(id=outcome.score_id)
-        self.assertIs(record.overpressure, True)
+        expected = _server_score(self.api_level)
+        self.assertIs(expected.overpressure, False)
+        self.assertIs(record.overpressure, expected.overpressure)
         progress = LevelProgress.objects.get(
             level=self.api_level,
             session_key='session-within-limit-overpressure',
@@ -628,11 +630,11 @@ class TestReplayAndProgressAggregation(RunRecordingTestCase):
         progress = LevelProgress.objects.get(
             level=self.api_level, session_key=session_key
         )
-        best_score, _ = _server_score(
+        expected = _server_score(
             self.api_level, total_run_time=5.0, min_resolution=1.0
         )
         self.assertEqual(progress.attempts, 4)
-        self.assertAlmostEqual(progress.best_score, best_score)
+        self.assertAlmostEqual(progress.best_score, expected.score)
         self.assertAlmostEqual(progress.best_resolution, 2.0)
         self.assertAlmostEqual(progress.best_run_time, 20.0)
         self.assertIs(progress.completed, True)
