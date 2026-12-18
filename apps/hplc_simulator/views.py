@@ -1,5 +1,4 @@
 import logging
-from typing import Any
 
 from django.http import Http404
 from django.shortcuts import get_object_or_404
@@ -17,6 +16,7 @@ from .run_recording import (
     Recorded,
     Rejected,
     SCORE_REJECTION_ERROR,
+    SessionKeySource,
     record_run,
 )
 from .serializers import (
@@ -35,60 +35,40 @@ from .simulation.engine import (
     generate_chromatogram,
     calculate_score,
 )
-from .tokens import sign_result_token, verify_result_token
+from .tokens import sign_result_token
 
 logger = logging.getLogger(__name__)
 
-# Placeholder used only when the submitted Result token does not verify. The
-# recording module rejects that token before reading the key, so no session is
-# created for a database-free token rejection.
-_UNPERSISTED_SESSION_KEY = 'unpersisted-invalid-result-token'
 
+def _session_key_source_for_write(request: Request) -> SessionKeySource:
+    """Return the existing writing session key or a lazy creator for it.
 
-def _result_token_from_body(raw_body: Any) -> Any:
-    """Return the submitted Result token value, guarding body shape.
-
-    Args:
-        raw_body: Untrusted parsed request body value.
-
-    Returns:
-        The submitted ``result_token`` value, or ``None`` when absent.
-    """
-    if isinstance(raw_body, dict):
-        return raw_body.get('result_token')
-    return None
-
-
-def _resolve_session_key_for_write(
-    request: Request, raw_body: Any
-) -> str:
-    """Resolve or create the writing session key before recording a Run.
-
-    An existing session is reused. For a first-time visitor, the session is
-    created through Django's public session API only when the Result token
-    verifies, so an invalid token stays database-free even with a
-    database-backed session engine.
+    An existing session key is supplied directly. For a first-time visitor the
+    session is created through Django's public session API only when the Run
+    recording module reaches the persistence stage. That preserves the
+    historical ordering: token, level, range, and request-shape rejections
+    write no session row and keep database-free token rejection intact even
+    with a database-backed session engine.
 
     Args:
-        request: DRF request whose Django session should be resolved/created.
-        raw_body: Untrusted parsed request body value.
+        request: DRF request whose Django session should be resolved.
 
     Returns:
-        A non-empty session key for the Run recording module.
-
-    Raises:
-        ValueError: If session creation yields no session key.
+        An existing non-empty session key, or a zero-argument callable that
+        creates and returns one when invoked by the recording module.
     """
     session_key = request.session.session_key
     if session_key:
         return session_key
-    if verify_result_token(_result_token_from_body(raw_body)) is None:
-        return _UNPERSISTED_SESSION_KEY
-    request.session.create()
-    session_key = request.session.session_key
-    if not session_key:
-        raise ValueError('session backend did not create a session key')
-    return session_key
+
+    def create_session_key() -> str:
+        request.session.create()
+        new_key = request.session.session_key
+        if not new_key:
+            raise ValueError('session backend did not create a session key')
+        return new_key
+
+    return create_session_key
 
 
 class LevelListView(APIView):
@@ -259,13 +239,13 @@ class ScoreSubmissionView(APIView):
         """Record a Run whose numbers came from a server-signed Result token.
 
         The recording module owns verification, validation, scoring,
-        persistence and progress aggregation. This view resolves or creates
-        the writing session key, supplies it to the module, and maps each
-        closed outcome to the existing HTTP response.
+        persistence and progress aggregation. This view supplies the existing
+        writing session key or a lazy creator for it, and maps each closed
+        outcome to the existing HTTP response.
         """
-        raw_body = request.data
-        session_key = _resolve_session_key_for_write(request, raw_body)
-        outcome = record_run(raw_body, session_key)
+        outcome = record_run(
+            request.data, _session_key_source_for_write(request)
+        )
 
         if isinstance(outcome, Recorded):
             return Response(

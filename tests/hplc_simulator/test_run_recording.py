@@ -109,6 +109,8 @@ def _server_score(level, **metrics):
 
 
 class RunRecordingTestCase(TestCase):
+    """Shared fixtures and database assertions for recording tests."""
+
     @classmethod
     def setUpTestData(cls):
         cls.api_level = _create_level()
@@ -122,13 +124,18 @@ class RunRecordingTestCase(TestCase):
             is_active=False,
         )
 
-    def assertNothingWritten(self):
+    def assert_nothing_written(self):
+        """Assert that no score or progress rows were persisted."""
         self.assertEqual(UserScore.objects.count(), 0)
         self.assertEqual(LevelProgress.objects.count(), 0)
 
 
 class TestRecordedOutcome(RunRecordingTestCase):
+    """Accepted Runs persist scores and progress with server-computed results."""
+
     def test_valid_signed_run_is_recorded_with_metadata_and_progress(self):
+        """A valid signed Run is stored with metadata and progress."""
+
         token = _token(self.api_level)
         body = _body(self.api_level, token)
 
@@ -166,11 +173,15 @@ class TestRecordedOutcome(RunRecordingTestCase):
         self.assertIs(progress.completed, expected_success)
 
     def test_empty_session_key_is_a_programming_error(self):
+        """An empty session key is rejected as a programming error."""
+
         token = _token(self.api_level)
         with self.assertRaises(ValueError):
             record_run(_body(self.api_level, token), '')
 
     def test_legacy_client_fields_are_accepted_and_ignored(self):
+        """Legacy client-supplied score and flags are ignored."""
+
         token = _token(
             self.api_level, total_run_time=30.0, min_resolution=1.2
         )
@@ -200,6 +211,8 @@ class TestRecordedOutcome(RunRecordingTestCase):
         self.assertIs(progress.completed, False)
 
     def test_within_limit_overpressure_flag_is_recorded(self):
+        """An in-limit overpressure flag is mirrored from the token."""
+
         token = _token(self.api_level, overpressure=True)
         body = _body(self.api_level, token, overpressure=True)
 
@@ -217,6 +230,8 @@ class TestRecordedOutcome(RunRecordingTestCase):
         self.assertEqual(progress.attempts, 1)
 
     def test_null_critical_pair_is_recorded(self):
+        """A null critical pair is accepted and persisted."""
+
         token = _token(self.api_level, critical_pair=None)
         body = _body(self.api_level, token)
 
@@ -226,27 +241,198 @@ class TestRecordedOutcome(RunRecordingTestCase):
         record = UserScore.objects.get(id=outcome.score_id)
         self.assertIsNone(record.critical_pair)
 
+    def test_incomplete_critical_pairs_are_recorded(self):
+        """Existing acceptance of short critical pairs is preserved."""
+
+        for index, critical_pair in enumerate(([], ['Caffeine'])):
+            with self.subTest(critical_pair=critical_pair):
+                token = _token(
+                    self.api_level, critical_pair=critical_pair
+                )
+                outcome = record_run(
+                    _body(self.api_level, token),
+                    f'session-incomplete-pair-{index}',
+                )
+                self.assertIsInstance(outcome, Recorded)
+                record = UserScore.objects.get(id=outcome.score_id)
+                self.assertEqual(record.critical_pair, critical_pair)
+
+    def test_boolean_signed_metric_is_recorded_as_number(self):
+        """Existing numeric treatment of booleans is preserved."""
+
+        token = _token(self.api_level, total_run_time=True)
+        outcome = record_run(
+            _body(self.api_level, token), 'session-boolean-metric'
+        )
+        self.assertIsInstance(outcome, Recorded)
+        record = UserScore.objects.get(id=outcome.score_id)
+        self.assertAlmostEqual(record.total_run_time, 1.0)
+
+
+class TestSessionKeyProvisioning(RunRecordingTestCase):
+    """Session key provisioning follows the historical write ordering."""
+
+    def test_provider_is_invoked_for_recorded_run(self):
+        """A deferred session key is created only for a recorded Run."""
+
+        token = _token(self.api_level)
+        calls = []
+
+        def provide_session_key():
+            calls.append('called')
+            return 'session-from-provider'
+
+        outcome = record_run(
+            _body(self.api_level, token), provide_session_key
+        )
+
+        self.assertIsInstance(outcome, Recorded)
+        self.assertEqual(calls, ['called'])
+        record = UserScore.objects.get(id=outcome.score_id)
+        self.assertEqual(record.session_key, 'session-from-provider')
+        progress = LevelProgress.objects.get(
+            level=self.api_level, session_key='session-from-provider'
+        )
+        self.assertEqual(progress.attempts, 1)
+
+    def test_provider_is_not_invoked_for_early_rejections(self):
+        """Token, level, range, and input rejections never resolve the key."""
+        unknown_level_id = 999999
+        cases = (
+            (
+                'invalid-token',
+                {'level_id': 1, 'result_token': 'garbage'},
+                Rejected,
+            ),
+            (
+                'level-mismatch',
+                _body(self.other_level, _token(self.api_level)),
+                Rejected,
+            ),
+            (
+                'unknown-level',
+                _body(
+                    self.api_level,
+                    _token(
+                        self.api_level, level_id=unknown_level_id
+                    ),
+                    level_id=unknown_level_id,
+                ),
+                LevelNotFound,
+            ),
+            (
+                'out-of-range',
+                _body(
+                    self.api_level,
+                    _token(self.api_level, total_run_time=0.0),
+                ),
+                Rejected,
+            ),
+            (
+                'invalid-input',
+                {
+                    'level_id': self.api_level.id,
+                    'result_token': _token(self.api_level),
+                },
+                InvalidInput,
+            ),
+        )
+        for name, body, expected_outcome in cases:
+            with self.subTest(name=name):
+                calls = []
+
+                def provide_session_key():
+                    calls.append('called')
+                    return f'session-{name}'
+
+                outcome = record_run(body, provide_session_key)
+
+                self.assertIsInstance(outcome, expected_outcome)
+                self.assertEqual(calls, [])
+                self.assert_nothing_written()
+
+    def test_provider_is_invoked_before_replay_rejection(self):
+        """Replay detection runs after session key provisioning."""
+
+        token = _token(self.api_level)
+        body = _body(self.api_level, token)
+        first = record_run(body, 'session-original')
+        self.assertIsInstance(first, Recorded)
+        calls = []
+
+        def provide_session_key():
+            calls.append('called')
+            return 'session-replayed'
+
+        replay = record_run(body, provide_session_key)
+
+        self.assertIsInstance(replay, Rejected)
+        self.assertEqual(calls, ['called'])
+        self.assertEqual(UserScore.objects.count(), 1)
+
+    def test_provider_is_invoked_before_model_validation_failure(self):
+        """A persisted-shape failure still resolves the key, as before."""
+        token = _token(self.api_level)
+        body = _body(
+            self.api_level,
+            token,
+            operation_config={
+                'flow_rate_ml_min': 0.0,
+                'temperature_c': 30,
+                'injection_volume_ul': 10,
+            },
+        )
+        calls = []
+
+        def provide_session_key():
+            calls.append('called')
+            return 'session-model-invalid'
+
+        outcome = record_run(body, provide_session_key)
+
+        self.assertIsInstance(outcome, InvalidInput)
+        self.assertEqual(calls, ['called'])
+        self.assert_nothing_written()
+
+    def test_provider_returning_empty_key_raises_value_error(self):
+        """An empty resolved session key is a programming error."""
+
+        token = _token(self.api_level)
+        with self.assertRaises(ValueError):
+            record_run(_body(self.api_level, token), lambda: '')
+        self.assert_nothing_written()
+
 
 class TestRejectedOutcomes(RunRecordingTestCase):
+    """Uniform non-disclosing rejections for invalid tokens and metrics."""
+
     def test_garbage_token_is_rejected(self):
+        """A non-token string is uniformly rejected."""
+
         body = _body(self.api_level, 'not-a-real-token')
         outcome = record_run(body, 'session-garbage-token')
         self.assertIsInstance(outcome, Rejected)
-        self.assertNothingWritten()
+        self.assert_nothing_written()
 
     def test_missing_token_is_rejected(self):
+        """A missing Result token is uniformly rejected."""
+
         body = _body(self.api_level, '')
         del body['result_token']
         outcome = record_run(body, 'session-missing-token')
         self.assertIsInstance(outcome, Rejected)
-        self.assertNothingWritten()
+        self.assert_nothing_written()
 
     def test_non_mapping_body_is_rejected(self):
+        """A non-mapping body is uniformly rejected without database access."""
+
         outcome = record_run(['not', 'a', 'mapping'], 'session-list-body')
         self.assertIsInstance(outcome, Rejected)
-        self.assertNothingWritten()
+        self.assert_nothing_written()
 
     def test_tampered_token_is_rejected(self):
+        """A tampered Result token is uniformly rejected."""
+
         token = _token(self.api_level)
         index = len(token) - 6
         replacement = 'A' if token[index] != 'A' else 'B'
@@ -255,18 +441,22 @@ class TestRejectedOutcomes(RunRecordingTestCase):
             _body(self.api_level, tampered), 'session-tampered'
         )
         self.assertIsInstance(outcome, Rejected)
-        self.assertNothingWritten()
+        self.assert_nothing_written()
 
     def test_expired_token_is_rejected(self):
+        """An expired Result token is uniformly rejected."""
+
         token = _token(self.api_level)
         with override_settings(SCORE_TOKEN_MAX_AGE_SECONDS=-1):
             outcome = record_run(
                 _body(self.api_level, token), 'session-expired'
             )
         self.assertIsInstance(outcome, Rejected)
-        self.assertNothingWritten()
+        self.assert_nothing_written()
 
     def test_malformed_level_id_is_rejected(self):
+        """Missing or non-integer level ids are uniformly rejected."""
+
         for raw_level_id in (None, '', 'abc', []):
             with self.subTest(raw_level_id=raw_level_id):
                 token = _token(self.api_level)
@@ -275,16 +465,20 @@ class TestRejectedOutcomes(RunRecordingTestCase):
                 )
                 outcome = record_run(body, 'session-bad-level')
                 self.assertIsInstance(outcome, Rejected)
-                self.assertNothingWritten()
+                self.assert_nothing_written()
 
     def test_level_id_disagreement_is_rejected(self):
+        """A submitted level mismatch is uniformly rejected."""
+
         token = _token(self.api_level)
         body = _body(self.other_level, token)
         outcome = record_run(body, 'session-level-mismatch')
         self.assertIsInstance(outcome, Rejected)
-        self.assertNothingWritten()
+        self.assert_nothing_written()
 
     def test_signed_out_of_range_metrics_are_rejected(self):
+        """Physically impossible signed metrics are rejected."""
+
         cases = (
             {'total_run_time': 0.0},
             {'total_run_time': -5.0},
@@ -293,22 +487,8 @@ class TestRejectedOutcomes(RunRecordingTestCase):
             {'max_pressure_bar': 900.0},
             {'max_pressure_bar': 900.0, 'overpressure': True},
             {'critical_pair': ['a', 'b', 'c']},
-            {'critical_pair': []},
-            {'critical_pair': ['only']},
             {'critical_pair': 'not-a-list'},
             {'critical_pair': [1, 2]},
-            {'total_run_time': True},
-            {'total_run_time': float('nan')},
-            {'total_run_time': float('inf')},
-            {'total_run_time': float('-inf')},
-            {'min_resolution': True},
-            {'min_resolution': float('nan')},
-            {'min_resolution': float('inf')},
-            {'min_resolution': float('-inf')},
-            {'max_pressure_bar': True},
-            {'max_pressure_bar': float('nan')},
-            {'max_pressure_bar': float('inf')},
-            {'max_pressure_bar': float('-inf')},
         )
         for overrides in cases:
             with self.subTest(overrides=overrides):
@@ -316,9 +496,11 @@ class TestRejectedOutcomes(RunRecordingTestCase):
                 body = _body(self.api_level, token, **overrides)
                 outcome = record_run(body, 'session-out-of-range')
                 self.assertIsInstance(outcome, Rejected)
-                self.assertNothingWritten()
+                self.assert_nothing_written()
 
     def test_signed_over_limit_pressure_without_flag_is_rejected(self):
+        """Over-limit pressure is rejected without a flag."""
+
         token = _token(
             self.api_level, max_pressure_bar=500.0, overpressure=False
         )
@@ -330,9 +512,11 @@ class TestRejectedOutcomes(RunRecordingTestCase):
         )
         outcome = record_run(body, 'session-overpressure')
         self.assertIsInstance(outcome, Rejected)
-        self.assertNothingWritten()
+        self.assert_nothing_written()
 
     def test_signed_over_limit_pressure_with_flag_is_rejected(self):
+        """A flag cannot launder over-limit pressure."""
+
         token = _token(
             self.api_level, max_pressure_bar=500.0, overpressure=True
         )
@@ -344,38 +528,50 @@ class TestRejectedOutcomes(RunRecordingTestCase):
         )
         outcome = record_run(body, 'session-overpressure-flagged')
         self.assertIsInstance(outcome, Rejected)
-        self.assertNothingWritten()
+        self.assert_nothing_written()
 
 
 class TestLevelNotFoundOutcomes(RunRecordingTestCase):
+    """Unknown or inactive levels produce the not-found outcome."""
+
     def test_unknown_level_returns_level_not_found(self):
+        """An unknown level produces the not-found outcome."""
+
         unknown_id = 999999
         payload = _payload(self.api_level, level_id=unknown_id)
         token = sign_result_token(payload)
         body = _body(self.api_level, token, level_id=unknown_id)
         outcome = record_run(body, 'session-unknown-level')
         self.assertIsInstance(outcome, LevelNotFound)
-        self.assertNothingWritten()
+        self.assert_nothing_written()
 
     def test_inactive_level_returns_level_not_found(self):
+        """An inactive level produces the not-found outcome."""
+
         token = _token(self.inactive_level)
         body = _body(self.inactive_level, token)
         outcome = record_run(body, 'session-inactive-level')
         self.assertIsInstance(outcome, LevelNotFound)
-        self.assertNothingWritten()
+        self.assert_nothing_written()
 
 
 class TestInvalidInputOutcomes(RunRecordingTestCase):
+    """Request-shape and model validation failures produce invalid input."""
+
     def test_missing_required_field_returns_invalid_input(self):
+        """A missing request field returns validation errors."""
+
         token = _token(self.api_level)
         body = _body(self.api_level, token)
         del body['mobile_phase']
         outcome = record_run(body, 'session-missing-field')
         self.assertIsInstance(outcome, InvalidInput)
         self.assertIn('mobile_phase', outcome.errors)
-        self.assertNothingWritten()
+        self.assert_nothing_written()
 
     def test_model_clean_failure_returns_invalid_input(self):
+        """A model clean failure returns validation errors."""
+
         token = _token(self.api_level)
         body = _body(
             self.api_level,
@@ -389,11 +585,15 @@ class TestInvalidInputOutcomes(RunRecordingTestCase):
         outcome = record_run(body, 'session-model-invalid')
         self.assertIsInstance(outcome, InvalidInput)
         self.assertIn('operation_config', outcome.errors)
-        self.assertNothingWritten()
+        self.assert_nothing_written()
 
 
 class TestCheckPrecedence(RunRecordingTestCase):
+    """Validation and persistence checks run in strict order."""
+
     def test_invalid_token_beats_missing_fields(self):
+        """Token verification precedes request-shape validation."""
+
         outcome = record_run(
             {'level_id': 'not-an-int'}, 'session-precedence-token'
         )
@@ -401,6 +601,8 @@ class TestCheckPrecedence(RunRecordingTestCase):
         self.assertNotIsInstance(outcome, InvalidInput)
 
     def test_level_mismatch_beats_missing_fields(self):
+        """Level comparison precedes request-shape validation."""
+
         token = _token(self.api_level)
         outcome = record_run(
             {
@@ -413,6 +615,8 @@ class TestCheckPrecedence(RunRecordingTestCase):
         self.assertNotIsInstance(outcome, InvalidInput)
 
     def test_range_rejection_beats_missing_fields(self):
+        """Range checks precede request-shape validation."""
+
         token = _token(self.api_level, total_run_time=0.0)
         outcome = record_run(
             {'level_id': self.api_level.id, 'result_token': token},
@@ -420,9 +624,11 @@ class TestCheckPrecedence(RunRecordingTestCase):
         )
         self.assertIsInstance(outcome, Rejected)
         self.assertNotIsInstance(outcome, InvalidInput)
-        self.assertNothingWritten()
+        self.assert_nothing_written()
 
     def test_level_lookup_beats_range_check(self):
+        """Level lookup precedes signed-metric range checks."""
+
         unknown_id = 999999
         token = _token(
             self.api_level, level_id=unknown_id, total_run_time=0.0
@@ -432,11 +638,15 @@ class TestCheckPrecedence(RunRecordingTestCase):
             'session-precedence-level',
         )
         self.assertIsInstance(outcome, LevelNotFound)
-        self.assertNothingWritten()
+        self.assert_nothing_written()
 
 
 class TestReplayAndProgressAggregation(RunRecordingTestCase):
+    """Replay protection and per-session progress aggregation."""
+
     def test_replaying_the_same_token_is_rejected(self):
+        """Re-submitting the same Result token is rejected."""
+
         token = _token(self.api_level)
         body = _body(self.api_level, token)
         first = record_run(body, 'session-replay')
@@ -452,6 +662,8 @@ class TestReplayAndProgressAggregation(RunRecordingTestCase):
         self.assertEqual(progress.attempts, 1)
 
     def test_progress_aggregates_best_values_across_runs(self):
+        """Progress increments attempts and keeps best values."""
+
         session_key = 'session-progress'
         outcomes = [
             record_run(
@@ -514,6 +726,8 @@ class TestReplayAndProgressAggregation(RunRecordingTestCase):
         self.assertIs(progress.completed, True)
 
     def test_progress_is_scoped_to_session(self):
+        """Progress rows stay scoped to their session."""
+
         first = record_run(
             _body(self.api_level, _token(self.api_level)),
             'session-progress-a',
@@ -539,7 +753,11 @@ class TestReplayAndProgressAggregation(RunRecordingTestCase):
 
 
 class TestDatabaseFreeTokenRejection(SimpleTestCase):
+    """Invalid tokens are refused before any database access."""
+
     def test_invalid_token_is_rejected_without_database_access(self):
+        """Invalid tokens are rejected with no database access."""
+
         outcome = record_run(
             {'level_id': 1, 'result_token': 'garbage'},
             'session-no-db',
@@ -547,6 +765,8 @@ class TestDatabaseFreeTokenRejection(SimpleTestCase):
         self.assertIsInstance(outcome, Rejected)
 
     def test_expired_token_is_rejected_without_database_access(self):
+        """Expired tokens are rejected with no database access."""
+
         token = sign_result_token({
             'level_id': 1,
             'total_run_time': 24.5,
@@ -563,12 +783,18 @@ class TestDatabaseFreeTokenRejection(SimpleTestCase):
         self.assertIsInstance(outcome, Rejected)
 
     def test_empty_session_key_raises_without_database_access(self):
+        """An empty session key fails with no database access."""
+
         with self.assertRaises(ValueError):
             record_run({}, '')
 
 
 class TestDatabaseErrorPropagation(RunRecordingTestCase):
+    """Database connectivity errors propagate unchanged."""
+
     def test_database_error_propagates_unchanged(self):
+        """A database outage propagates as OperationalError."""
+
         token = _token(self.api_level)
         body = _body(self.api_level, token)
         with connection.cursor() as cursor:

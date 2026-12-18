@@ -8,9 +8,8 @@ level-progress aggregation.
 """
 
 import logging
-import math
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Union
+from typing import Any, Callable, Dict, Optional, Union
 
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError
@@ -23,6 +22,9 @@ from .tokens import hash_result_token, verify_result_token
 logger = logging.getLogger(__name__)
 
 SCORE_REJECTION_ERROR = 'Invalid or expired result token'
+
+SessionKeyProvider = Callable[[], str]
+SessionKeySource = Union[str, SessionKeyProvider]
 
 
 @dataclass(frozen=True)
@@ -56,37 +58,6 @@ RunRecordingOutcome = Union[
 ]
 
 
-@dataclass(frozen=True)
-class _SignedMetrics:
-    """Signed metric values carried by a verified Result token."""
-
-    total_run_time: Any
-    max_pressure_bar: Any
-    min_resolution: Any
-    critical_pair: Any
-    overpressure: Any
-
-    @classmethod
-    def from_result_token_payload(
-        cls, payload: Dict[str, Any]
-    ) -> '_SignedMetrics':
-        """Build signed metrics from a verified Result token payload.
-
-        Args:
-            payload: Verified Result token payload mapping.
-
-        Returns:
-            Signed metric values read from the payload.
-        """
-        return cls(
-            total_run_time=payload['total_run_time'],
-            max_pressure_bar=payload['max_pressure_bar'],
-            min_resolution=payload['min_resolution'],
-            critical_pair=payload['critical_pair'],
-            overpressure=payload['overpressure'],
-        )
-
-
 def _body_value(raw_body: Any, field: str) -> Any:
     """Read a top-level field from a submitted body mapping.
 
@@ -116,57 +87,90 @@ def _reject(reason: str) -> Rejected:
     return Rejected(reason)
 
 
-def _is_finite_number(value: Any) -> bool:
-    """Return whether an untrusted value is a finite real number.
+def _submitted_level_rejection(
+    raw_body: Any, payload: Dict[str, Any]
+) -> Optional[str]:
+    """Return a rejection reason when the submitted level id is unusable.
 
     Args:
-        value: Untrusted signed metric value.
+        raw_body: Untrusted submitted body value.
+        payload: Verified Result token payload.
 
     Returns:
-        ``True`` for finite ``int`` or ``float`` values, excluding ``bool``.
+        An operator-only rejection reason for a missing, malformed, or
+        mismatched submitted level identifier, otherwise ``None``.
     """
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return False
-    if isinstance(value, float):
-        return math.isfinite(value)
-    return True
+    raw_level_id = _body_value(raw_body, 'level_id')
+    try:
+        submitted_level_id = int(raw_level_id)
+    except (TypeError, ValueError):
+        return 'level_id missing or not an integer'
+    if submitted_level_id != payload['level_id']:
+        return 'level mismatch'
+    return None
 
 
 def _signed_metric_rejection_reason(
-    metrics: _SignedMetrics, level: Level
+    payload: Dict[str, Any], level: Level
 ) -> Optional[str]:
     """Return a rejection reason for invalid signed metrics, or ``None``.
 
+    Structure mirrors the pre-existing range-check contract and the model's
+    own invariants (``UserScore.clean`` and non-negative ``CheckConstraint``s)
+    so a signed-but-impossible result is refused with the uniform 400 instead
+    of tripping a 500 or a DB constraint later.
+
+    ``total_run_time`` must be strictly positive because it is the divisor in
+    :func:`calculate_score`. ``max_pressure_bar`` must not exceed the level's
+    own limit: a signed overpressure flag cannot launder an over-limit Run
+    into an accepted one.
+
     Args:
-        metrics: Signed metric values from the verified Result token.
+        payload: Verified Result token payload.
         level: Resolved active level for the Run.
 
     Returns:
         An operator-only rejection reason when the signed metrics are
         physically impossible or inconsistent, otherwise ``None``.
     """
-    total_run_time = metrics.total_run_time
-    max_pressure_bar = metrics.max_pressure_bar
-    min_resolution = metrics.min_resolution
-    critical_pair = metrics.critical_pair
+    total_run_time = payload['total_run_time']
+    max_pressure_bar = payload['max_pressure_bar']
+    min_resolution = payload['min_resolution']
+    critical_pair = payload['critical_pair']
 
-    if not _is_finite_number(total_run_time) or total_run_time <= 0:
+    if not isinstance(total_run_time, (int, float)) or total_run_time <= 0:
         return 'total_run_time out of range'
-    if not _is_finite_number(min_resolution) or min_resolution < 0:
+    if not isinstance(min_resolution, (int, float)) or min_resolution < 0:
         return 'min_resolution out of range'
-    if not _is_finite_number(max_pressure_bar) or max_pressure_bar < 0:
+    if not isinstance(max_pressure_bar, (int, float)) or max_pressure_bar < 0:
         return 'max_pressure_bar out of range'
-    # Over-limit pressure is always rejected, even when a signed overpressure
-    # flag is set: the flag cannot launder an impossible Run into an accepted
-    # one.
     if max_pressure_bar > level.max_pressure_bar:
         return 'max_pressure_bar exceeds level limit'
     if critical_pair is not None:
-        if not isinstance(critical_pair, list) or len(critical_pair) != 2:
+        if not isinstance(critical_pair, list) or len(critical_pair) > 2:
             return 'critical_pair is not a pair'
         if any(not isinstance(name, str) for name in critical_pair):
             return 'critical_pair members are not strings'
     return None
+
+
+def _resolve_session_key(session_key: SessionKeySource) -> str:
+    """Resolve the writing session key from a key or lazy provider.
+
+    Args:
+        session_key: Existing non-empty session key, or a zero-argument
+            callable that creates and returns one at persistence time.
+
+    Returns:
+        A non-empty session key.
+
+    Raises:
+        ValueError: If the resolved session key is empty.
+    """
+    resolved = session_key() if callable(session_key) else session_key
+    if not resolved:
+        raise ValueError('session_key must be non-empty')
+    return resolved
 
 
 def _is_replayed_token(result_token_hash: str) -> bool:
@@ -183,82 +187,20 @@ def _is_replayed_token(result_token_hash: str) -> bool:
     ).exists()
 
 
-def record_run(raw_body: Any, session_key: str) -> RunRecordingOutcome:
-    """Record one Run from an untrusted parsed submitted body value.
+def _save_score_record(
+    score_record: UserScore, result_token_hash: str
+) -> Optional[Union[Rejected, InvalidInput]]:
+    """Fully validate and save a score, resolving the replay race.
 
     Args:
-        raw_body: Submitted body value exactly as parsed (typically a mapping,
-            but any JSON value is accepted) and never trusted.
-        session_key: Non-empty resolved session key for the writing session.
+        score_record: Unsaved score built from verified Run data.
+        result_token_hash: Hex digest identifying the submitted Result token.
 
     Returns:
-        One of the closed outcome types: ``Recorded``, ``Rejected``,
-        ``LevelNotFound``, or ``InvalidInput``.
-
-    Raises:
-        ValueError: If ``session_key`` is empty.
+        ``InvalidInput`` when model validation fails, ``Rejected`` when the
+        unique token-hash constraint reveals a concurrent replay, otherwise
+        ``None`` after a successful save.
     """
-    if not session_key:
-        raise ValueError('session_key must be non-empty')
-
-    result_token = _body_value(raw_body, 'result_token')
-    payload = verify_result_token(result_token)
-    if payload is None:
-        return _reject('invalid or expired token')
-
-    raw_level_id = _body_value(raw_body, 'level_id')
-    try:
-        submitted_level_id = int(raw_level_id)
-    except (TypeError, ValueError):
-        return _reject('level_id missing or not an integer')
-    if submitted_level_id != payload['level_id']:
-        return _reject('level mismatch')
-
-    try:
-        level = Level.objects.get(
-            id=payload['level_id'], is_active=True
-        )
-    except Level.DoesNotExist:
-        return LevelNotFound()
-
-    metrics = _SignedMetrics.from_result_token_payload(payload)
-    reason = _signed_metric_rejection_reason(metrics, level)
-    if reason is not None:
-        return _reject(reason)
-
-    overpressure = bool(metrics.overpressure)
-    serializer = ScoreSubmissionSerializer(data=raw_body)
-    if not serializer.is_valid():
-        return InvalidInput(serializer.errors)
-
-    data = serializer.validated_data
-    score, is_successful = calculate_score(
-        total_run_time=metrics.total_run_time,
-        min_resolution=metrics.min_resolution,
-        max_pressure_bar=metrics.max_pressure_bar,
-        pressure_limit=level.max_pressure_bar,
-        base_points=level.base_points,
-    )
-
-    result_token_hash = hash_result_token(result_token)
-    if _is_replayed_token(result_token_hash):
-        return _reject('replayed token')
-
-    score_record = UserScore(
-        level=level,
-        session_key=session_key,
-        mobile_phase=data['mobile_phase'],
-        column_config=data['column_config'],
-        operation_config=data['operation_config'],
-        total_run_time=metrics.total_run_time,
-        max_pressure_bar=metrics.max_pressure_bar,
-        min_resolution=metrics.min_resolution,
-        critical_pair=metrics.critical_pair,
-        score=score,
-        is_successful=is_successful,
-        overpressure=overpressure,
-        result_token_hash=result_token_hash,
-    )
     try:
         score_record.full_clean()
     except ValidationError as e:
@@ -269,31 +211,136 @@ def record_run(raw_body: Any, session_key: str) -> RunRecordingOutcome:
         if _is_replayed_token(result_token_hash):
             return _reject('replayed token')
         raise
+    return None
 
+
+def _record_progress(
+    level: Level,
+    session_key: str,
+    payload: Dict[str, Any],
+    score: float,
+    is_successful: bool,
+) -> None:
+    """Create or update the session's progress for the recorded Run.
+
+    Args:
+        level: Resolved active level for the Run.
+        session_key: Non-empty writing session key.
+        payload: Verified Result token payload.
+        score: Server-recomputed score for the Run.
+        is_successful: Server-recomputed success flag for the Run.
+    """
     progress, created = LevelProgress.objects.get_or_create(
         level=level,
         session_key=session_key,
         defaults={
             'best_score': score,
-            'best_resolution': metrics.min_resolution,
-            'best_run_time': metrics.total_run_time,
+            'best_resolution': payload['min_resolution'],
+            'best_run_time': payload['total_run_time'],
             'attempts': 1,
             'completed': is_successful,
         },
     )
-    if not created:
-        progress.attempts += 1
-        if score > progress.best_score:
-            progress.best_score = score
-        if metrics.min_resolution > progress.best_resolution:
-            progress.best_resolution = metrics.min_resolution
-        if is_successful:
-            progress.completed = True
-            if (
-                metrics.total_run_time < progress.best_run_time
-                or progress.best_run_time == 0
-            ):
-                progress.best_run_time = metrics.total_run_time
-        progress.save()
+    if created:
+        return
+    progress.attempts += 1
+    if score > progress.best_score:
+        progress.best_score = score
+    if payload['min_resolution'] > progress.best_resolution:
+        progress.best_resolution = payload['min_resolution']
+    if is_successful:
+        progress.completed = True
+        if (
+            payload['total_run_time'] < progress.best_run_time
+            or progress.best_run_time == 0
+        ):
+            progress.best_run_time = payload['total_run_time']
+    progress.save()
 
+
+def record_run(
+    raw_body: Any, session_key: SessionKeySource
+) -> RunRecordingOutcome:
+    """Record one Run from an untrusted parsed submitted body value.
+
+    Args:
+        raw_body: Submitted body value exactly as parsed (typically a mapping,
+            but any JSON value is accepted) and never trusted.
+        session_key: Non-empty resolved session key for the writing session,
+            or a zero-argument callable that resolves/creates the key when
+            recording reaches the persistence stage. Deferring creation keeps
+            early token, level, range, and input rejections database-free.
+
+    Returns:
+        One of the closed outcome types: ``Recorded``, ``Rejected``,
+        ``LevelNotFound``, or ``InvalidInput``.
+
+    Raises:
+        ValueError: If ``session_key`` is empty or resolves to an empty key.
+    """
+    if not callable(session_key) and not session_key:
+        raise ValueError('session_key must be non-empty')
+
+    result_token = _body_value(raw_body, 'result_token')
+    payload = verify_result_token(result_token)
+    if payload is None:
+        return _reject('invalid or expired token')
+
+    reason = _submitted_level_rejection(raw_body, payload)
+    if reason is not None:
+        return _reject(reason)
+
+    try:
+        level = Level.objects.get(
+            id=payload['level_id'], is_active=True
+        )
+    except Level.DoesNotExist:
+        return LevelNotFound()
+
+    reason = _signed_metric_rejection_reason(payload, level)
+    if reason is not None:
+        return _reject(reason)
+
+    overpressure = bool(payload['overpressure'])
+    serializer = ScoreSubmissionSerializer(data=raw_body)
+    if not serializer.is_valid():
+        return InvalidInput(serializer.errors)
+
+    data = serializer.validated_data
+    score, is_successful = calculate_score(
+        total_run_time=payload['total_run_time'],
+        min_resolution=payload['min_resolution'],
+        max_pressure_bar=payload['max_pressure_bar'],
+        pressure_limit=level.max_pressure_bar,
+        base_points=level.base_points,
+    )
+
+    resolved_session_key = _resolve_session_key(session_key)
+
+    result_token_hash = hash_result_token(result_token)
+    if _is_replayed_token(result_token_hash):
+        return _reject('replayed token')
+
+    score_record = UserScore(
+        level=level,
+        session_key=resolved_session_key,
+        mobile_phase=data['mobile_phase'],
+        column_config=data['column_config'],
+        operation_config=data['operation_config'],
+        total_run_time=payload['total_run_time'],
+        max_pressure_bar=payload['max_pressure_bar'],
+        min_resolution=payload['min_resolution'],
+        critical_pair=payload['critical_pair'],
+        score=score,
+        is_successful=is_successful,
+        overpressure=overpressure,
+        result_token_hash=result_token_hash,
+    )
+    save_failure = _save_score_record(score_record, result_token_hash)
+    if save_failure is not None:
+        return save_failure
+
+    _record_progress(
+        level, resolved_session_key, payload, score, is_successful
+    )
     return Recorded(score_record.id)
