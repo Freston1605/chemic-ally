@@ -34,9 +34,10 @@ from django.test import TestCase
 from django.urls import reverse
 from rest_framework.test import APIClient
 
-from hplc_simulator.models import Level, LevelProgress, UserScore
+from hplc_simulator.models import LevelProgress, UserScore
 from hplc_simulator.simulation.scoring import evaluate_run
 from hplc_simulator.tokens import sign_result_token
+from tests.hplc_simulator.factories import create_level, score_payload
 
 
 def server_score(total_run_time, api_level, min_resolution=1.8,
@@ -349,43 +350,8 @@ class TestStoredMetadataScoreRecording(TestCase):
 
     def setUp(self):
         self.client = APIClient()
-        self.api_level = Level.objects.create(
-            name='API Level',
-            slug='api-level',
-            description='Level used by API endpoint tests',
-            difficulty='beginner',
-            available_columns=['C18'],
-            max_pressure_bar=400.0,
-            base_points=10000.0,
-            is_active=True,
-        )
-        self.valid_score_payload: Any = {
-            'level_id': self.api_level.id,
-            'score': 8500.0,
-            'total_run_time': 24.5,
-            'min_resolution': 1.8,
-            'max_pressure_bar': 120.0,
-            'is_successful': True,
-            'overpressure': False,
-            'mobile_phase': {
-                'start_b': 5,
-                'end_b': 95,
-                'ramp_time': 20,
-                'ph': 3.0,
-                'is_gradient': True,
-            },
-            'column_config': {
-                'chemistry': 'C18',
-                'length_mm': 150,
-                'id_mm': 4.6,
-                'particle_size_um': 5.0,
-            },
-            'operation_config': {
-                'flow_rate_ml_min': 1.0,
-                'temperature_c': 30,
-                'injection_volume_ul': 10,
-            },
-        }
+        self.api_level = create_level()
+        self.valid_score_payload: Any = score_payload(self.api_level.id)
         self.fresh_result_token = _result_token_factory(self.api_level.id)
 
     def test_partial_legacy_metadata_is_accepted(self):
