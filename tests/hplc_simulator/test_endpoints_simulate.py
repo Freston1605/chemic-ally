@@ -22,6 +22,7 @@ from django.urls import reverse
 from rest_framework.test import APIClient
 
 from hplc_simulator.simulation.scoring import evaluate_run
+from hplc_simulator.tokens import verify_result_token
 
 
 @pytest.fixture
@@ -119,6 +120,60 @@ class TestSimulateEndpointHappyPath:
         assert isinstance(body['overpressure'], bool)
         assert isinstance(body['message'], str)
         assert body['message']
+
+
+class TestSimulateEndpointOverpressure:
+    """Overpressure outcome comes from Scoring, not the engine."""
+
+    def test_over_limit_pressure_is_scored_as_overpressure(
+        self, client, valid_simulate_payload, api_level_with_analytes,
+    ):
+        payload = copy.deepcopy(valid_simulate_payload)
+        # 5 mL/min on the shared 150 x 4.6 mm, 5 um column produces ~600 bar,
+        # above the level's 400 bar limit.
+        payload['operation']['flow_rate_ml_min'] = 5.0
+
+        response = client.post(_simulate_url(), payload, format='json')
+
+        assert response.status_code == 200
+        body = response.json()
+        metrics = body['metrics']
+        limit = api_level_with_analytes.max_pressure_bar
+        assert metrics['max_pressure_bar'] > limit
+
+        expected = evaluate_run(
+            total_run_time=metrics['total_run_time'],
+            min_resolution=metrics['min_resolution'],
+            max_pressure_bar=metrics['max_pressure_bar'],
+            pressure_limit=limit,
+            base_points=api_level_with_analytes.base_points,
+        )
+        assert expected.overpressure is True
+        assert expected.score == 0.0
+        assert expected.is_successful is False
+        assert body['overpressure'] is expected.overpressure
+        assert body['score'] == expected.score
+        assert body['success'] is expected.is_successful
+        assert body['message'] == expected.message
+        assert 'overpressure' in body['message'].lower()
+
+        signed = verify_result_token(body['result_token'])
+        assert signed is not None
+        assert signed['overpressure'] is body['overpressure']
+        assert signed['max_pressure_bar'] == pytest.approx(
+            metrics['max_pressure_bar']
+        )
+
+        assert list(body) == [
+            'chromatogram',
+            'peaks',
+            'metrics',
+            'score',
+            'success',
+            'overpressure',
+            'message',
+            'result_token',
+        ]
 
 
 class TestSimulateEndpointValidationErrors:

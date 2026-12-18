@@ -178,7 +178,6 @@ class SimulateView(APIView):
                 column=column_config,
                 mobile=mobile_config,
                 operation=operation_config,
-                max_pressure_bar=level.max_pressure_bar,
             )
         except Exception:
             logger.exception("Simulation error")

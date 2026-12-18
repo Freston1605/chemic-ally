@@ -77,7 +77,6 @@ class SimulationResult:
     max_pressure_bar: float
     min_resolution: float
     critical_pair: Optional[Tuple[str, str]] = None
-    overpressure: bool = False
 
 
 def calculate_retention_factor_isocratic(
@@ -350,7 +349,6 @@ def generate_chromatogram(
     column: ColumnConfig,
     mobile: MobilePhaseConfig,
     operation: OperationConfig,
-    max_pressure_bar: float = 400.0,
     time_points: int = 5000,
     noise_level: float = 0.5,
 ) -> SimulationResult:
@@ -362,26 +360,13 @@ def generate_chromatogram(
         column: Column configuration
         mobile: Mobile phase configuration
         operation: Operational settings
-        max_pressure_bar: Maximum allowable system pressure
         time_points: Number of data points in the chromatogram
         noise_level: Baseline noise amplitude (mAU)
 
     Returns:
-        SimulationResult with chromatogram data and metrics
+        SimulationResult with chromatogram data and raw Run metrics
     """
     pressure = calculate_column_pressure(column, operation)
-    overpressure = pressure > max_pressure_bar
-
-    if overpressure:
-        return SimulationResult(
-            time=np.array([0.0]),
-            signal=np.array([0.0]),
-            peaks=[],
-            total_run_time=0.0,
-            max_pressure_bar=pressure,
-            min_resolution=0.0,
-            overpressure=True,
-        )
 
     total_run_time = mobile.ramp_time + 5.0 if mobile.is_gradient else 30.0
     time_array = np.linspace(0, total_run_time, time_points)
@@ -429,7 +414,6 @@ def generate_chromatogram(
         max_pressure_bar=pressure,
         min_resolution=min_resolution,
         critical_pair=critical_pair,
-        overpressure=False,
     )
 
 
