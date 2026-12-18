@@ -5,10 +5,12 @@ test database and the real Result token codec. They never import private
 helpers or mock ORM/module internals.
 """
 
-from typing import Any
+from typing import Any, cast
 
 from django.db import OperationalError, connection, transaction
 from django.test import SimpleTestCase, TestCase, override_settings
+from django.urls import reverse
+from rest_framework.test import APIClient
 
 from hplc_simulator.models import Level, LevelProgress, UserScore
 from hplc_simulator.run_recording import (
@@ -184,9 +186,10 @@ class TestRecordedOutcome(RunRecordingTestCase):
         body = _body(self.api_level, token)
 
         outcome = record_run(body, 'session-recorded')
-        assert isinstance(outcome, Recorded)
-        self.assertIsInstance(outcome.score_id, int)
-        record = UserScore.objects.get(id=outcome.score_id)
+        self.assertIsInstance(outcome, Recorded)
+        recorded = cast(Recorded, outcome)
+        self.assertIsInstance(recorded.score_id, int)
+        record = UserScore.objects.get(id=recorded.score_id)
         expected_score, expected_success = _server_score(self.api_level)
         self.assertEqual(record.level_id, self.api_level.id)
         self.assertEqual(record.session_key, 'session-recorded')
@@ -485,8 +488,9 @@ class TestInvalidInputOutcomes(RunRecordingTestCase):
         body = _body(self.api_level, token)
         del body['mobile_phase']
         outcome = record_run(body, 'session-missing-field')
-        assert isinstance(outcome, InvalidInput)
-        self.assertIn('mobile_phase', outcome.errors)
+        self.assertIsInstance(outcome, InvalidInput)
+        invalid = cast(InvalidInput, outcome)
+        self.assertIn('mobile_phase', invalid.errors)
         self.assert_nothing_written()
 
     def test_model_clean_failure_returns_invalid_input(self):
@@ -785,8 +789,9 @@ class TestDeferredSessionKeyProvider(RunRecordingTestCase):
 
         outcome = record_run(body, provider)
 
-        assert isinstance(outcome, InvalidInput)
-        self.assertIn('mobile_phase', outcome.errors)
+        self.assertIsInstance(outcome, InvalidInput)
+        invalid = cast(InvalidInput, outcome)
+        self.assertIn('mobile_phase', invalid.errors)
         self.assertEqual(calls, [])
         self.assert_nothing_written()
 
@@ -827,12 +832,31 @@ class TestDeferredSessionKeyProvider(RunRecordingTestCase):
         self.assertEqual(calls, ['called'])
         self.assert_nothing_written()
 
+    def test_provider_returning_none_yields_invalid_input(self):
+        """A provider returning None reproduces legacy signed-cookie validation."""
+
+        token = _token(self.api_level)
+        body = _body(self.api_level, token)
+
+        def provider() -> None:
+            return None
+
+        outcome = record_run(body, provider)
+
+        self.assertIsInstance(outcome, InvalidInput)
+        invalid = cast(InvalidInput, outcome)
+        self.assertEqual(
+            invalid.errors,
+            {'session_key': ['This field cannot be null.']},
+        )
+        self.assert_nothing_written()
+
     def test_provider_returning_invalid_key_raises_value_error(self):
         """A provider returning an empty or non-string key is a programming error."""
 
         token = _token(self.api_level)
         body = _body(self.api_level, token)
-        for returned_key in ('', None, 42):
+        for returned_key in ('', 42):
             with self.subTest(returned_key=returned_key):
                 def provider() -> Any:
                     return returned_key
@@ -840,6 +864,34 @@ class TestDeferredSessionKeyProvider(RunRecordingTestCase):
                 with self.assertRaises(ValueError):
                     record_run(body, provider)
                 self.assert_nothing_written()
+
+
+class TestSignedCookieSessionRecording(RunRecordingTestCase):
+    """Signed-cookie sessions preserve legacy Run recording behavior."""
+
+    def test_first_time_signed_cookie_run_returns_legacy_validation_error(self):
+        """A signed-cookie session without a key cannot store a Run."""
+
+        token = _token(self.api_level)
+        body = _body(self.api_level, token)
+        client = APIClient()
+        signed_cookie_engine = (
+            'django.contrib.sessions.backends.signed_cookies'
+        )
+
+        with override_settings(SESSION_ENGINE=signed_cookie_engine):
+            response = client.post(
+                reverse('hplc_simulator:api-scores'),
+                body,
+                format='json',
+            )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.json()['errors'],
+            {'session_key': ['This field cannot be null.']},
+        )
+        self.assert_nothing_written()
 
 
 class TestDatabaseFreeTokenRejection(SimpleTestCase):

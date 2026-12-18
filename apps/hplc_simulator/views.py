@@ -1,4 +1,5 @@
 import logging
+from typing import Optional
 
 from django.http import Http404
 from django.shortcuts import get_object_or_404
@@ -46,41 +47,35 @@ def _session_key_source_for_write(request: Request) -> SessionKeySource:
     Returning a provider lets the recording module create the session key at
     the historical persistence point -- after Result token verification,
     level resolution, validation, and score calculation -- keeping early
-    rejections session-write-free and database-free. Production uses Django's
-    signed-cookie session engine (D006), whose ``create()``/``save()`` only
-    mark the session for cookie writing and perform no database access.
+    rejections session-write-free.
+
+    Under the production signed-cookie session engine, ``create()`` only marks
+    the session for cookie writing and leaves ``session_key`` as ``None``.
+    That key cannot be stored in the existing 40-character session key
+    columns, so signed-cookie Run recording keeps its pre-existing
+    validation-error behavior; schema support is outside this change's scope.
 
     Args:
         request: DRF request whose Django session should be resolved.
 
     Returns:
         The existing session key, or a zero-argument provider that creates a
-        session and returns its key.
-
-    Raises:
-        ValueError: From the provider if the session backend fails to produce
-            a key.
+        session and returns its key (possibly ``None`` for signed-cookie
+        sessions).
     """
     session_key = request.session.session_key
     if session_key:
         return session_key
 
-    def create_session_key() -> str:
+    def create_session_key() -> Optional[str]:
         """Create the writing session and return its key.
 
-        Raises:
-            ValueError: If the session backend fails to produce a key.
+        Returns:
+            The created session key, or ``None`` when the session backend
+            cannot mint a key.
         """
         request.session.create()
-        created_key = request.session.session_key
-        if not created_key:
-            # Signed-cookie sessions only mint their key when saved; this is a
-            # cookie-only operation and performs no database access.
-            request.session.save()
-            created_key = request.session.session_key
-        if not created_key:
-            raise ValueError('session backend did not create a session key')
-        return created_key
+        return request.session.session_key
 
     return create_session_key
 

@@ -6,10 +6,12 @@ verification, level resolution, signed-metric checks, request validation,
 server-side score recomputation, replay protection, Run persistence, and
 level-progress aggregation.
 
-The session key may be supplied directly or as a deferred provider. The
-deferred form preserves Result-token-before-database behavior and the
-historical session-creation point despite the spec's literal line that the
-view resolves the key before calling this module.
+Direct calls must supply a non-empty session key string. The HTTP view may
+supply a zero-argument provider instead so the writing session is created at
+the historical persistence point, after Result token verification and early
+checks, keeping rejected submissions session-write-free. A provider may
+return ``None`` when the signed-cookie session backend cannot mint a key
+storable in the existing schema, preserving the legacy validation response.
 """
 
 import logging
@@ -28,7 +30,8 @@ logger = logging.getLogger(__name__)
 
 SCORE_REJECTION_ERROR = 'Invalid or expired result token'
 
-SessionKeySource = Union[str, Callable[[], str]]
+SessionKeyProvider = Callable[[], Optional[str]]
+SessionKeySource = Union[str, SessionKeyProvider]
 
 
 @dataclass(frozen=True)
@@ -87,7 +90,8 @@ def _reject(reason: str) -> Rejected:
     Returns:
         A ``Rejected`` outcome carrying ``reason``.
     """
-    logger.warning('Run recording rejected: %s', reason)
+    # Historical prefix retained for operational log compatibility.
+    logger.warning('Score submission rejected: %s', reason)
     return Rejected(reason)
 
 
@@ -201,7 +205,7 @@ def _save_run_score(
 
 def _build_run_score(
     level: Level,
-    session_key: str,
+    session_key: Optional[str],
     data: Dict[str, Any],
     payload: Dict[str, Any],
     score: float,
@@ -209,7 +213,22 @@ def _build_run_score(
     overpressure: bool,
     result_token_hash: str,
 ) -> UserScore:
-    """Build the unsaved score for the recorded Run."""
+    """Build the unsaved score for the recorded Run.
+
+    Args:
+        level: Resolved active level for the Run.
+        session_key: Resolved writing session key, or ``None`` when a
+            signed-cookie provider could not mint one.
+        data: Validated request-shape metadata.
+        payload: Verified Result token payload.
+        score: Server-recomputed score for the Run.
+        is_successful: Server-recomputed success flag for the Run.
+        overpressure: Signed overpressure flag.
+        result_token_hash: Hex digest identifying the submitted Result token.
+
+    Returns:
+        An unsaved ``UserScore`` ready for validation and persistence.
+    """
     return UserScore(
         level=level,
         session_key=session_key,
@@ -230,7 +249,15 @@ def _build_run_score(
 def _calculate_run_score(
     payload: Dict[str, Any], level: Level
 ) -> Tuple[float, bool]:
-    """Compute the authoritative score and success flag for the Run."""
+    """Compute the authoritative score and success flag for the Run.
+
+    Args:
+        payload: Verified Result token payload.
+        level: Resolved active level for the Run.
+
+    Returns:
+        The ``(score, is_successful)`` pair computed by the server.
+    """
     return calculate_score(
         total_run_time=payload['total_run_time'],
         min_resolution=payload['min_resolution'],
@@ -284,30 +311,47 @@ def _record_progress(
     progress.save()
 
 
-def _resolve_session_key(session_key: SessionKeySource) -> str:
-    """Resolve a direct or deferred session key to a non-empty string.
-
-    The deferred provider form exists so the HTTP view creates a writing
-    session key only at the historical persistence point -- after Result
-    token verification, level resolution, range checks, request validation,
-    and score calculation -- preserving Result-token-before-database behavior
-    and keeping early rejections session-write-free despite the spec's
-    literal "view resolves the key before calling the module" line.
+def _validate_direct_session_key(session_key: Any) -> str:
+    """Validate a directly supplied session key.
 
     Args:
-        session_key: Non-empty key string, or a zero-argument provider
-            returning one. Providers are invoked only by this helper.
+        session_key: Caller-supplied session key value.
 
     Returns:
-        The resolved non-empty session key.
+        The unchanged non-empty session key string.
 
     Raises:
-        ValueError: If the key (or the provider's returned value) is not a
-            non-empty string.
+        ValueError: If the key is not a non-empty string.
     """
-    resolved_key = session_key() if callable(session_key) else session_key
-    if not isinstance(resolved_key, str) or not resolved_key:
+    if not isinstance(session_key, str) or not session_key:
         raise ValueError('session_key must be a non-empty string')
+    return session_key
+
+
+def _resolve_session_key_provider(
+    provider: SessionKeyProvider,
+) -> Optional[str]:
+    """Invoke a deferred session-key provider at the persistence stage.
+
+    Args:
+        provider: Zero-argument callable returning a non-empty key string, or
+            ``None`` when the signed-cookie backend cannot mint one.
+
+    Returns:
+        The provided non-empty key string, or ``None`` for the legacy
+        signed-cookie no-key case.
+
+    Raises:
+        ValueError: If the provider returns an empty string or any other
+            non-string value besides ``None``.
+    """
+    resolved_key = provider()
+    if resolved_key is None:
+        return None
+    if not isinstance(resolved_key, str) or not resolved_key:
+        raise ValueError(
+            'session_key provider must return a non-empty string or None'
+        )
     return resolved_key
 
 
@@ -323,10 +367,24 @@ def _persist_recorded_run(
 ) -> RunRecordingOutcome:
     """Persist a verified Run's score and progress, guarding replays.
 
-    The deferred session-key provider, when supplied, is resolved here at the
-    historical point before replay checking and score persistence.
+    Args:
+        level: Resolved active level for the Run.
+        session_key: Validated direct key, or deferred provider invoked here.
+        data: Validated request-shape metadata.
+        payload: Verified Result token payload.
+        result_token: Raw submitted Result token.
+        score: Server-recomputed score for the Run.
+        is_successful: Server-recomputed success flag for the Run.
+        overpressure: Signed overpressure flag.
+
+    Returns:
+        ``Rejected`` for a replay, ``InvalidInput`` for model validation
+        failure, or ``Recorded`` with the saved score identifier.
     """
-    resolved_session_key = _resolve_session_key(session_key)
+    if isinstance(session_key, str):
+        resolved_session_key: Optional[str] = session_key
+    else:
+        resolved_session_key = _resolve_session_key_provider(session_key)
     result_token_hash = hash_result_token(result_token)
     if _is_replayed_token(result_token_hash):
         return _reject('replayed token')
@@ -344,6 +402,8 @@ def _persist_recorded_run(
     save_failure = _save_run_score(score_record, result_token_hash)
     if save_failure is not None:
         return save_failure
+    if resolved_session_key is None:
+        raise AssertionError('saved Run must have a session key')
 
     _record_progress(
         level, resolved_session_key, payload, score, is_successful
@@ -365,10 +425,14 @@ def record_run(
         One of ``Recorded``, ``Rejected``, ``LevelNotFound``, ``InvalidInput``.
 
     Raises:
-        ValueError: If the key is not a non-empty string.
+        ValueError: If a direct key is not a non-empty string, or a provider
+            returns a value other than a non-empty string or ``None``.
     """
-    if not callable(session_key):
-        _resolve_session_key(session_key)
+    session_key_source: SessionKeySource
+    if callable(session_key):
+        session_key_source = session_key
+    else:
+        session_key_source = _validate_direct_session_key(session_key)
 
     result_token = _body_value(raw_body, 'result_token')
     payload = verify_result_token(result_token)
@@ -402,7 +466,7 @@ def record_run(
     score, is_successful = _calculate_run_score(payload, level)
     return _persist_recorded_run(
         level=level,
-        session_key=session_key,
+        session_key=session_key_source,
         data=data,
         payload=payload,
         result_token=result_token,
