@@ -219,13 +219,15 @@ aws rds restore-db-instance-from-db-snapshot \
 3. Monitor: AWS Lambda console or CloudWatch
 
 **Local quality gates (optional):**
-Pre-commit hooks are a local-only developer convenience; the CI pipeline runs the direct pinned `ruff check .` and `ty check` commands and does not execute or validate hooks. To reproduce the gates locally:
+`uv sync` creates and manages `.venv` from `pyproject.toml` and `uv.lock` (including the `dev` dependency group). Pre-commit hooks are a local-only developer convenience; the CI pipeline runs the direct pinned `ruff check .` and `ty check` commands and does not execute or validate hooks. To reproduce the gates locally:
 
 ```bash
-pre-commit install
-pre-commit run --all-files
-ruff check .
-ty check
+uv sync
+uv run pre-commit install
+uv run pre-commit run --all-files
+uv run ruff check .
+uv run ty check
+uv run pytest -v
 ```
 
 **Manual (fallback):**

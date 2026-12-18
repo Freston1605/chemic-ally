@@ -8,8 +8,9 @@ of the old wildcard/echo escape, and that the migrator stack and calibrated
 pins stay put -- not the runtime behavior of the endpoints themselves
 (covered by test_endpoints_*).
 
-They read tracked files (``requirements/``, ``.github/workflows/deploy.yml``,
-``config/settings/ci.py``, ``.pre-commit-config.yaml`` and ``template.yaml``)
+They read tracked files (``pyproject.toml``, ``uv.lock``,
+``.github/workflows/deploy.yml``, ``config/settings/ci.py``,
+``.pre-commit-config.yaml``, and ``template.yaml``)
 as plain text/regex or TOML, using PyYAML (an existing development
 dependency) to validate the pre-commit hook config. ``SimpleTestCase``
 blocks all DB access; these checks touch only the filesystem.
@@ -23,12 +24,11 @@ import yaml
 from django.test import SimpleTestCase
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEVELOPMENT_REQUIREMENTS = REPO_ROOT / "requirements" / "development.txt"
-BASE_REQUIREMENTS = REPO_ROOT / "requirements" / "base.txt"
 CI_SETTINGS = REPO_ROOT / "config" / "settings" / "ci.py"
 TEMPLATE = REPO_ROOT / "template.yaml"
 DEPLOY_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "deploy.yml"
 PYPROJECT = REPO_ROOT / "pyproject.toml"
+UV_LOCK = REPO_ROOT / "uv.lock"
 PYTEST_INI = REPO_ROOT / "pytest.ini"
 FLAKE8_CONFIG = REPO_ROOT / ".flake8"
 PRECOMMIT_CONFIG = REPO_ROOT / ".pre-commit-config.yaml"
@@ -40,6 +40,73 @@ RUFF_PIN = "ruff==0.17.8"
 TY_PIN = "ty==1.5.0"
 DJANGO_STUBS_PIN = "django-stubs==6.1.3"
 PRECOMMIT_PIN = "pre-commit==4.7.0"
+PYTEST_COV_PIN = "pytest-cov==6.1.1"
+
+BASE_DEPENDENCIES = (
+    "chempy==0.9.0",
+    "Django==5.2.18",
+    "Pint==0.24.4",
+    "pyparsing==3.2.3",
+    "python-dotenv==1.2.4",
+    "boto3==1.38.7",
+    "django-storages==1.14.5",
+    "djangorestframework==3.15.2",
+    "numpy>=2.1.0,<3",
+    "scipy>=1.14.0,<2",
+)
+LAMBDA_EXTRA = (
+    "psycopg2-binary",
+    "mangum>=0.19",
+)
+PRODUCTION_EXTRA = (
+    "gunicorn==22.0.0",
+    "psycopg2-binary",
+    "mangum>=0.19",
+)
+DEV_DEPENDENCIES = (
+    "pytest==8.4.0",
+    "pytest-django==4.11.1",
+    "pytest-cov==6.1.1",
+    "pytest-env==1.1.5",
+    "ruff==0.17.8",
+    "ty==1.5.0",
+    "django-stubs==6.1.3",
+    "pre-commit==4.7.0",
+    "mangum>=0.19",
+    "psycopg2-binary==2.9.13",
+    "cfn-lint==1.58.0",
+    "pyyaml>=6.0.1",
+)
+LOCKED_EXACT_VERSIONS = {
+    "chempy": "0.9.0",
+    "django": "5.2.18",
+    "pint": "0.24.4",
+    "pyparsing": "3.2.3",
+    "python-dotenv": "1.2.4",
+    "boto3": "1.38.7",
+    "django-storages": "1.14.5",
+    "djangorestframework": "3.15.2",
+    "gunicorn": "22.0.0",
+    "psycopg2-binary": "2.9.13",
+    "pytest": "8.4.0",
+    "pytest-django": "4.11.1",
+    "pytest-cov": "6.1.1",
+    "pytest-env": "1.1.5",
+    "ruff": "0.17.8",
+    "ty": "1.5.0",
+    "django-stubs": "6.1.3",
+    "pre-commit": "4.7.0",
+    "cfn-lint": "1.58.0",
+}
+LOCKED_RANGES = (
+    ("mangum", "0.19", None),
+    ("pyyaml", "6.0.1", None),
+    ("numpy", "2.1.0", "3"),
+    ("scipy", "1.14.0", "2"),
+)
+MANUAL_SETUP_RE = re.compile(
+    r"python -m venv|pip install|source [^\n]*bin/activate"
+)
 LOCAL_ONLY_PRECOMMIT_RE = re.compile(
     r"(?i)\blocal[- ]only\b[^.\n]*\bconvenience\b"
 )
@@ -129,43 +196,329 @@ def _job_block(workflow_text, job_name):
     return "".join(lines[start:end])
 
 
-def _development_requirements_errors(text):
-    """Return violations of the #99/#100 developer-requirements contract."""
+def _requirement_name(requirement):
+    """Return the lowercased distribution name of a requirement string."""
+    match = re.match(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)", requirement)
+    return match.group(1).lower() if match else ""
+
+
+def _development_dependencies_errors(pyproject_text):
+    """Return violations of the dev dependency-group contract."""
+    try:
+        data = tomllib.loads(pyproject_text)
+    except tomllib.TOMLDecodeError as exc:
+        return [f"pyproject.toml is not valid TOML: {exc}"]
+    groups = data.get("dependency-groups", {})
+    dev = groups.get("dev") if isinstance(groups, dict) else None
+    if not isinstance(dev, list):
+        return [
+            "pyproject.toml must define a [dependency-groups] dev list"
+        ]
     errors = []
-    ruff_lines = re.findall(r"(?m)^ruff\b.*$", text)
-    if ruff_lines != [RUFF_PIN]:
-        errors.append(
-            "requirements/development.txt must exact-pin ruff as "
-            f"{RUFF_PIN} (found {ruff_lines!r})"
-        )
-    ty_lines = re.findall(r"(?m)^ty\b.*$", text)
-    if ty_lines != [TY_PIN]:
-        errors.append(
-            "requirements/development.txt must exact-pin ty as "
-            f"{TY_PIN} (found {ty_lines!r})"
-        )
-    stub_lines = re.findall(r"(?m)^django-stubs\b.*$", text)
-    if stub_lines != [DJANGO_STUBS_PIN]:
-        errors.append(
-            "requirements/development.txt must exact-pin django-stubs as "
-            f"{DJANGO_STUBS_PIN} (found {stub_lines!r})"
-        )
-    precommit_lines = re.findall(r"(?m)^pre-commit\b.*$", text)
-    if precommit_lines != [PRECOMMIT_PIN]:
-        errors.append(
-            "requirements/development.txt must exact-pin pre-commit as "
-            f"{PRECOMMIT_PIN} (found {precommit_lines!r})"
-        )
-    for pinned in re.findall(
-        r"(?m)^(?:django-stubs|types-[\w.-]+).*$", text
-    ):
-        if not re.match(r"^(?:django-stubs|types-[\w.-]+)==\S+$", pinned):
+    exact_pins = (
+        ("ruff", RUFF_PIN),
+        ("ty", TY_PIN),
+        ("django-stubs", DJANGO_STUBS_PIN),
+        ("pre-commit", PRECOMMIT_PIN),
+    )
+    for package, expected in exact_pins:
+        pattern = rf"^{re.escape(package)}(?:$|[<>=!~;\[ ])"
+        entries = [
+            dep
+            for dep in dev
+            if isinstance(dep, str) and re.match(pattern, dep)
+        ]
+        if entries != [expected]:
             errors.append(
-                "any type stub in requirements/development.txt must use an "
-                f"exact '==' pin (found {pinned!r})"
+                "pyproject.toml [dependency-groups] dev must exact-pin "
+                f"{package} as {expected} (found {entries!r})"
             )
-    if re.search(r"(?i)flake8", text):
-        errors.append("requirements/development.txt must not reference flake8")
+    for entry in dev:
+        if not isinstance(entry, str):
+            errors.append(
+                "every pyproject.toml [dependency-groups] dev entry must be "
+                "a string"
+            )
+            continue
+        if re.match(r"^(?:django-stubs|types-[\w.-]+)(?:$|[<>=!~;\[ ])", entry):
+            if not re.match(
+                r"^(?:django-stubs|types-[\w.-]+)==\S+$", entry
+            ):
+                errors.append(
+                    "any type stub in the pyproject.toml dev group must use "
+                    f"an exact '==' pin (found {entry!r})"
+                )
+    if re.search(r"(?i)flake8", pyproject_text):
+        errors.append("pyproject.toml dev metadata must not reference flake8")
+    return errors
+
+
+def _manifest_contract_errors(pyproject_text):
+    """Return violations of the uv project-manifest contract."""
+    try:
+        data = tomllib.loads(pyproject_text)
+    except tomllib.TOMLDecodeError as exc:
+        return [f"pyproject.toml is not valid TOML: {exc}"]
+    errors = []
+    if "build-system" in data:
+        errors.append(
+            "pyproject.toml must stay a non-package uv project without a "
+            "[build-system] table"
+        )
+    project = data.get("project")
+    if not isinstance(project, dict):
+        return errors + ["pyproject.toml must define a [project] table"]
+    if project.get("name") != "chemic-ally":
+        errors.append("pyproject.toml [project] name must be 'chemic-ally'")
+    if project.get("version") != "0.1.0":
+        errors.append("pyproject.toml [project] version must be '0.1.0'")
+    if project.get("requires-python") != ">=3.14,<3.15":
+        errors.append(
+            "pyproject.toml [project] requires-python must be "
+            "'>=3.14,<3.15'"
+        )
+    dependencies = project.get("dependencies")
+    if not isinstance(dependencies, list) or tuple(dependencies) != (
+        BASE_DEPENDENCIES
+    ):
+        errors.append(
+            "pyproject.toml [project] dependencies must preserve the base "
+            f"runtime dependency set verbatim: {list(BASE_DEPENDENCIES)!r}"
+        )
+    optional = project.get("optional-dependencies")
+    if not isinstance(optional, dict):
+        errors.append(
+            "pyproject.toml must define [project.optional-dependencies] with "
+            "lambda and production extras"
+        )
+    else:
+        if set(optional) != {"lambda", "production"}:
+            errors.append(
+                "pyproject.toml optional extras must be exactly lambda and "
+                f"production (found {sorted(optional)})"
+            )
+        if optional.get("lambda") != list(LAMBDA_EXTRA):
+            errors.append(
+                "pyproject.toml lambda extra must be "
+                f"{list(LAMBDA_EXTRA)!r} (found {optional.get('lambda')!r})"
+            )
+        if optional.get("production") != list(PRODUCTION_EXTRA):
+            errors.append(
+                "pyproject.toml production extra must be "
+                f"{list(PRODUCTION_EXTRA)!r} "
+                f"(found {optional.get('production')!r})"
+            )
+    groups = data.get("dependency-groups")
+    dev = groups.get("dev") if isinstance(groups, dict) else None
+    if not isinstance(dev, list) or tuple(dev) != DEV_DEPENDENCIES:
+        errors.append(
+            "pyproject.toml [dependency-groups] dev must preserve the "
+            f"development dependency set verbatim: {list(DEV_DEPENDENCIES)!r}"
+        )
+    if isinstance(dependencies, list) and isinstance(dev, list):
+        base_names = {
+            _requirement_name(dep)
+            for dep in dependencies
+            if isinstance(dep, str)
+        }
+        dev_names = [
+            _requirement_name(dep)
+            for dep in dev
+            if isinstance(dep, str)
+        ]
+        overlap = sorted(base_names.intersection(dev_names))
+        if overlap:
+            errors.append(
+                "pyproject.toml dev group must not duplicate base project "
+                f"dependencies: {overlap}"
+            )
+        duplicates = sorted(
+            {name for name in dev_names if dev_names.count(name) > 1}
+        )
+        if duplicates:
+            errors.append(
+                "pyproject.toml dev group must not declare duplicate "
+                f"packages: {duplicates}"
+            )
+    tool = data.get("tool", {})
+    uv_config = tool.get("uv") if isinstance(tool, dict) else None
+    if not isinstance(uv_config, dict) or uv_config.get("package") is not False:
+        errors.append(
+            "pyproject.toml [tool.uv] must set package = false so uv treats "
+            "the app as a non-package project"
+        )
+    elif "environments" in uv_config:
+        errors.append(
+            "pyproject.toml [tool.uv] must not restrict environments; "
+            "uv.lock must stay universal"
+        )
+    return errors
+
+
+def _release_tuple(version):
+    """Return a numeric release tuple for simple lower/upper bound checks."""
+    match = re.match(r"^(\d+(?:\.\d+)*)", version)
+    if match is None:
+        return ()
+    return tuple(int(part) for part in match.group(1).split("."))
+
+
+def _lockfile_errors(lock_text):
+    """Return violations of the committed universal uv.lock contract."""
+    try:
+        data = tomllib.loads(lock_text)
+    except tomllib.TOMLDecodeError as exc:
+        return [f"uv.lock is not valid TOML: {exc}"]
+    errors = []
+    if data.get("version") != 1:
+        errors.append("uv.lock version must be 1")
+    if not isinstance(data.get("revision"), int):
+        errors.append("uv.lock must declare a numeric revision")
+    requires_python = data.get("requires-python")
+    if not isinstance(requires_python, str) or "3.14" not in requires_python:
+        errors.append(
+            "uv.lock must record a requires-python bound for Python 3.14"
+        )
+    package_entries = data.get("package")
+    if not isinstance(package_entries, list):
+        return errors + ["uv.lock must declare [[package]] entries"]
+    packages = {}
+    for entry in package_entries:
+        if isinstance(entry, dict):
+            name = entry.get("name")
+            version = entry.get("version")
+            if isinstance(name, str) and isinstance(version, str):
+                packages[name.lower()] = entry
+    root = packages.get("chemic-ally")
+    if root is None:
+        errors.append("uv.lock must contain the root chemic-ally package")
+    else:
+        if root.get("version") != "0.1.0":
+            errors.append("uv.lock root chemic-ally version must be 0.1.0")
+        if root.get("source") != {"virtual": "."}:
+            errors.append(
+                "uv.lock root chemic-ally must stay a virtual non-package "
+                "project"
+            )
+        optional = root.get("optional-dependencies")
+        if not isinstance(optional, dict) or set(optional) != {
+            "lambda",
+            "production",
+        }:
+            errors.append(
+                "uv.lock root package must lock the lambda and production "
+                "optional extras"
+            )
+        root_dev = root.get("dev-dependencies")
+        if not isinstance(root_dev, dict) or "dev" not in root_dev:
+            errors.append("uv.lock root package must lock the dev group")
+        metadata = root.get("metadata")
+        if not isinstance(metadata, dict):
+            errors.append("uv.lock root package must declare [package.metadata]")
+        else:
+            requires_dist = metadata.get("requires-dist")
+            if not isinstance(requires_dist, list):
+                errors.append("uv.lock root metadata must declare requires-dist")
+            else:
+                declared = {
+                    _requirement_name(entry.get("name", ""))
+                    for entry in requires_dist
+                    if isinstance(entry, dict)
+                }
+                expected = {
+                    _requirement_name(req)
+                    for req in (
+                        BASE_DEPENDENCIES
+                        + LAMBDA_EXTRA
+                        + PRODUCTION_EXTRA
+                    )
+                }
+                missing = sorted(expected - declared)
+                if missing:
+                    errors.append(
+                        "uv.lock root metadata requires-dist is missing "
+                        f"manifest dependencies: {missing}"
+                    )
+            provides = metadata.get("provides-extras")
+            if not isinstance(provides, list) or set(provides) != {
+                "lambda",
+                "production",
+            }:
+                errors.append(
+                    "uv.lock root metadata must declare lambda and production "
+                    "extras"
+                )
+            requires_dev = metadata.get("requires-dev")
+            dev_entries = (
+                requires_dev.get("dev")
+                if isinstance(requires_dev, dict)
+                else None
+            )
+            if not isinstance(dev_entries, list):
+                errors.append(
+                    "uv.lock root metadata must declare the dev dependency "
+                    "group"
+                )
+            else:
+                declared_dev = {
+                    _requirement_name(entry.get("name", ""))
+                    for entry in dev_entries
+                    if isinstance(entry, dict)
+                }
+                expected_dev = {
+                    _requirement_name(req) for req in DEV_DEPENDENCIES
+                }
+                missing_dev = sorted(expected_dev - declared_dev)
+                if missing_dev:
+                    errors.append(
+                        "uv.lock root metadata requires-dev is missing "
+                        f"development dependencies: {missing_dev}"
+                    )
+    for name, expected_version in LOCKED_EXACT_VERSIONS.items():
+        entry = packages.get(name)
+        if entry is None:
+            errors.append(f"uv.lock is missing package {name}")
+        elif entry.get("version") != expected_version:
+            errors.append(
+                f"uv.lock must lock {name} at {expected_version} "
+                f"(found {entry.get('version')!r})"
+            )
+    for name, lower, upper in LOCKED_RANGES:
+        entry = packages.get(name)
+        if entry is None:
+            errors.append(f"uv.lock is missing package {name}")
+            continue
+        version = entry.get("version")
+        if not isinstance(version, str) or not _release_tuple(version):
+            errors.append(f"uv.lock has an invalid version for {name}")
+            continue
+        if _release_tuple(version) < _release_tuple(lower):
+            errors.append(
+                f"uv.lock locks {name} at {version}, below the manifest "
+                f"constraint >={lower}"
+            )
+        if upper is not None and _release_tuple(version) >= _release_tuple(upper):
+            errors.append(
+                f"uv.lock locks {name} at {version}, violating the manifest "
+                f"constraint <{upper}"
+            )
+    return errors
+
+
+def _uv_workflow_doc_errors(text):
+    """Return violations of the active local uv workflow documentation."""
+    errors = []
+    if "uv sync" not in text:
+        errors.append("documentation must document 'uv sync' setup")
+    if "uv run " not in text:
+        errors.append("documentation must document running commands via 'uv run'")
+    if ".venv" not in text:
+        errors.append("documentation must explain that uv manages .venv")
+    if MANUAL_SETUP_RE.search(text):
+        errors.append(
+            "documentation must not keep manual virtualenv/pip setup "
+            "instructions for local development"
+        )
     return errors
 
 
@@ -598,17 +951,357 @@ def _ops_playbook_doc_errors(text):
     return errors
 
 
+class ProjectManifestTests(SimpleTestCase):
+    """Ticket #106: uv project manifest preserves dependency declarations."""
+
+    def _data(self):
+        return tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+
+    def test_pyproject_is_valid_toml_and_matches_manifest_contract(self):
+        self.assertTrue(
+            PYPROJECT.is_file(),
+            "pyproject.toml must be the uv project manifest.",
+        )
+        text = PYPROJECT.read_text(encoding="utf-8")
+        tomllib.loads(text)
+        self.assertEqual(_manifest_contract_errors(text), [])
+        self.assertEqual(_development_dependencies_errors(text), [])
+
+    def test_project_metadata_and_non_package_uv_setting(self):
+        data = self._data()
+        project = data["project"]
+        self.assertEqual(project["name"], "chemic-ally")
+        self.assertEqual(project["version"], "0.1.0")
+        self.assertEqual(project["requires-python"], ">=3.14,<3.15")
+        self.assertEqual(data["tool"]["uv"]["package"], False)
+        self.assertNotIn(
+            "build-system",
+            data,
+            "the app must stay a non-package project without a build backend",
+        )
+
+    def test_base_dependencies_preserve_exact_constraints(self):
+        dependencies = self._data()["project"]["dependencies"]
+        self.assertEqual(tuple(dependencies), BASE_DEPENDENCIES)
+        for requirement in BASE_DEPENDENCIES:
+            with self.subTest(requirement=requirement):
+                self.assertIn(requirement, dependencies)
+        self.assertEqual(len(dependencies), len(BASE_DEPENDENCIES))
+
+    def test_optional_extras_match_lambda_and_production_sets(self):
+        optional = self._data()["project"]["optional-dependencies"]
+        self.assertEqual(set(optional), {"lambda", "production"})
+        self.assertEqual(optional["lambda"], list(LAMBDA_EXTRA))
+        self.assertEqual(optional["production"], list(PRODUCTION_EXTRA))
+
+    def test_dev_group_preserves_dependencies_without_base_duplicates(self):
+        data = self._data()
+        dev = data["dependency-groups"]["dev"]
+        self.assertEqual(tuple(dev), DEV_DEPENDENCIES)
+        for requirement in DEV_DEPENDENCIES:
+            with self.subTest(requirement=requirement):
+                self.assertIn(requirement, dev)
+        base_names = {
+            _requirement_name(req)
+            for req in data["project"]["dependencies"]
+        }
+        dev_names = [_requirement_name(req) for req in dev]
+        self.assertEqual(len(dev_names), len(set(dev_names)))
+        self.assertEqual(base_names.intersection(dev_names), set())
+
+    def test_relevant_requirements_comments_are_preserved(self):
+        text = PYPROJECT.read_text(encoding="utf-8")
+        comments = (
+            "# R016: base.py requires SECRET_KEY (no hard-coded fallback); "
+            "pytest-env",
+            "# Lint gate: behavior-parity rules live in pyproject.toml.",
+            "# Typecheck gate: ty config lives in pyproject.toml. "
+            "django-stubs supplies",
+            "# Local-only commit-stage hooks (optional convenience; CI runs "
+            "the direct",
+            "# Needed so tests can import config.asgi (the Lambda handler "
+            "seam).",
+            "# S05-T06 settings matrix: booting config.settings.production "
+            "in a subprocess",
+            "# M007/S01: cfn-lint validates template.yaml and "
+            "edge-template.yaml against",
+            "# M007/S06/T02: the budget review "
+            "(scripts/review_edge_budget.py) reads the",
+        )
+        for comment in comments:
+            with self.subTest(comment=comment):
+                self.assertIn(comment, text)
+
+    def test_no_python_version_file_or_managed_interpreter_config(self):
+        self.assertFalse(
+            (REPO_ROOT / ".python-version").exists(),
+            "do not commit a .python-version file; CI/Lambda keep Python 3.14",
+        )
+        uv_config = self._data()["tool"]["uv"]
+        self.assertNotIn(
+            "python-downloads",
+            uv_config,
+            "do not add uv-managed interpreter download configuration",
+        )
+
+
+class ProjectManifestNegativeTests(SimpleTestCase):
+    """Mutation negatives prove the uv manifest guards are not vacuous."""
+
+    def test_manifest_contract_mutations_are_detected(self):
+        text = PYPROJECT.read_text(encoding="utf-8")
+        mutations = (
+            (
+                "project-name",
+                'name = "chemic-ally"',
+                'name = "chemically"',
+            ),
+            (
+                "requires-python",
+                'requires-python = ">=3.14,<3.15"',
+                'requires-python = ">=3.12"',
+            ),
+            ("package-true", "package = false", "package = true"),
+            (
+                "base-pin-drift",
+                '"Django==5.2.18"',
+                '"Django==5.2.19"',
+            ),
+            (
+                "base-relaxed-constraint",
+                '"numpy>=2.1.0,<3"',
+                '"numpy>=2.1.0"',
+            ),
+            (
+                "lambda-extra",
+                'lambda = [\n    "psycopg2-binary",\n    "mangum>=0.19",\n]',
+                'lambda = [\n    "psycopg2-binary",\n    "mangum>=0.20",\n]',
+            ),
+            (
+                "production-extra",
+                '"gunicorn==22.0.0"',
+                '"gunicorn==22.0.1"',
+            ),
+            (
+                "dev-duplicates-base",
+                '    "pytest==8.4.0",\n',
+                '    "pytest==8.4.0",\n    "Django==5.2.18",\n',
+            ),
+            (
+                "build-system-added",
+                "[project]\n",
+                '[build-system]\nrequires = ["setuptools"]\n\n[project]\n',
+            ),
+        )
+        for label, old, new in mutations:
+            with self.subTest(mutation=label):
+                self.assertIn(old, text)
+                mutated = text.replace(old, new, 1)
+                self.assertNotEqual(mutated, text)
+                tomllib.loads(mutated)
+                self.assertTrue(
+                    _manifest_contract_errors(mutated),
+                    f"manifest contract guard missed mutation: {label}",
+                )
+
+
+class UVLockfileTests(SimpleTestCase):
+    """Ticket #106: universal uv.lock is committed and matches manifest pins."""
+
+    def test_uv_lock_is_committed_valid_toml_and_satisfies_contract(self):
+        self.assertTrue(
+            UV_LOCK.is_file(),
+            "uv.lock must be committed as the universal lockfile.",
+        )
+        text = UV_LOCK.read_text(encoding="utf-8")
+        tomllib.loads(text)
+        self.assertEqual(_lockfile_errors(text), [])
+
+    def test_uv_lock_requires_python_matches_manifest_baseline(self):
+        lock = tomllib.loads(UV_LOCK.read_text(encoding="utf-8"))
+        self.assertIn("3.14", lock["requires-python"])
+        self.assertNotIn("3.15", lock["requires-python"])
+
+    def test_uv_lock_pins_key_dependencies_to_manifest_constraints(self):
+        lock = tomllib.loads(UV_LOCK.read_text(encoding="utf-8"))
+        packages = {
+            entry["name"].lower(): entry["version"]
+            for entry in lock["package"]
+            if isinstance(entry, dict)
+            and isinstance(entry.get("name"), str)
+            and isinstance(entry.get("version"), str)
+        }
+        for name, expected in LOCKED_EXACT_VERSIONS.items():
+            with self.subTest(package=name):
+                self.assertEqual(packages.get(name), expected)
+        for name, lower, upper in LOCKED_RANGES:
+            with self.subTest(package=name):
+                self.assertIn(name, packages)
+                release = _release_tuple(packages[name])
+                self.assertGreaterEqual(release, _release_tuple(lower))
+                if upper is not None:
+                    self.assertLess(release, _release_tuple(upper))
+
+    def test_uv_lock_is_universal_and_locks_extras_and_dev_group(self):
+        manifest = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+        self.assertNotIn("environments", manifest["tool"]["uv"])
+        lock = tomllib.loads(UV_LOCK.read_text(encoding="utf-8"))
+        root = next(
+            entry
+            for entry in lock["package"]
+            if entry.get("name") == "chemic-ally"
+        )
+        self.assertEqual(root["source"], {"virtual": "."})
+        self.assertEqual(
+            set(root["optional-dependencies"]), {"lambda", "production"}
+        )
+        self.assertEqual(set(root["dev-dependencies"]), {"dev"})
+
+
+class UVLockfileNegativeTests(SimpleTestCase):
+    """Mutation negatives prove the uv lockfile guards are not vacuous."""
+
+    def test_lock_mutations_are_detected(self):
+        text = UV_LOCK.read_text(encoding="utf-8")
+        mutations = (
+            (
+                "lock-version",
+                "version = 1\nrevision = 5",
+                "version = 2\nrevision = 5",
+            ),
+            (
+                "root-version",
+                'name = "chemic-ally"\nversion = "0.1.0"',
+                'name = "chemic-ally"\nversion = "0.2.0"',
+            ),
+            (
+                "root-not-virtual",
+                'source = { virtual = "." }',
+                'source = { registry = "https://pypi.org/simple" }',
+            ),
+            (
+                "django-drift",
+                'name = "django"\nversion = "5.2.18"',
+                'name = "django"\nversion = "5.2.19"',
+            ),
+            (
+                "ruff-drift",
+                'name = "ruff"\nversion = "0.17.8"',
+                'name = "ruff"\nversion = "0.17.9"',
+            ),
+            (
+                "mangum-range",
+                'name = "mangum"\nversion = "0.22.0"',
+                'name = "mangum"\nversion = "0.18.0"',
+            ),
+        )
+        for label, old, new in mutations:
+            with self.subTest(mutation=label):
+                self.assertIn(old, text)
+                mutated = text.replace(old, new, 1)
+                self.assertNotEqual(mutated, text)
+                tomllib.loads(mutated)
+                self.assertTrue(
+                    _lockfile_errors(mutated),
+                    f"lockfile guard missed mutation: {label}",
+                )
+
+
+class UVLocalWorkflowDocsTests(SimpleTestCase):
+    """Ticket #106: active developer docs use the uv local workflow."""
+
+    COMMANDS_BY_DOC = {
+        AGENTS_DOC: (
+            "uv sync",
+            "uv run python manage.py migrate",
+            "uv run python manage.py runserver",
+            "uv run pytest -v",
+            "uv run ruff check .",
+            "uv run ty check",
+            "uv run pre-commit install",
+            "uv run pre-commit run --all-files",
+        ),
+        README: (
+            "uv sync",
+            "uv run python manage.py migrate",
+            "uv run python manage.py runserver",
+            "uv run pytest -v",
+            "uv run ruff check .",
+            "uv run ty check",
+            "uv run pre-commit install",
+            "uv run pre-commit run --all-files",
+        ),
+        OPS_PLAYBOOK: (
+            "uv sync",
+            "uv run pytest -v",
+            "uv run ruff check .",
+            "uv run ty check",
+            "uv run pre-commit install",
+            "uv run pre-commit run --all-files",
+        ),
+    }
+
+    def test_active_developer_docs_document_uv_workflow(self):
+        for doc, commands in self.COMMANDS_BY_DOC.items():
+            text = doc.read_text(encoding="utf-8")
+            with self.subTest(doc=doc.name):
+                self.assertEqual(_uv_workflow_doc_errors(text), [])
+            for command in commands:
+                with self.subTest(doc=doc.name, command=command):
+                    self.assertIn(command, text)
+
+    def test_readme_documents_python_314_baseline(self):
+        text = README.read_text(encoding="utf-8")
+        self.assertIn("Python 3.14", text)
+
+
+class UVLocalWorkflowDocsNegativeTests(SimpleTestCase):
+    """Mutation negatives prove the uv workflow docs guards are not vacuous."""
+
+    def test_uv_workflow_doc_mutations_are_detected(self):
+        mutations = (
+            ("missing-uv-sync", "uv sync", "sync"),
+            ("missing-uv-run", "uv run ", ""),
+            ("missing-venv", ".venv", "virtualenv-dir"),
+            (
+                "manual-setup",
+                "uv sync",
+                "python -m venv venv && "
+                "pip install -r requirements/development.txt",
+            ),
+        )
+        for doc in (AGENTS_DOC, README, OPS_PLAYBOOK):
+            text = doc.read_text(encoding="utf-8")
+            for label, old, new in mutations:
+                with self.subTest(doc=doc.name, mutation=label):
+                    self.assertIn(old, text)
+                    mutated = text.replace(old, new)
+                    self.assertNotEqual(mutated, text)
+                    self.assertTrue(
+                        _uv_workflow_doc_errors(mutated),
+                        f"{doc.name} uv workflow guard missed mutation: "
+                        f"{label}",
+                    )
+
+
 class CoverageGateWiringTests(SimpleTestCase):
     """R007: the CI test job fails below the scoped coverage threshold."""
 
-    def test_development_requirements_pin_pytest_cov(self):
+    def test_manifest_pins_pytest_cov(self):
         """pytest-cov must be pinned (exact ==) so CI cannot drift."""
-        text = DEVELOPMENT_REQUIREMENTS.read_text(encoding="utf-8")
-        match = re.search(r"^pytest-cov==(\S+)$", text, re.MULTILINE)
-        self.assertIsNotNone(
-            match,
-            "requirements/development.txt must pin pytest-cov with '==' "
-            "so the coverage tool cannot drift in CI.",
+        data = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+        dev = data.get("dependency-groups", {}).get("dev", [])
+        matches = [
+            dep
+            for dep in dev
+            if isinstance(dep, str) and dep.startswith("pytest-cov")
+        ]
+        self.assertEqual(matches, [PYTEST_COV_PIN])
+        self.assertRegex(
+            matches[0],
+            r"^pytest-cov==\S+$",
+            "pyproject.toml dev group must pin pytest-cov with '==' so the "
+            "coverage tool cannot drift in CI.",
         )
 
     def test_deploy_workflow_gates_on_scoped_coverage(self):
@@ -640,11 +1333,11 @@ class DependencyPinTests(SimpleTestCase):
     """R020: DRF is pinned and must not drift."""
 
     def test_djangorestframework_stays_pinned(self):
-        text = BASE_REQUIREMENTS.read_text(encoding="utf-8")
+        data = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
         self.assertIn(
             "djangorestframework==3.15.2",
-            text,
-            "requirements/base.txt must keep djangorestframework==3.15.2 "
+            data["project"]["dependencies"],
+            "pyproject.toml must keep djangorestframework==3.15.2 "
             "(R020 pin guard).",
         )
 
@@ -908,21 +1601,21 @@ class MigratorAndCalibrationPinsTests(SimpleTestCase):
         )
 
     def test_django_pin_matches_pip_audit_calibration(self):
-        text = BASE_REQUIREMENTS.read_text(encoding="utf-8")
+        data = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
         self.assertIn(
             "Django==5.2.18",
-            text,
-            "requirements/base.txt must pin Django==5.2.18 (the pip-audit "
+            data["project"]["dependencies"],
+            "pyproject.toml must pin Django==5.2.18 (the pip-audit "
             "calibration): drift re-opens advisories the allowlist does not "
             "cover and turns the blocking scan red.",
         )
 
     def test_python_dotenv_pin_matches_pip_audit_calibration(self):
-        text = BASE_REQUIREMENTS.read_text(encoding="utf-8")
+        data = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
         self.assertIn(
             "python-dotenv==1.2.4",
-            text,
-            "requirements/base.txt must pin python-dotenv==1.2.4 (the "
+            data["project"]["dependencies"],
+            "pyproject.toml must pin python-dotenv==1.2.4 (the "
             "pip-audit calibration): drift re-opens advisories the "
             "allowlist does not cover and turns the blocking scan red.",
         )
@@ -936,9 +1629,9 @@ class RuffLintGateTests(SimpleTestCase):
     return through requirements, config, workflow, or documentation.
     """
 
-    def test_development_requirements_pin_ruff_exactly_without_flake8(self):
-        text = DEVELOPMENT_REQUIREMENTS.read_text(encoding="utf-8")
-        self.assertEqual(_development_requirements_errors(text), [])
+    def test_manifest_pins_ruff_exactly_without_flake8(self):
+        text = PYPROJECT.read_text(encoding="utf-8")
+        self.assertEqual(_development_dependencies_errors(text), [])
 
     def test_flake8_config_is_removed(self):
         self.assertFalse(
@@ -1018,13 +1711,13 @@ class TyTypecheckGateTests(SimpleTestCase):
     """#99/#101: ty is a blocking type-check gate over all project code.
 
     The ty contract lives next to ruff in the root pyproject.toml, the
-    exact-pinned ty release (and any required stubs) live in the developer
-    requirements, and a dedicated CI typecheck job gates the build.
+    exact-pinned ty release (and any required stubs) live in the dev
+    dependency group, and a dedicated CI typecheck job gates the build.
     """
 
-    def test_development_requirements_pin_ty_and_stubs_exactly(self):
-        text = DEVELOPMENT_REQUIREMENTS.read_text(encoding="utf-8")
-        self.assertEqual(_development_requirements_errors(text), [])
+    def test_manifest_pins_ty_and_stubs_exactly(self):
+        text = PYPROJECT.read_text(encoding="utf-8")
+        self.assertEqual(_development_dependencies_errors(text), [])
 
     def test_pyproject_expresses_ty_contract(self):
         self.assertTrue(
@@ -1045,22 +1738,22 @@ class TyTypecheckGateNegativeTests(SimpleTestCase):
     """Mutation negatives prove the ty guards are not vacuous."""
 
     def test_loose_ty_pin_is_rejected(self):
-        text = DEVELOPMENT_REQUIREMENTS.read_text(encoding="utf-8")
+        text = PYPROJECT.read_text(encoding="utf-8")
         mutated = text.replace(TY_PIN, "ty>=1.5.0")
         self.assertNotEqual(mutated, text)
-        self.assertTrue(_development_requirements_errors(mutated))
+        self.assertTrue(_development_dependencies_errors(mutated))
 
     def test_ty_version_drift_is_rejected(self):
-        text = DEVELOPMENT_REQUIREMENTS.read_text(encoding="utf-8")
+        text = PYPROJECT.read_text(encoding="utf-8")
         mutated = text.replace(TY_PIN, "ty==1.5.1")
         self.assertNotEqual(mutated, text)
-        self.assertTrue(_development_requirements_errors(mutated))
+        self.assertTrue(_development_dependencies_errors(mutated))
 
     def test_loose_django_stubs_pin_is_rejected(self):
-        text = DEVELOPMENT_REQUIREMENTS.read_text(encoding="utf-8")
+        text = PYPROJECT.read_text(encoding="utf-8")
         mutated = text.replace(DJANGO_STUBS_PIN, "django-stubs>=6.1.3")
         self.assertNotEqual(mutated, text)
-        self.assertTrue(_development_requirements_errors(mutated))
+        self.assertTrue(_development_dependencies_errors(mutated))
 
     def test_ty_config_contract_mutations_are_detected(self):
         text = PYPROJECT.read_text(encoding="utf-8")
@@ -1254,21 +1947,27 @@ class RuffLintGateNegativeTests(SimpleTestCase):
     """Mutation negatives prove the ruff guards are not vacuous."""
 
     def test_loose_ruff_pin_is_rejected(self):
-        text = DEVELOPMENT_REQUIREMENTS.read_text(encoding="utf-8")
+        text = PYPROJECT.read_text(encoding="utf-8")
         mutated = text.replace(RUFF_PIN, "ruff>=0.17.8")
         self.assertNotEqual(mutated, text)
-        self.assertTrue(_development_requirements_errors(mutated))
+        self.assertTrue(_development_dependencies_errors(mutated))
 
     def test_ruff_version_drift_is_rejected(self):
-        text = DEVELOPMENT_REQUIREMENTS.read_text(encoding="utf-8")
+        text = PYPROJECT.read_text(encoding="utf-8")
         mutated = text.replace(RUFF_PIN, "ruff==0.17.9")
         self.assertNotEqual(mutated, text)
-        self.assertTrue(_development_requirements_errors(mutated))
+        self.assertTrue(_development_dependencies_errors(mutated))
 
     def test_reintroduced_flake8_pin_is_rejected(self):
-        text = DEVELOPMENT_REQUIREMENTS.read_text(encoding="utf-8")
-        mutated = text + "flake8==7.0.0\n"
-        self.assertTrue(_development_requirements_errors(mutated))
+        text = PYPROJECT.read_text(encoding="utf-8")
+        anchor = '    "pytest==8.4.0",\n'
+        self.assertIn(anchor, text)
+        mutated = text.replace(
+            anchor, anchor + '    "flake8==7.0.0",\n', 1
+        )
+        self.assertNotEqual(mutated, text)
+        tomllib.loads(mutated)
+        self.assertTrue(_development_dependencies_errors(mutated))
 
     def test_pyproject_contract_mutations_are_detected(self):
         text = PYPROJECT.read_text(encoding="utf-8")
@@ -1414,15 +2113,15 @@ class RuffLintGateNegativeTests(SimpleTestCase):
 class PreCommitHooksGuardTests(SimpleTestCase):
     """#102: local-only commit-stage pre-commit hooks for ruff and ty.
 
-    The framework is exact-pinned in developer requirements, the root hook
-    configuration is valid YAML with local system hooks resolving tool
-    versions from the developer environment, and CI keeps running the direct
-    pinned commands without executing or validating hooks.
+    The framework is exact-pinned in the pyproject dev dependency group, the
+    root hook configuration is valid YAML with local system hooks resolving
+    tool versions from the developer environment, and CI keeps running the
+    direct pinned commands without executing or validating hooks.
     """
 
-    def test_development_requirements_pin_precommit_exactly(self):
-        text = DEVELOPMENT_REQUIREMENTS.read_text(encoding="utf-8")
-        self.assertEqual(_development_requirements_errors(text), [])
+    def test_manifest_pins_precommit_exactly(self):
+        text = PYPROJECT.read_text(encoding="utf-8")
+        self.assertEqual(_development_dependencies_errors(text), [])
 
     def test_precommit_config_exists_and_is_valid_yaml(self):
         self.assertTrue(
@@ -1453,12 +2152,12 @@ class PreCommitHooksNegativeTests(SimpleTestCase):
     """Mutation negatives prove the #102 pre-commit guards are not vacuous."""
 
     def test_loose_or_drifted_precommit_pin_is_rejected(self):
-        text = DEVELOPMENT_REQUIREMENTS.read_text(encoding="utf-8")
+        text = PYPROJECT.read_text(encoding="utf-8")
         for mutated_pin in ("pre-commit>=4.7.0", "pre-commit==4.7.1"):
             with self.subTest(pin=mutated_pin):
                 mutated = text.replace(PRECOMMIT_PIN, mutated_pin)
                 self.assertNotEqual(mutated, text)
-                self.assertTrue(_development_requirements_errors(mutated))
+                self.assertTrue(_development_dependencies_errors(mutated))
 
     def test_invalid_yaml_config_is_rejected(self):
         self.assertIn(

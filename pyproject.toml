@@ -1,3 +1,77 @@
+[project]
+name = "chemic-ally"
+version = "0.1.0"
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    "chempy==0.9.0",
+    "Django==5.2.18",
+    "Pint==0.24.4",
+    "pyparsing==3.2.3",
+    "python-dotenv==1.2.4",
+    "boto3==1.38.7",
+    "django-storages==1.14.5",
+    "djangorestframework==3.15.2",
+    "numpy>=2.1.0,<3",
+    "scipy>=1.14.0,<2",
+]
+
+[project.optional-dependencies]
+# Lambda ship set used by the container image and security scan.
+lambda = [
+    "psycopg2-binary",
+    "mangum>=0.19",
+]
+# Production/gunicorn dependency set, layered on the base runtime deps.
+production = [
+    "gunicorn==22.0.0",
+    "psycopg2-binary",
+    "mangum>=0.19",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==8.4.0",
+    "pytest-django==4.11.1",
+    "pytest-cov==6.1.1",
+    # R016: base.py requires SECRET_KEY (no hard-coded fallback); pytest-env
+    # injects the test key declared in pytest.ini's `env =` line.
+    "pytest-env==1.1.5",
+    # Lint gate: behavior-parity rules live in pyproject.toml.
+    "ruff==0.17.8",
+    # Typecheck gate: ty config lives in pyproject.toml. django-stubs supplies
+    # Django model/request typing used by ty's built-in Django support.
+    "ty==1.5.0",
+    "django-stubs==6.1.3",
+    # Local-only commit-stage hooks (optional convenience; CI runs the direct
+    # pinned ruff/ty commands and ignores pre-commit). Pinned exactly so the
+    # framework matches the developer environment.
+    "pre-commit==4.7.0",
+    # Needed so tests can import config.asgi (the Lambda handler seam).
+    "mangum>=0.19",
+    # S05-T06 settings matrix: booting config.settings.production in a subprocess
+    # imports the PostgreSQL backend (models import creates a connection), so the
+    # dev/CI environment needs the driver too. Mirrors the Lambda ship set
+    # (the lambda and production project extras), which already carries
+    # psycopg2-binary; pinned here so CI cannot drift.
+    "psycopg2-binary==2.9.13",
+    # M007/S01: cfn-lint validates template.yaml and edge-template.yaml against
+    # the published CloudFormation resource schemas. The WAFv2 web ACL could
+    # not be deployed from the M006 shape (the singular TextTransformation
+    # form and an invalid Description), and only a schema check catches that
+    # before a deploy does. Pinned exactly so the gate cannot shift under the
+    # workflow.
+    "cfn-lint==1.58.0",
+    # M007/S06/T02: the budget review (scripts/review_edge_budget.py) reads the
+    # edge template with PyYAML -- the template uses long-form intrinsics
+    # precisely so a plain YAML loader can read it. It arrived transitively
+    # with cfn-lint; it is declared here because the review IMPORTS it
+    # directly, and an undeclared import is one broken deploy away.
+    "pyyaml>=6.0.1",
+]
+
+[tool.uv]
+package = false
+
 [tool.ruff]
 target-version = "py314"
 line-length = 88
