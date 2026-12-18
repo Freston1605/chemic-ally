@@ -345,19 +345,46 @@ def validate_stored_metadata(
     return issues
 
 
-def _raise_builder_issues(issues: Sequence[ValidationIssue], label: str):
+def errors_from_issues(
+    issues: Sequence[ValidationIssue],
+) -> dict[str, Any]:
+    """Translate canonical contract issue paths into nested error dicts."""
+    errors: dict[str, Any] = {}
+    for issue in issues:
+        cursor: dict[str, Any] = errors
+        for part in issue.path[:-1]:
+            nested = cursor.get(part)
+            if not isinstance(nested, dict):
+                nested = {}
+                cursor[part] = nested
+            cursor = nested
+        leaf = issue.path[-1]
+        messages = cursor.setdefault(leaf, [])
+        messages.append(issue.message)
+    return errors
+
+
+def _validated_config_values(
+    defaults: Mapping[str, Any],
+    data: Mapping[str, Any],
+    validator: Callable[[Mapping[str, Any]], list[ValidationIssue]],
+    label: str,
+) -> dict[str, Any]:
+    """Merge defaults, validate the result, and return validated values."""
+    values = {**defaults, **data}
+    issues = validator(values)
     if issues:
         details = ' '.join(issue.message for issue in issues)
         raise ValueError(f'Invalid {label} configuration: {details}')
+    return values
 
 
 def build_mobile_phase_config(data: Mapping[str, Any]):
     """Build an engine MobilePhaseConfig using contract defaults."""
     from .simulation.engine import MobilePhaseConfig
 
-    values = {**MOBILE_PHASE_DEFAULTS, **data}
-    _raise_builder_issues(
-        validate_mobile_phase(values), 'mobile phase'
+    values = _validated_config_values(
+        MOBILE_PHASE_DEFAULTS, data, validate_mobile_phase, 'mobile phase'
     )
     return MobilePhaseConfig(
         start_b=values['start_b'],
@@ -373,8 +400,9 @@ def build_column_config(data: Mapping[str, Any]):
     """Build an engine ColumnConfig using contract defaults."""
     from .simulation.engine import ColumnConfig
 
-    values = {**COLUMN_DEFAULTS, **data}
-    _raise_builder_issues(validate_column(values), 'column')
+    values = _validated_config_values(
+        COLUMN_DEFAULTS, data, validate_column, 'column'
+    )
     return ColumnConfig(
         chemistry=values['chemistry'],
         length_mm=values['length_mm'],
@@ -387,8 +415,9 @@ def build_operation_config(data: Mapping[str, Any]):
     """Build an engine OperationConfig using contract defaults."""
     from .simulation.engine import OperationConfig
 
-    values = {**OPERATION_DEFAULTS, **data}
-    _raise_builder_issues(validate_operation(values), 'operation')
+    values = _validated_config_values(
+        OPERATION_DEFAULTS, data, validate_operation, 'operation'
+    )
     return OperationConfig(
         flow_rate_ml_min=values['flow_rate_ml_min'],
         temperature_c=values['temperature_c'],

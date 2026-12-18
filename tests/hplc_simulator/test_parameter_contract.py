@@ -554,3 +554,35 @@ class TestContractBrowserExport(SimpleTestCase):
         assert second['standard_column_sizes']['length_mm'] == [
             50, 100, 150, 250,
         ]
+
+
+class TestContractErrorMapping(SimpleTestCase):
+    """Canonical issue paths map to nested field-error dictionaries."""
+
+    def test_errors_from_issues_nests_and_accumulates_messages(self):
+        issues = [
+            contract.ValidationIssue(
+                ('column', 'length_mm'), 'too short', 'min_value'
+            ),
+            contract.ValidationIssue(
+                ('column', 'length_mm'), 'too long', 'max_value'
+            ),
+            contract.ValidationIssue(
+                ('column', 'chemistry'), 'bad chemistry', 'unknown_chemistry'
+            ),
+            contract.ValidationIssue(
+                ('mobile_phase', 'ph'), 'unsafe pH', 'silica_ph_exceeded'
+            ),
+        ]
+        assert contract.errors_from_issues(issues) == {
+            'column': {
+                'length_mm': ['too short', 'too long'],
+                'chemistry': ['bad chemistry'],
+            },
+            'mobile_phase': {'ph': ['unsafe pH']},
+        }
+
+    def test_errors_from_issues_empty_and_top_level_paths(self):
+        assert contract.errors_from_issues([]) == {}
+        issue = contract.ValidationIssue(('field',), 'bad', 'unknown')
+        assert contract.errors_from_issues([issue]) == {'field': ['bad']}
