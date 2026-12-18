@@ -282,3 +282,111 @@ class TestUserScoreClean:
             overpressure=False,
         )
         score.full_clean()
+
+    def _make_score(self, level, **overrides):
+        data = {
+            'level': level,
+            'session_key': 'test-clean-metadata',
+            'mobile_phase': {'start_b': 5, 'end_b': 95},
+            'column_config': {'chemistry': 'C18'},
+            'operation_config': {'flow_rate_ml_min': 1.0},
+            'total_run_time': 25.0,
+            'max_pressure_bar': 120.0,
+            'min_resolution': 1.5,
+            'score': 300.0,
+            'is_successful': True,
+            'overpressure': False,
+        }
+        data.update(overrides)
+        return UserScore(**data)
+
+    def test_out_of_bounds_column_dimension_rejected(self, db, sample_level):
+        score = self._make_score(
+            sample_level,
+            column_config={'chemistry': 'C18', 'length_mm': 20},
+        )
+        with pytest.raises(ValidationError) as exc_info:
+            score.full_clean()
+        assert 'column_config' in exc_info.value.message_dict
+
+    def test_partial_legacy_metadata_is_valid(self, db, sample_level):
+        score = self._make_score(
+            sample_level,
+            mobile_phase={'start_b': 5, 'end_b': 95},
+            column_config={'chemistry': 'C18'},
+            operation_config={'flow_rate_ml_min': 1.0},
+        )
+        score.full_clean()
+
+    def test_arbitrary_in_bounds_column_dimensions_are_valid(
+        self, db, sample_level
+    ):
+        score = self._make_score(
+            sample_level,
+            column_config={
+                'chemistry': 'C18',
+                'length_mm': 137.5,
+                'id_mm': 2.7,
+                'particle_size_um': 3.4,
+            },
+        )
+        score.full_clean()
+
+    def test_unavailable_level_chemistry_rejected(self, db, sample_level):
+        score = self._make_score(
+            sample_level,
+            column_config={'chemistry': 'C8'},
+        )
+        with pytest.raises(ValidationError) as exc_info:
+            score.full_clean()
+        assert 'column_config' in exc_info.value.message_dict
+
+    def test_unknown_column_chemistry_rejected(self, db, sample_level):
+        score = self._make_score(
+            sample_level,
+            column_config={'chemistry': 'Unobtainium'},
+        )
+        with pytest.raises(ValidationError) as exc_info:
+            score.full_clean()
+        assert 'column_config' in exc_info.value.message_dict
+
+    def test_mobile_phase_bounds_and_ordering_rejected(
+        self, db, sample_level
+    ):
+        score = self._make_score(
+            sample_level,
+            mobile_phase={'start_b': 60, 'end_b': 50},
+        )
+        with pytest.raises(ValidationError) as exc_info:
+            score.full_clean()
+        assert 'mobile_phase' in exc_info.value.message_dict
+
+    def test_silica_ph_rule_applies_to_stored_metadata(
+        self, db, sample_level
+    ):
+        score = self._make_score(
+            sample_level,
+            mobile_phase={'ph': 8.0},
+            column_config={'chemistry': 'C18'},
+        )
+        with pytest.raises(ValidationError) as exc_info:
+            score.full_clean()
+        assert 'mobile_phase' in exc_info.value.message_dict
+
+    def test_operation_bounds_rejected(self, db, sample_level):
+        score = self._make_score(
+            sample_level,
+            operation_config={'temperature_c': 100},
+        )
+        with pytest.raises(ValidationError) as exc_info:
+            score.full_clean()
+        assert 'operation_config' in exc_info.value.message_dict
+
+    def test_non_object_metadata_rejected(self, db, sample_level):
+        score = self._make_score(
+            sample_level,
+            operation_config=['not', 'an', 'object'],
+        )
+        with pytest.raises(ValidationError) as exc_info:
+            score.full_clean()
+        assert 'operation_config' in exc_info.value.message_dict
