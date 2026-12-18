@@ -271,7 +271,11 @@ def _workflow_lints_both_templates(text):
     """
     if "cfn-lint" not in text:
         return False
-    run_lines = re.findall(r"^[ \t]*run:[ \t]*(cfn-lint .*)$", text, re.MULTILINE)
+    run_lines = re.findall(
+        r"^[ \t]*run:[ \t]*uv run --locked cfn-lint (.*)$",
+        text,
+        re.MULTILINE,
+    )
     if not run_lines:
         return False
     return any(
@@ -582,8 +586,8 @@ class EdgeStackContractNegativeTests(SimpleTestCase):
         workflow = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
         mutated = self._mutate(
             workflow,
-            "run: cfn-lint template.yaml edge-template.yaml",
-            "run: cfn-lint template.yaml",
+            "run: uv run --locked cfn-lint template.yaml edge-template.yaml",
+            "run: uv run --locked cfn-lint template.yaml",
         )
         self.assertFalse(
             _workflow_lints_both_templates(mutated),
