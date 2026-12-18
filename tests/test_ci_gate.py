@@ -25,6 +25,14 @@ from pathlib import Path
 import yaml
 from django.test import SimpleTestCase
 
+from tests.uv_guard_shared import (
+    DEPLOY_SYNC_COMMAND,
+    PIP_INSTALL_RE,
+    SETUP_UV_ACTION,
+    UV_VERSION,
+    pinned_uv_step_indices,
+)
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CI_SETTINGS = REPO_ROOT / "config" / "settings" / "ci.py"
 TEMPLATE = REPO_ROOT / "template.yaml"
@@ -58,8 +66,6 @@ TY_PIN = "ty==1.5.0"
 DJANGO_STUBS_PIN = "django-stubs==6.1.3"
 PRECOMMIT_PIN = "pre-commit==4.7.0"
 PYTEST_COV_PIN = "pytest-cov==6.1.1"
-UV_VERSION = "0.14.0"
-SETUP_UV_ACTION = "astral-sh/setup-uv@v10"
 LAMBDA_BASE_IMAGE = "public.ecr.aws/lambda/python:3.14"
 UV_SOURCE_IMAGE_REPO = "ghcr.io/astral-sh/uv"
 MIGRATED_UV_JOBS = (
@@ -73,7 +79,6 @@ MIGRATED_UV_JOBS = (
 
 # Ticket #109: the deploy job's helper invocations and the auxiliary
 # diagnostic/observation workflows run in the locked non-dev uv environment.
-DEPLOY_SYNC_COMMAND = "uv sync --locked --no-dev"
 DEPLOY_HELPER_COMMAND = "uv run --locked --no-dev python scripts/"
 DEPLOY_HELPER_SCRIPTS = (
     "cloudflare_deploy.py",
@@ -87,9 +92,6 @@ DEPLOY_HELPER_SCRIPTS = (
 )
 LIVE_PROBE_RUN_RE = re.compile(
     r"(?m)^[ \t]*run:[ \t]*python scripts/live_probe\.py[ \t]*$"
-)
-PIP_INSTALL_RE = re.compile(
-    r"(?i)\bpip3?[ \t]+install\b|\bpython3?[ \t]+-m[ \t]+pip\b"
 )
 DIAGNOSE_LOCKED_PYTHON = "uv run --locked --no-dev python -c"
 DIAGNOSE_REQUIRED_MARKERS = (
@@ -349,12 +351,19 @@ def _legacy_dependency_reference_errors(text):
 
 def _generated_requirements_exports(repo_root):
     """Return repository-relative generated requirements export paths."""
+    ignored_dirs = {
+        ".git",
+        ".venv",
+        "__pycache__",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".mypy_cache",
+        ".tox",
+    }
     exports = []
     for dirpath, dirnames, filenames in os.walk(repo_root):
         dirnames[:] = sorted(
-            name
-            for name in dirnames
-            if name not in {".git", ".venv", "__pycache__"}
+            name for name in dirnames if name not in ignored_dirs
         )
         for filename in sorted(filenames):
             lowered = filename.lower()
@@ -373,10 +382,6 @@ def _requirements_cleanup_errors(repo_root):
     if (repo_root / "requirements.txt").exists():
         errors.append("legacy root requirements.txt must be deleted")
     for relative in _generated_requirements_exports(repo_root):
-        if relative == Path("requirements.txt"):
-            continue
-        if relative.parts and relative.parts[0] == "requirements":
-            continue
         errors.append(
             "generated requirements export must not be committed: "
             f"{relative.as_posix()}"
@@ -1642,43 +1647,7 @@ def _diagnose_guard_workflow_errors(workflow_text):
             "diagnose-guard.yml must define the diagnose job steps"
         )
         steps = []
-    indices = {
-        "checkout": None,
-        "setup-python": None,
-        "setup-uv": None,
-        "sync": None,
-    }
-    for index, step in enumerate(steps):
-        if not isinstance(step, dict):
-            continue
-        uses = step.get("uses")
-        run = step.get("run")
-        with_block = step.get("with")
-        if uses == "actions/checkout@v5" and indices["checkout"] is None:
-            indices["checkout"] = index
-        if (
-            uses == "actions/setup-python@v6"
-            and isinstance(with_block, dict)
-            and with_block.get("python-version")
-            == "${{ env.PYTHON_VERSION }}"
-            and indices["setup-python"] is None
-        ):
-            indices["setup-python"] = index
-        if (
-            uses == SETUP_UV_ACTION
-            and isinstance(with_block, dict)
-            and with_block.get("version") == "${{ env.UV_VERSION }}"
-            and with_block.get("enable-cache") is True
-            and with_block.get("cache-dependency-glob") == "uv.lock"
-            and indices["setup-uv"] is None
-        ):
-            indices["setup-uv"] = index
-        if (
-            isinstance(run, str)
-            and run.strip() == DEPLOY_SYNC_COMMAND
-            and indices["sync"] is None
-        ):
-            indices["sync"] = index
+    indices = pinned_uv_step_indices(steps)
     for name, index in indices.items():
         if index is None:
             errors.append(
