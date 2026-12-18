@@ -72,7 +72,9 @@ The following quantities MUST be **strictly non-negative** (≥ 0):
 ### 2.3 Pressure Constraints
 
 - System pressure MUST NOT exceed the column's rated maximum (`max_pressure_bar` from Level).
-- Pressure above 80% of limit triggers a warning; above 100% = overpressure failure.
+- Pressure above 80% of limit incurs a Score penalty.
+- Pressure above 100% of limit = overpressure failure (Score 0, unsuccessful).
+- An unsuccessful Run above 90% of limit displays a near-limit pressure warning.
 
 ### 2.4 Resolution Threshold
 
@@ -225,6 +227,13 @@ Height is clamped to `[10, 10000]` mAU.
 
 ### 3.9 Scoring Formula
 
+Scoring is owned by `simulation/scoring.py` through `evaluate_run()`.
+
+Overpressure takes precedence: if $\Delta P_{\text{max}} > \Delta P_{\text{limit}}$, the
+Score is 0, the Run is unsuccessful, and the message names the peak pressure and
+pressure limit. A non-positive total run time also produces Score 0 and an
+unsuccessful Run, with an invalid-run-time message. Otherwise:
+
 $$\text{Base Score} = \frac{\text{BasePoints}}{t_{\text{total}}}$$
 
 $$\text{Pressure Ratio} = \frac{\Delta P_{\text{max}}}{\Delta P_{\text{limit}}}$$
@@ -234,6 +243,11 @@ $$\text{Pressure Penalty} = \begin{cases} (\text{Pressure Ratio} - 0.8) \cdot \t
 $$\text{Rs Bonus} = \begin{cases} (R_s - 1.5) \cdot \text{BasePoints} \cdot 0.1 & \text{if } R_s \geq 1.5 \\ 0 & \text{otherwise} \end{cases}$$
 
 $$\text{Final Score} = \max(0, \text{Base Score} - \text{Pressure Penalty} + \text{Rs Bonus})$$
+
+The resolution target defaults to 1.5 and may be overridden. Outcome messages
+use excellent separation at $R_s \geq 2.0$, baseline resolution achieved when
+successful below that, a near-limit pressure warning for unsuccessful Runs above
+90% pressure ratio, and insufficient resolution showing the target otherwise.
 
 ---
 

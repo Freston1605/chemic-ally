@@ -33,27 +33,27 @@ from django.urls import reverse
 from rest_framework.test import APIClient
 
 from hplc_simulator.models import LevelProgress, UserScore
-from hplc_simulator.simulation.engine import calculate_score
+from hplc_simulator.simulation.scoring import evaluate_run
 
 
 def server_score(total_run_time, api_level, min_resolution=1.8,
                  max_pressure_bar=120.0):
     """The score the SERVER computes for the fixture's signed metrics.
 
-    Derived by calling ``calculate_score`` with the level's own limits rather
+    Derived by calling ``evaluate_run`` with the level's own limits rather
     than by hand-arithmetic: the formula has a pressure-penalty term and a
     resolution bonus whose thresholds (``pressure_ratio > 0.8``,
     ``min_resolution >= 1.5``) make a hand-written constant a silent lie if the
     scoring model ever changes. The fixture metrics are 120 bar against a
     400 bar limit with Rs 1.8, i.e. NO penalty and a bonus.
     """
-    return calculate_score(
+    return evaluate_run(
         total_run_time=total_run_time,
         min_resolution=min_resolution,
         max_pressure_bar=max_pressure_bar,
         pressure_limit=api_level.max_pressure_bar,
         base_points=api_level.base_points,
-    )[0]
+    ).score
 
 
 @pytest.fixture
@@ -126,16 +126,19 @@ class TestScoreSubmissionEndpoint:
         assert scores.count() == 1
         # The stored score is the SERVER-computed value for these metrics --
         # NOT the client-supplied 8500.0 that rode along in the payload.
-        assert scores.first().score == pytest.approx(
+        score = scores.first()
+        assert score is not None
+        assert score.score == pytest.approx(
             server_score(24.5, api_level)
         )
-        assert scores.first().score != pytest.approx(8500.0)
+        assert score.score != pytest.approx(8500.0)
 
         progress = LevelProgress.objects.filter(
             level=api_level, session_key=session_key
         )
         assert progress.count() == 1
         record = progress.first()
+        assert record is not None
         assert record.attempts == 1
         assert record.completed is True
 
@@ -171,7 +174,9 @@ class TestScoreSubmissionEndpoint:
         )
         # The upsert must not create a second row: unique (level, session_key).
         assert progress.count() == 1
-        assert progress.first().attempts == 2
+        record = progress.first()
+        assert record is not None
+        assert record.attempts == 2
 
     def test_higher_score_raises_best_score(
         self, client, api_level, valid_score_payload, fresh_result_token

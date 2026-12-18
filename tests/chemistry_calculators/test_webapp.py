@@ -28,7 +28,9 @@ settings.SECRET_KEY = "test"
 class CalculatorTests(SimpleTestCase):
     def test_molecular_weight_valid(self):
         calc = MolecularWeightCalculator()
-        self.assertAlmostEqual(calc.calculate("H2O"), 18.015, places=3)
+        result = calc.calculate("H2O")
+        assert result is not None
+        self.assertAlmostEqual(result, 18.015, places=3)
 
     def test_molecular_weight_invalid(self):
         calc = MolecularWeightCalculator()
@@ -106,7 +108,9 @@ class CalculatorTests(SimpleTestCase):
     def test_molecular_weight_with_substance(self):
         calc = MolecularWeightCalculator()
         h2o = Substance.from_formula("H2O")
-        self.assertAlmostEqual(calc.calculate(h2o), 18.015, places=3)
+        result = calc.calculate(h2o)
+        assert result is not None
+        self.assertAlmostEqual(result, 18.015, places=3)
 
 
 class FormTests(SimpleTestCase):
@@ -277,6 +281,7 @@ class ViewTests(TestCase):
         self.assertEqual(response.status_code, 200)
         form = response.context.get("form")
         self.assertIsNotNone(form)
+        assert form is not None
         self.assertFalse(form.is_valid())
         content = response.content.decode()
         self.assertIn("Provide both reactants and products.", content)
@@ -290,6 +295,7 @@ class ViewTests(TestCase):
         self.assertEqual(response.status_code, 200)
         form = response.context.get("form")
         self.assertIsNotNone(form)
+        assert form is not None
         self.assertFalse(form.is_valid())
         content = response.content.decode()
         self.assertIn("Reactant and product must be provided.", content)
@@ -1005,6 +1011,7 @@ class EquilibriaViewTests(TestCase):
         self.assertEqual(response.status_code, 200)
         result = response.context.get("result")
         self.assertIsNotNone(result)
+        assert result is not None
         self.assertTrue(result.get("success", False))
         self.assertIsNotNone(result.get("ph"))
 
@@ -1017,6 +1024,7 @@ class EquilibriaViewTests(TestCase):
         # Should re-render form with errors
         form = response.context.get("form")
         self.assertIsNotNone(form)
+        assert form is not None
         self.assertFalse(form.is_valid())
 
     def test_equilibria_view_rejects_rce_payload(self):
@@ -1043,6 +1051,7 @@ class EquilibriaViewTests(TestCase):
         self.assertEqual(response.status_code, 200)
         form = response.context.get("form")
         self.assertIsNotNone(form)
+        assert form is not None
         self.assertFalse(form.is_valid())
         self.assertIn("reactions", form.errors)
         self.assertFalse(os.path.exists(marker))
@@ -1079,6 +1088,7 @@ class EquilibriaViewTests(TestCase):
         self.assertEqual(response.status_code, 200)
         form = response.context.get("form")
         self.assertIsNotNone(form)
+        assert form is not None
         self.assertFalse(form.is_valid())
         self.assertIn("reactions", form.errors)
         self.assertFalse(os.path.exists(marker))
@@ -1108,6 +1118,7 @@ class EquilibriaViewTests(TestCase):
         self.assertEqual(response.status_code, 200)
         form = response.context.get("form")
         self.assertIsNotNone(form)
+        assert form is not None
         self.assertFalse(form.is_valid())
         self.assertIn(
             "Concentrations data could not be read.",

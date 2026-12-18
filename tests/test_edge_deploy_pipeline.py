@@ -607,7 +607,7 @@ class EdgeDeployPipelineNegativeTests(SimpleTestCase):
 
     def test_verification_not_running_the_script_is_detected(self):
         mutated = self._mutate(
-            "          python scripts/verify_edge.py \\",
+            "          uv run --locked --no-dev python scripts/verify_edge.py \\",
             "          echo 'skipping the association check' \\",
         )
         self.assertFalse(
@@ -638,8 +638,9 @@ class EdgeDeployPipelineNegativeTests(SimpleTestCase):
 
     def test_swallowing_the_verification_is_detected(self):
         mutated = self._mutate(
-            "          python scripts/verify_edge.py \\",
-            "          python scripts/verify_edge.py || true \\",
+            "          uv run --locked --no-dev python scripts/verify_edge.py \\",
+            "          uv run --locked --no-dev python "
+            "scripts/verify_edge.py || true \\",
         )
         self.assertFalse(
             _edge_verification_cannot_be_swallowed(mutated),

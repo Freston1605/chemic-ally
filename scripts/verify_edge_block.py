@@ -56,6 +56,7 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 import boto3
 
@@ -731,7 +732,7 @@ def _run_burst(http_get, site_url, path, requests, rate_per_second, sleep,
         raise RuntimeError("--requests must be at least 1")
     if rate_per_second <= 0:
         raise RuntimeError("--rate must be greater than 0")
-    burst = {
+    burst: dict[str, Any] = {
         "requests_sent": 0,
         "blocked": 0,
         "answered": 0,
