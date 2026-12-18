@@ -26,12 +26,18 @@ ruff check .
 # Type check
 ty check
 
+# Local commit-stage hooks (local-only convenience; CI does not run them)
+pre-commit install
+pre-commit run --all-files
+
 # Tests (CI runs both)
 pytest -v                      # preferred, covers chemistry_calculators + hplc_simulator
 python manage.py test chemistry_calculators   # Django runner, chemistry_calculators only (no HPLC tests)
 
 # CI order: lint (ruff + cfn-lint) / typecheck (ty) → deploy check → pytest → Django tests → security scan → Docker build → SAM deploy
 ```
+
+Pre-commit hooks are a local-only developer convenience: `.pre-commit-config.yaml` defines commit-stage `language: system` hooks that run `ruff check --fix` on staged files and whole-project `ty check` using the pinned tools in your development environment. CI runs the direct pinned `ruff check .` and `ty check` commands and does not execute or validate the hooks.
 
 ## Settings
 
@@ -102,6 +108,7 @@ tests/
 
 - Ruff: config in `pyproject.toml`, targets Python 3.14, max line length 88, selects E/W/F, ignores E203/W503 (Black-compatible)
 - ty: config in `pyproject.toml`, targets Python 3.14, checks apps/chemically/config/scripts/tests/manage.py with the same exclusions as ruff; errors block, warnings remain visible but non-blocking
+- pre-commit: root `.pre-commit-config.yaml` holds local `language: system` commit-stage hooks (`ruff check --fix` on staged files, whole-project `ty check` with `pass_filenames: false`); local-only convenience, not run by CI
 - Python 3.14 in CI
 - Tests use `pytest-django` with Django `TestCase` classes (not pytest-style functions)
 - Session stores substance history and calculator form state

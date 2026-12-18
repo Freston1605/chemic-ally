@@ -9,15 +9,17 @@ pins stay put -- not the runtime behavior of the endpoints themselves
 (covered by test_endpoints_*).
 
 They read tracked files (``requirements/``, ``.github/workflows/deploy.yml``,
-``config/settings/ci.py`` and ``template.yaml``) as plain text/regex, so no
-YAML dependency is introduced. ``SimpleTestCase`` blocks all DB access; these
-checks touch only the filesystem.
+``config/settings/ci.py``, ``.pre-commit-config.yaml`` and ``template.yaml``)
+as plain text/regex or TOML, using PyYAML (an existing development
+dependency) to validate the pre-commit hook config. ``SimpleTestCase``
+blocks all DB access; these checks touch only the filesystem.
 """
 
 import re
 import tomllib
 from pathlib import Path
 
+import yaml
 from django.test import SimpleTestCase
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +31,7 @@ DEPLOY_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "deploy.yml"
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 PYTEST_INI = REPO_ROOT / "pytest.ini"
 FLAKE8_CONFIG = REPO_ROOT / ".flake8"
+PRECOMMIT_CONFIG = REPO_ROOT / ".pre-commit-config.yaml"
 AGENTS_DOC = REPO_ROOT / "AGENTS.md"
 README = REPO_ROOT / "README.md"
 OPS_PLAYBOOK = REPO_ROOT / "OPS_PLAYBOOK.md"
@@ -36,6 +39,10 @@ OPS_PLAYBOOK = REPO_ROOT / "OPS_PLAYBOOK.md"
 RUFF_PIN = "ruff==0.17.8"
 TY_PIN = "ty==1.5.0"
 DJANGO_STUBS_PIN = "django-stubs==6.1.3"
+PRECOMMIT_PIN = "pre-commit==4.7.0"
+LOCAL_ONLY_PRECOMMIT_RE = re.compile(
+    r"(?i)\blocal[- ]only\b[^.\n]*\bconvenience\b"
+)
 STRICT_MODE_CLAIM_RE = re.compile(
     r"(?i)\bstrict[\s-]+mode\b|--strict\b|--error-on-warning\b"
 )
@@ -142,6 +149,12 @@ def _development_requirements_errors(text):
         errors.append(
             "requirements/development.txt must exact-pin django-stubs as "
             f"{DJANGO_STUBS_PIN} (found {stub_lines!r})"
+        )
+    precommit_lines = re.findall(r"(?m)^pre-commit\b.*$", text)
+    if precommit_lines != [PRECOMMIT_PIN]:
+        errors.append(
+            "requirements/development.txt must exact-pin pre-commit as "
+            f"{PRECOMMIT_PIN} (found {precommit_lines!r})"
         )
     for pinned in re.findall(
         r"(?m)^(?:django-stubs|types-[\w.-]+).*$", text
@@ -358,6 +371,127 @@ def _ty_config_errors(pyproject_text):
             "[tool.ty.rules] must not globally ignore all diagnostics"
         )
     return errors
+
+
+def _precommit_config_errors(text):
+    """Return violations of the #102 local pre-commit hook contract."""
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        return [f".pre-commit-config.yaml is not valid YAML: {exc}"]
+    if not isinstance(data, dict):
+        return [".pre-commit-config.yaml must parse to a mapping"]
+    errors = []
+    repos = data.get("repos")
+    if not isinstance(repos, list) or not repos:
+        return errors + [".pre-commit-config.yaml must define repos"]
+    hooks_by_id = {}
+    for repo in repos:
+        if not isinstance(repo, dict):
+            errors.append("each pre-commit repo entry must be a mapping")
+            continue
+        if repo.get("repo") != "local":
+            errors.append(
+                "pre-commit repos must be local (no remote repo downloads)"
+            )
+        if "rev" in repo:
+            errors.append("local pre-commit repos must not declare rev")
+        if "additional_dependencies" in repo:
+            errors.append(
+                "pre-commit repos must not declare additional_dependencies"
+            )
+        hooks = repo.get("hooks")
+        if not isinstance(hooks, list) or not hooks:
+            errors.append("each local pre-commit repo must define hooks")
+            continue
+        for hook in hooks:
+            if not isinstance(hook, dict):
+                errors.append("each pre-commit hook must be a mapping")
+                continue
+            hook_id = hook.get("id")
+            if hook.get("language") != "system":
+                errors.append(
+                    f"pre-commit hook {hook_id!r} must use language: system"
+                )
+            if hook.get("stages") != ["pre-commit"]:
+                errors.append(
+                    f"pre-commit hook {hook_id!r} must run on the "
+                    "pre-commit (commit) stage only"
+                )
+            if "additional_dependencies" in hook:
+                errors.append(
+                    f"pre-commit hook {hook_id!r} must not declare "
+                    "additional_dependencies"
+                )
+            if not isinstance(hook_id, str) or hook_id in hooks_by_id:
+                errors.append(
+                    f"pre-commit hook id {hook_id!r} must be unique"
+                )
+                continue
+            hooks_by_id[hook_id] = hook
+    expected_ids = {"ruff-check-fix", "ty-check"}
+    if set(hooks_by_id) != expected_ids:
+        errors.append(
+            "pre-commit hooks must be exactly ruff-check-fix and ty-check "
+            f"(found {sorted(hooks_by_id)})"
+        )
+    ruff_hook = hooks_by_id.get("ruff-check-fix")
+    if ruff_hook is not None:
+        entry = str(ruff_hook.get("entry", "")).split()
+        if entry != ["ruff", "check", "--fix"]:
+            errors.append("ruff-check-fix entry must run 'ruff check --fix'")
+        if ruff_hook.get("pass_filenames") is False:
+            errors.append(
+                "ruff-check-fix must receive staged filenames "
+                "(pass_filenames cannot be false)"
+            )
+        ruff_exclude = ruff_hook.get("exclude")
+        if not isinstance(ruff_exclude, str) or "migrations" not in ruff_exclude:
+            errors.append(
+                "ruff-check-fix must exclude Django migrations to match "
+                "[tool.ruff] for explicitly passed staged filenames"
+            )
+    ty_hook = hooks_by_id.get("ty-check")
+    if ty_hook is not None:
+        entry = str(ty_hook.get("entry", "")).split()
+        if entry != ["ty", "check"]:
+            errors.append("ty-check entry must run 'ty check'")
+        if ty_hook.get("pass_filenames") is not False:
+            errors.append(
+                "ty-check must run whole-project 'ty check' with "
+                "pass_filenames: false"
+            )
+    return errors
+
+
+def _precommit_doc_errors(text):
+    """Return violations of the #102 local pre-commit documentation contract."""
+    errors = []
+    if "pre-commit install" not in text:
+        errors.append("documentation must include 'pre-commit install'")
+    if "pre-commit run --all-files" not in text:
+        errors.append(
+            "documentation must include 'pre-commit run --all-files'"
+        )
+    if not LOCAL_ONLY_PRECOMMIT_RE.search(text):
+        errors.append(
+            "documentation must explain that pre-commit hooks are a "
+            "local-only convenience"
+        )
+    if "ruff check ." not in text:
+        errors.append("documentation must retain 'ruff check .'")
+    if "ty check" not in text:
+        errors.append("documentation must retain 'ty check'")
+    return errors
+
+
+def _precommit_workflow_errors(workflow_text):
+    """Return violations of the #102 local-only pre-commit CI boundary."""
+    if re.search(r"(?i)pre-commit", workflow_text):
+        return [
+            "deploy.yml must not execute or validate pre-commit hooks"
+        ]
+    return []
 
 
 def _agents_doc_errors(text):
@@ -1189,3 +1323,181 @@ class RuffLintGateNegativeTests(SimpleTestCase):
         mutated = text.replace(ci_line, ci_line.replace("ruff", "lint"))
         self.assertNotEqual(mutated, text)
         self.assertTrue(_agents_doc_errors(mutated))
+
+
+class PreCommitHooksGuardTests(SimpleTestCase):
+    """#102: local-only commit-stage pre-commit hooks for ruff and ty.
+
+    The framework is exact-pinned in developer requirements, the root hook
+    configuration is valid YAML with local system hooks resolving tool
+    versions from the developer environment, and CI keeps running the direct
+    pinned commands without executing or validating hooks.
+    """
+
+    def test_development_requirements_pin_precommit_exactly(self):
+        text = DEVELOPMENT_REQUIREMENTS.read_text(encoding="utf-8")
+        self.assertEqual(_development_requirements_errors(text), [])
+
+    def test_precommit_config_exists_and_is_valid_yaml(self):
+        self.assertTrue(
+            PRECOMMIT_CONFIG.is_file(),
+            ".pre-commit-config.yaml must be committed at the repo root.",
+        )
+        text = PRECOMMIT_CONFIG.read_text(encoding="utf-8")
+        parsed = yaml.safe_load(text)
+        self.assertIsInstance(parsed, dict)
+        self.assertEqual(_precommit_config_errors(text), [])
+
+    def test_ci_workflow_does_not_run_or_validate_precommit(self):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(_precommit_workflow_errors(text), [])
+
+    def test_docs_document_precommit_commands_and_local_only_role(self):
+        for doc in (AGENTS_DOC, README, OPS_PLAYBOOK):
+            with self.subTest(doc=doc.name):
+                text = doc.read_text(encoding="utf-8")
+                self.assertEqual(
+                    _precommit_doc_errors(text),
+                    [],
+                    f"{doc.name} must document the local pre-commit hooks.",
+                )
+
+
+class PreCommitHooksNegativeTests(SimpleTestCase):
+    """Mutation negatives prove the #102 pre-commit guards are not vacuous."""
+
+    def test_loose_or_drifted_precommit_pin_is_rejected(self):
+        text = DEVELOPMENT_REQUIREMENTS.read_text(encoding="utf-8")
+        for mutated_pin in ("pre-commit>=4.7.0", "pre-commit==4.7.1"):
+            with self.subTest(pin=mutated_pin):
+                mutated = text.replace(PRECOMMIT_PIN, mutated_pin)
+                self.assertNotEqual(mutated, text)
+                self.assertTrue(_development_requirements_errors(mutated))
+
+    def test_invalid_yaml_config_is_rejected(self):
+        self.assertIn(
+            "repos:",
+            PRECOMMIT_CONFIG.read_text(encoding="utf-8"),
+        )
+        mutated = "repos: [\n  - repo: local\n"
+        self.assertTrue(_precommit_config_errors(mutated))
+
+    def test_config_mutations_are_detected(self):
+        text = PRECOMMIT_CONFIG.read_text(encoding="utf-8")
+        mutations = (
+            (
+                "remote-repo",
+                "repo: local",
+                "repo: https://example.com/hooks",
+            ),
+            (
+                "rev-download",
+                "repo: local\n",
+                "repo: local\n    rev: v1.0.0\n",
+            ),
+            (
+                "repo-additional-dependencies",
+                "repo: local\n",
+                "repo: local\n    additional_dependencies: [ruff]\n",
+            ),
+            (
+                "hook-additional-dependencies",
+                "        language: system\n",
+                "        language: system\n"
+                "        additional_dependencies: [ruff]\n",
+            ),
+            (
+                "non-system-language",
+                "        language: system",
+                "        language: python",
+            ),
+            (
+                "wrong-stage",
+                "stages: [pre-commit]",
+                "stages: [pre-push]",
+            ),
+            (
+                "ruff-missing-fix",
+                "entry: ruff check --fix",
+                "entry: ruff check",
+            ),
+            (
+                "ruff-extra-args",
+                "entry: ruff check --fix",
+                "entry: ruff check --fix --exit-zero",
+            ),
+            (
+                "ruff-no-filenames",
+                "pass_filenames: true",
+                "pass_filenames: false",
+            ),
+            (
+                "ruff-migrations-not-excluded",
+                "exclude: '(^|/)migrations/'",
+                "exclude: '^nothing$'",
+            ),
+            (
+                "ty-wrong-command",
+                "entry: ty check",
+                "entry: ty check --fix",
+            ),
+            (
+                "ty-pass-filenames",
+                "pass_filenames: false",
+                "pass_filenames: true",
+            ),
+            (
+                "missing-ty-hook",
+                "- id: ty-check",
+                "- id: not-ty-check",
+            ),
+        )
+        for label, old, new in mutations:
+            with self.subTest(mutation=label):
+                self.assertIn(old, text)
+                mutated = text.replace(old, new, 1)
+                self.assertNotEqual(mutated, text)
+                self.assertTrue(
+                    _precommit_config_errors(mutated),
+                    f"pre-commit config guard missed mutation: {label}",
+                )
+
+    def test_workflow_precommit_reference_is_rejected(self):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        mutated = text.replace(
+            "run: ruff check .",
+            "run: pre-commit run --all-files\n"
+            "      - name: Lint (ruff)\n"
+            "        run: ruff check .",
+            1,
+        )
+        self.assertNotEqual(mutated, text)
+        self.assertTrue(_precommit_workflow_errors(mutated))
+
+    def test_docs_mutations_are_detected(self):
+        mutations = (
+            (
+                "missing-install",
+                "pre-commit install",
+                "git hook install",
+            ),
+            (
+                "missing-run-all-files",
+                "pre-commit run --all-files",
+                "pre-commit run",
+            ),
+            ("not-local-only", "local-only", "remote"),
+            ("missing-ruff-command", "ruff check .", "lint ."),
+            ("missing-ty-command", "ty check", "mypy ."),
+        )
+        for doc in (AGENTS_DOC, README, OPS_PLAYBOOK):
+            text = doc.read_text(encoding="utf-8")
+            for label, old, new in mutations:
+                with self.subTest(doc=doc.name, mutation=label):
+                    self.assertIn(old, text)
+                    mutated = text.replace(old, new)
+                    self.assertNotEqual(mutated, text)
+                    self.assertTrue(
+                        _precommit_doc_errors(mutated),
+                        f"{doc.name} docs guard missed mutation: {label}",
+                    )

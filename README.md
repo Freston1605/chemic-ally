@@ -202,3 +202,15 @@ A basic AWS deployment follows the same steps as local setup but using environme
 ## Continuous Integration
 
 Automated checks run via GitHub Actions in `.github/workflows/deploy.yml` on pushes to `main` and pull requests. On Python 3.14, the lint job runs `ruff check .` and `cfn-lint` over the CloudFormation templates, the typecheck job runs `ty check`, and the test job runs the Django deploy checks and pytest suite.
+
+### Local pre-commit hooks
+
+The repository ships local commit-stage hooks for ruff and ty in `.pre-commit-config.yaml`. They are a local-only developer convenience: CI keeps running the direct pinned `ruff check .` and `ty check` commands and does not execute or validate the hooks. Hook tool versions come from your development environment (`language: system`), matching the exact pins in `requirements/development.txt`.
+
+```bash
+pre-commit install          # install the commit-stage git hooks once
+pre-commit run --all-files  # run hooks across the whole repository
+
+ruff check .                # direct lint command (same as CI)
+ty check                    # direct type-check command (same as CI)
+```
