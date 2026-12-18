@@ -1,7 +1,9 @@
 import logging
 
 from abc import ABC, abstractmethod
+from typing import Any, Iterable, cast
 
+from django import forms
 from django.contrib import messages
 from django.http import HttpResponse
 from django.views.generic import TemplateView
@@ -14,7 +16,6 @@ from .calculations.base import (
     ReactionBalancer,
 )
 from .calculations.equilibria import EquilibriaCalculator
-from .calculations.units import Q_
 from .forms import (
     ChemicalReactionForm,
     EquilibriumSystemForm,
@@ -22,6 +23,12 @@ from .forms import (
     SolutionForm,
 )
 from .utils import add_previous_substances
+
+
+def _field_choices(field: forms.Field) -> dict[Any, str]:
+    """Return a ChoiceField's choices as a value-to-label mapping."""
+    choices = cast(forms.ChoiceField, field).choices
+    return dict(cast(Iterable[tuple[Any, str]], choices))
 
 
 class LandingPage(TemplateView):
@@ -85,7 +92,7 @@ class BaseCalculateView(FormView, ABC):
         return self.render_to_response(self.get_context_data(form=form, result=result))
 
     @abstractmethod
-    def process_calculation(self, form: form_class) -> dict:
+    def process_calculation(self, form: Any) -> dict:
         """
         Abstract method to be implemented by subclasses for custom logic.
 
@@ -308,15 +315,10 @@ class CalculateDilutionView(BaseCalculateView):
             solute_formula = cd.get("solute")
 
             unit_map = {
-                "c1": cd.get("c1_unit"),
-                "v1": cd.get("v1_unit"),
-                "c2": cd.get("c2_unit"),
-                "v2": cd.get("v2_unit"),
-            }
-            quantity_map = {
-                k: Q_(cd[k], unit_map[k])
-                for k in ["c1", "v1", "c2", "v2"]
-                if cd.get(k) is not None
+                "c1": cd["c1_unit"],
+                "v1": cd["v1_unit"],
+                "c2": cd["c2_unit"],
+                "v2": cd["v2_unit"],
             }
 
             missing_prop = next(
@@ -325,13 +327,13 @@ class CalculateDilutionView(BaseCalculateView):
 
             calculator = DilutionCalculator()
             result = calculator.calculate(
-                c1=quantity_map.get("c1"),
+                c1=cd.get("c1"),
                 c1_unit=unit_map["c1"],
-                v1=quantity_map.get("v1"),
+                v1=cd.get("v1"),
                 v1_unit=unit_map["v1"],
-                c2=quantity_map.get("c2"),
+                c2=cd.get("c2"),
                 c2_unit=unit_map["c2"],
-                v2=quantity_map.get("v2"),
+                v2=cd.get("v2"),
                 v2_unit=unit_map["v2"],
                 molecular_weight=molecular_weight,
                 solute_formula=solute_formula,
@@ -346,10 +348,10 @@ class CalculateDilutionView(BaseCalculateView):
 
             missing_value = result["missing_value"]
             unit_label_map = {
-                "c1": dict(form.fields["c1_unit"].choices)[unit_map["c1"]],
-                "v1": dict(form.fields["v1_unit"].choices)[unit_map["v1"]],
-                "c2": dict(form.fields["c2_unit"].choices)[unit_map["c2"]],
-                "v2": dict(form.fields["v2_unit"].choices)[unit_map["v2"]],
+                "c1": _field_choices(form.fields["c1_unit"])[unit_map["c1"]],
+                "v1": _field_choices(form.fields["v1_unit"])[unit_map["v1"]],
+                "c2": _field_choices(form.fields["c2_unit"])[unit_map["c2"]],
+                "v2": _field_choices(form.fields["v2_unit"])[unit_map["v2"]],
             }
             display_unit = unit_label_map[missing_prop]
 

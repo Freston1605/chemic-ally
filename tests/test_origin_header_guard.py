@@ -425,6 +425,7 @@ class OriginHeaderGuardDisabledTests(SimpleTestCase):
             match,
             "config/settings/base.py must define ORIGIN_HEADER_SECRET.",
         )
+        assert match is not None
         self.assertIn(
             '""',
             match.group(1),

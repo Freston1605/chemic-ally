@@ -53,6 +53,7 @@ import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import yaml
 from django.core.exceptions import ImproperlyConfigured
@@ -733,7 +734,7 @@ def review(
     entries = analyse_paths(paths, prefixes, budgets, edge_rate)
 
     traffic = observed_traffic(record)
-    findings = []
+    findings: list[dict[str, Any]] = []
 
     for entry in entries:
         if entry["unbounded"]:
@@ -810,7 +811,7 @@ def review(
             }
         )
 
-    retune_reasons = [
+    retune_reasons: list[str] = [
         finding["message"]
         for finding in findings
         if finding["level"] == "error"

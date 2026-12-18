@@ -15,3 +15,25 @@ preview = true
 explicit-preview-rules = true
 select = ["E", "W", "F"]
 ignore = ["E203", "W503"]
+
+[tool.ty.environment]
+python-version = "3.14"
+# Mirror Django's sys.path entries (config/settings/base.py adds apps/ and
+# chemically/) so first-party imports resolve for app, config, script, and
+# test modules.
+root = [".", "apps", "chemically"]
+
+[tool.ty.src]
+exclude = [
+    ".git",
+    "__pycache__",
+    "*/migrations/*",
+    # ty's glob syntax needs '**' to span nested package directories.
+    "**/migrations/**",
+    ".venv",
+]
+
+[tool.ty.terminal]
+# Errors remain blocking; warning-level diagnostics stay visible without
+# failing the gate (ty defaults error-on-warning to true).
+error-on-warning = false

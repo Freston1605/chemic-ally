@@ -14,7 +14,8 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings.production")
 
 application = get_asgi_application()
 
-_mangum = Mangum(application, lifespan="off")
+# ASGIHandler is an ASGI callable; Mangum's stub alias is narrower.
+_mangum = Mangum(application, lifespan="off")  # ty: ignore[invalid-argument-type]
 
 
 def handler(event, context):

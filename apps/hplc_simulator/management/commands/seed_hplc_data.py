@@ -1,3 +1,5 @@
+from typing import Any
+
 from django.core.management.base import BaseCommand
 from hplc_simulator.models import Analyte, Level
 
@@ -189,7 +191,7 @@ class Command(BaseCommand):
         return created
 
     def _create_levels(self, analytes):
-        levels = [
+        levels: list[dict[str, Any]] = [
             {
                 'name': 'Painkiller Analysis',
                 'slug': 'painkiller-analysis',

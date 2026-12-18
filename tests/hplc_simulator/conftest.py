@@ -286,11 +286,13 @@ def fresh_result_token(api_level):
         # verifies inside ``SCORE_TOKEN_MAX_AGE_SECONDS``.
         offset = counter['n']
         real_time = time.time
-        django.core.signing.time.time = lambda: real_time() + offset
+        django.core.signing.time.time = (  # ty: ignore[missing-attribute]
+            lambda: real_time() + offset
+        )
         try:
             return sign_result_token(payload)
         finally:
-            django.core.signing.time.time = real_time
+            django.core.signing.time.time = real_time  # ty: ignore[missing-attribute]
 
     return _make
 

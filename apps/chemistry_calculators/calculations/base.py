@@ -3,7 +3,7 @@
 # Each calculation type implements a ``calculate`` method with unified handling
 # of chempy objects.
 
-from typing import Any, Dict, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, Optional, Tuple, Union
 
 from chempy import Substance, balance_stoichiometry
 from .units import Q_
@@ -71,7 +71,7 @@ class ReactionBalancer(CalculationBase):
     output_spec = {"reactants_balanced": dict, "products_balanced": dict}
 
     def calculate(
-        self, reactants: list, products: list
+        self, reactants: Iterable[str], products: Iterable[str]
     ) -> Tuple[Dict[str, int], Dict[str, int]]:
         """Balance a reaction, raising ``ReactionBalanceError`` on failure.
 

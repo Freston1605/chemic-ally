@@ -106,6 +106,8 @@ class ChemicalReactionForm(forms.Form):
             dict: A dictionary containing the cleaned and parsed data.
         """
         cleaned_data = super().clean()
+        if cleaned_data is None:
+            return cleaned_data
         reactant = cleaned_data.get("reactant")
         product = cleaned_data.get("product")
 
@@ -271,6 +273,8 @@ class EquilibriumSystemForm(forms.Form):
 
     def clean(self):
         cleaned_data = super().clean()
+        if cleaned_data is None:
+            return cleaned_data
         reactions = cleaned_data.get("reactions")
 
         if reactions:
@@ -490,6 +494,8 @@ class SolutionForm(forms.Form):
     def clean(self):
         """Validate dilution form fields."""
         cleaned_data = super().clean()
+        if cleaned_data is None:
+            return cleaned_data
         c1 = cleaned_data.get("c1")
         v1 = cleaned_data.get("v1")
         c2 = cleaned_data.get("c2")

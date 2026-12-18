@@ -126,16 +126,19 @@ class TestScoreSubmissionEndpoint:
         assert scores.count() == 1
         # The stored score is the SERVER-computed value for these metrics --
         # NOT the client-supplied 8500.0 that rode along in the payload.
-        assert scores.first().score == pytest.approx(
+        score = scores.first()
+        assert score is not None
+        assert score.score == pytest.approx(
             server_score(24.5, api_level)
         )
-        assert scores.first().score != pytest.approx(8500.0)
+        assert score.score != pytest.approx(8500.0)
 
         progress = LevelProgress.objects.filter(
             level=api_level, session_key=session_key
         )
         assert progress.count() == 1
         record = progress.first()
+        assert record is not None
         assert record.attempts == 1
         assert record.completed is True
 
@@ -171,7 +174,9 @@ class TestScoreSubmissionEndpoint:
         )
         # The upsert must not create a second row: unique (level, session_key).
         assert progress.count() == 1
-        assert progress.first().attempts == 2
+        record = progress.first()
+        assert record is not None
+        assert record.attempts == 2
 
     def test_higher_score_raises_best_score(
         self, client, api_level, valid_score_payload, fresh_result_token

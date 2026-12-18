@@ -1,5 +1,7 @@
 import logging
 
+from typing import Any
+
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError
 from django.shortcuts import get_object_or_404
@@ -283,7 +285,7 @@ class ScoreSubmissionView(APIView):
         # client believes it rendered. The signed value is authoritative, and
         # a disagreement means the client is submitting against the wrong
         # level -- refuse rather than silently scoring the signed one.
-        raw_level_id = None
+        raw_level_id: Any = None
         if isinstance(request.data, dict):
             raw_level_id = request.data.get('level_id')
         try:
