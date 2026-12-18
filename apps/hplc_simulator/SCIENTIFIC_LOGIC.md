@@ -16,7 +16,7 @@
 ### 1.2 Column (Stationary Phase)
 
 - **Column chemistry codes:** `C18`, `C8`, `C4` (reversed-phase alkyl), `Phenyl` (phenyl-hexyl) are fully modeled. `HILIC` and `NP` (normal phase) are placeholder labels only — the LSS model is calibrated for reversed-phase retention.
-- **Column dimensions:** Length 50–250 mm, ID 2.1–4.6 mm, particle size 1.8–5.0 µm. These are commercially available values.
+- **Column dimensions:** Length 50–250 mm, ID 2.1–4.6 mm, particle size 1.8–5.0 µm. Any finite value inside these bounds is valid; the bounds reflect commercially available values and the simulation uses the continuous physical formulas. Standard column sizes (length 50/100/150/250 mm, ID 2.1/3.0/4.6 mm, particle size 1.8/3.0/5.0 µm) are optional browser snapping targets, not server restrictions.
 - **Column porosity (ε):** Fixed at 0.7 for packed columns. This is the total porosity (interparticle + intraparticle).
 
 ### 1.3 Analytes
