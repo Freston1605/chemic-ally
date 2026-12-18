@@ -10,6 +10,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from . import contract_errors
 from . import parameter_contract as contract
 from .models import Level, UserScore, LevelProgress
 from .run_recording import (
@@ -125,7 +126,7 @@ class SimulateView(APIView):
         )
         if issues:
             return Response(
-                {'errors': contract.errors_from_issues(issues)},
+                {'errors': contract_errors.errors_from_issues(issues)},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 

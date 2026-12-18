@@ -8,20 +8,60 @@ stored-metadata validation.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from .numeric_values import is_finite_number
 
-_FLOW_RATE_MIN_VALUE = ('flow_rate_ml_min', 'min_value')
 
-LEGACY_OPERATION_MESSAGES: Mapping[tuple[str, str], str] = {
-    _FLOW_RATE_MIN_VALUE: 'Flow rate must be strictly positive',
-    ('temperature_c', 'min_value'): 'Temperature must be 20-80 C',
-    ('temperature_c', 'max_value'): 'Temperature must be 20-80 C',
-    ('injection_volume_ul', 'min_value'): 'Injection volume must be 1-100 uL',
-    ('injection_volume_ul', 'max_value'): 'Injection volume must be 1-100 uL',
-}
+@dataclass(frozen=True)
+class LegacyOperationMessageRule:
+    """One historical stored-metadata message for a field/code pair."""
+
+    field: str
+    code: str
+    message: str
+    applies: Callable[[Any], bool] | None = None
+
+    def matches(self, field: str, code: str, value: Any) -> bool:
+        if self.field != field or self.code != code:
+            return False
+        return self.applies is None or self.applies(value)
+
+
+def _is_non_positive_number(value: Any) -> bool:
+    return is_finite_number(value) and value <= 0
+
+
+LEGACY_OPERATION_MESSAGE_RULES: tuple[LegacyOperationMessageRule, ...] = (
+    LegacyOperationMessageRule(
+        field='flow_rate_ml_min',
+        code='min_value',
+        message='Flow rate must be strictly positive',
+        applies=_is_non_positive_number,
+    ),
+    LegacyOperationMessageRule(
+        field='temperature_c',
+        code='min_value',
+        message='Temperature must be 20-80 C',
+    ),
+    LegacyOperationMessageRule(
+        field='temperature_c',
+        code='max_value',
+        message='Temperature must be 20-80 C',
+    ),
+    LegacyOperationMessageRule(
+        field='injection_volume_ul',
+        code='min_value',
+        message='Injection volume must be 1-100 uL',
+    ),
+    LegacyOperationMessageRule(
+        field='injection_volume_ul',
+        code='max_value',
+        message='Injection volume must be 1-100 uL',
+    ),
+)
 
 
 def legacy_operation_message(
@@ -29,13 +69,8 @@ def legacy_operation_message(
     code: str,
     value: Any,
 ) -> str | None:
-    """Return the historical stored-metadata message when it applies."""
-    key = (field, code)
-    message = LEGACY_OPERATION_MESSAGES.get(key)
-    if message is None:
-        return None
-    if key == _FLOW_RATE_MIN_VALUE and not (
-        is_finite_number(value) and value <= 0
-    ):
-        return None
-    return message
+    """Return the historical stored-metadata message when a rule applies."""
+    for rule in LEGACY_OPERATION_MESSAGE_RULES:
+        if rule.matches(field, code, value):
+            return rule.message
+    return None

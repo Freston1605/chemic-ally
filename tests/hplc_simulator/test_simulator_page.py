@@ -116,6 +116,23 @@ class TestSimulatorPageParameterContract(SimpleTestCase):
             'C18', 'C8', 'C4', 'Phenyl',
         ]
         assert contract['rules']['end_b_min_start_b'] is True
+        assert contract['rules']['messages'] == {
+            'invalid_number': 'A valid number is required.',
+            'bound_range': '{label} must be {min}-{max}',
+            'end_b_before_start_b': 'End B% must be >= Start B%',
+            'unsupported_chemistry': (
+                'Unsupported column chemistry {chemistry}'
+            ),
+            'unavailable_chemistry': (
+                'Column chemistry {chemistry} is not available for this level'
+            ),
+            'silica_ph_exceeded': (
+                'pH {ph} may damage {chemistry} silica columns'
+            ),
+            'pressure_warning': (
+                'Estimated pressure {pressure} bar exceeds {limit} bar limit'
+            ),
+        }
 
     def test_snap_checkbox_is_labelled_and_checked_by_default(self):
         response = Client().get(_simulator_url())

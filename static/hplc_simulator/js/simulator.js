@@ -138,6 +138,14 @@ function parseFiniteNumber(rawValue) {
     return Number.isFinite(numeric) ? numeric : null;
 }
 
+function formatContractMessage(template, values) {
+    return template.replace(/\{(\w+)\}/g, (match, key) => (
+        Object.prototype.hasOwnProperty.call(values, key)
+            ? String(values[key])
+            : match
+    ));
+}
+
 function hplcSimulator() {
     const parameterContract = loadBrowserContract();
     return {
@@ -360,6 +368,10 @@ function hplcSimulator() {
             const contract = this.parameterContract;
             const bounds = contract.bounds;
             const rules = contract.rules;
+            const messages = rules.messages;
+
+            const formatMessage = (key, values) =>
+                formatContractMessage(messages[key], values);
 
             const validateBound = (key, group, boundKey, label) => {
                 const { min, max } = bounds[group][boundKey];
@@ -368,11 +380,15 @@ function hplcSimulator() {
                     typeof value !== 'number' ||
                     !Number.isFinite(value)
                 ) {
-                    errors[key] = 'A valid number is required.';
+                    errors[key] = messages.invalid_number;
                     return;
                 }
                 if (value < min || value > max) {
-                    errors[key] = `${label} must be ${min}-${max}`;
+                    errors[key] = formatMessage('bound_range', {
+                        label,
+                        min,
+                        max,
+                    });
                 }
             };
 
@@ -395,18 +411,21 @@ function hplcSimulator() {
                 isFiniteNumber(p.end_b) &&
                 p.end_b < p.start_b
             ) {
-                errors.end_b = 'End B% must be >= Start B%';
+                errors.end_b = messages.end_b_before_start_b;
             }
 
             if (!rules.supported_chemistries.includes(p.column_chemistry)) {
-                errors.column_chemistry =
-                    `Unsupported column chemistry ${p.column_chemistry}`;
+                errors.column_chemistry = formatMessage(
+                    'unsupported_chemistry',
+                    { chemistry: p.column_chemistry },
+                );
             } else if (
                 !this.availableColumns.includes(p.column_chemistry)
             ) {
-                errors.column_chemistry =
-                    `Column chemistry ${p.column_chemistry} ` +
-                    'is not available for this level';
+                errors.column_chemistry = formatMessage(
+                    'unavailable_chemistry',
+                    { chemistry: p.column_chemistry },
+                );
             }
 
             if (
@@ -414,9 +433,10 @@ function hplcSimulator() {
                 rules.silica_chemistries.includes(p.column_chemistry) &&
                 p.ph > rules.silica_ph_max
             ) {
-                errors.ph =
-                    `pH ${p.ph} may damage ` +
-                    `${p.column_chemistry} silica columns`;
+                errors.ph = formatMessage('silica_ph_exceeded', {
+                    ph: p.ph,
+                    chemistry: p.column_chemistry,
+                });
             }
 
             if (
@@ -429,9 +449,13 @@ function hplcSimulator() {
                     Number.isFinite(estPressure) &&
                     estPressure > limit
                 ) {
-                    errors.pressure_warning =
-                        `Estimated pressure ${estPressure.toFixed(0)} bar ` +
-                        `exceeds ${limit} bar limit`;
+                    errors.pressure_warning = formatMessage(
+                        'pressure_warning',
+                        {
+                            pressure: estPressure.toFixed(0),
+                            limit,
+                        },
+                    );
                 }
             }
 
