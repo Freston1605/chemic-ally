@@ -34,11 +34,16 @@ function loadBrowserContract() {
     return JSON.parse(element.textContent);
 }
 
+function filterSupportedColumns(columns, supportedColumns) {
+    return columns.filter((col) => supportedColumns.includes(col));
+}
+
 function buildContractParams(contract, availableColumns) {
     const defaults = contract.defaults;
     const supportedColumns = contract.rules.supported_chemistries;
-    const usableColumns = availableColumns.filter((col) =>
-        supportedColumns.includes(col),
+    const usableColumns = filterSupportedColumns(
+        availableColumns,
+        supportedColumns,
     );
     const defaultChemistry = defaults.column.chemistry;
     const chemistry = usableColumns.includes(defaultChemistry)
@@ -126,8 +131,9 @@ function hplcSimulator() {
                     this.level.constraints.available_columns || [];
                 const supported =
                     this.parameterContract.rules.supported_chemistries;
-                this.availableColumns = levelColumns.filter((col) =>
-                    supported.includes(col),
+                this.availableColumns = filterSupportedColumns(
+                    levelColumns,
+                    supported,
                 );
 
                 this.level.max_pressure_bar =
@@ -230,13 +236,17 @@ function hplcSimulator() {
             this.applyDimensionValue(field, this.params[field]);
         },
 
+        commitDimensionValue(field, value) {
+            const committed = this.snapToStandard
+                ? this.snapDimension(field, value)
+                : value;
+            this.applyDimensionValue(field, committed);
+        },
+
         onDimensionSlider(field, event) {
             const raw = parseFloat(event.target.value);
             if (!Number.isFinite(raw)) return;
-            const value = this.snapToStandard
-                ? this.snapDimension(field, raw)
-                : raw;
-            this.applyDimensionValue(field, value);
+            this.commitDimensionValue(field, raw);
         },
 
         syncDimensionSlider(field, event) {
@@ -262,10 +272,7 @@ function hplcSimulator() {
                 this.params[field] = rawValue;
                 return;
             }
-            const value = this.snapToStandard
-                ? this.snapDimension(field, numeric)
-                : numeric;
-            this.applyDimensionValue(field, value);
+            this.commitDimensionValue(field, numeric);
         },
 
         onSnapToggle(event) {

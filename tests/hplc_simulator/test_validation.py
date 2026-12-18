@@ -1,5 +1,6 @@
 import pytest
 from django.core.exceptions import ValidationError
+from django.test import SimpleTestCase
 from hplc_simulator.models import Level, UserScore
 from hplc_simulator.serializers import (
     ColumnConfigSerializer,
@@ -118,34 +119,38 @@ class TestColumnConfigSerializer:
         assert serializer.errors[field] == ['A valid number is required.']
 
 
-class TestNonFiniteRequestParameters:
+class TestNonFiniteRequestParameters(SimpleTestCase):
     """Non-finite numeric strings are rejected by contract rules."""
 
-    @pytest.mark.parametrize('value', ['NaN', 'Infinity', '-Infinity'])
-    def test_mobile_phase_rejects_non_finite_values(self, value):
-        data = {
-            'start_b': value,
-            'end_b': 95,
-            'ramp_time': 20,
-            'ph': 3.0,
-            'buffer_concentration_mm': 10,
-        }
-        serializer = MobilePhaseSerializer(data=data)
-        assert not serializer.is_valid()
-        assert serializer.errors['start_b'] == ['A valid number is required.']
+    def test_mobile_phase_rejects_non_finite_values(self):
+        for value in ['NaN', 'Infinity', '-Infinity']:
+            with self.subTest(value=value):
+                data = {
+                    'start_b': value,
+                    'end_b': 95,
+                    'ramp_time': 20,
+                    'ph': 3.0,
+                    'buffer_concentration_mm': 10,
+                }
+                serializer = MobilePhaseSerializer(data=data)
+                assert not serializer.is_valid()
+                assert serializer.errors['start_b'] == [
+                    'A valid number is required.',
+                ]
 
-    @pytest.mark.parametrize('value', ['NaN', 'Infinity', '-Infinity'])
-    def test_operation_rejects_non_finite_values(self, value):
-        data = {
-            'flow_rate_ml_min': value,
-            'temperature_c': 30,
-            'injection_volume_ul': 10,
-        }
-        serializer = OperationConfigSerializer(data=data)
-        assert not serializer.is_valid()
-        assert serializer.errors['flow_rate_ml_min'] == [
-            'A valid number is required.',
-        ]
+    def test_operation_rejects_non_finite_values(self):
+        for value in ['NaN', 'Infinity', '-Infinity']:
+            with self.subTest(value=value):
+                data = {
+                    'flow_rate_ml_min': value,
+                    'temperature_c': 30,
+                    'injection_volume_ul': 10,
+                }
+                serializer = OperationConfigSerializer(data=data)
+                assert not serializer.is_valid()
+                assert serializer.errors['flow_rate_ml_min'] == [
+                    'A valid number is required.',
+                ]
 
 
 class TestOperationConfigSerializer:
