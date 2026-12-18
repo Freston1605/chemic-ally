@@ -247,7 +247,7 @@ class TestGenerateChromatogram:
         assert result.total_run_time > 0
         assert result.max_pressure_bar >= 0
 
-    def test_overpressure_detected(
+    def test_high_pressure_is_reported_as_raw_metrics_only(
         self, sample_analytes, standard_column, standard_mobile,
     ):
         op = OperationConfig(
@@ -256,9 +256,12 @@ class TestGenerateChromatogram:
             injection_volume_ul=10,
         )
         result = generate_chromatogram(
-            sample_analytes, standard_column, standard_mobile, op, max_pressure_bar=100
+            sample_analytes, standard_column, standard_mobile, op
         )
-        assert result.overpressure
+        assert result.max_pressure_bar > 400
+        assert result.total_run_time > 0
+        assert len(result.time) > 1
+        assert not hasattr(result, 'overpressure')
 
     def test_peaks_generated(
         self, sample_analytes, standard_column, standard_mobile, standard_operation
