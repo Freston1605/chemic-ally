@@ -5,8 +5,9 @@ production security posture (``config.settings.production``) so that
 ``manage.py check --deploy --fail-level WARNING`` genuinely gates on Django's
 deployment checklist, but it swaps the PostgreSQL database for Django's
 ``dummy`` backend because the CI job has no RDS instance to connect to (the
-driver itself ships via ``requirements/development.txt`` -- S05-T06's settings
-matrix boots the production module in a subprocess, which imports it).
+driver itself ships via the uv-managed dev dependency group -- S05-T06's
+settings matrix boots the production module in a subprocess, which imports
+it).
 
 **This module is CI-only and is never deployed.** The Lambda container sets
 ``DJANGO_SETTINGS_MODULE=config.settings.production`` (see ``template.yaml``);
@@ -44,7 +45,7 @@ from config.settings.production import *  # noqa: E402,F401,F403
 # No database is available in the CI test job (D006 leaves RDS absent in
 # production too), so the dummy backend lets `check --deploy` and
 # `makemigrations --check` run without a connection. The postgres driver is
-# still installed via requirements/development.txt -- S05-T06's settings
-# matrix boots config.settings.production in a subprocess, and importing the
-# models under the postgresql ENGINE requires it.
+# still installed via the uv-managed dev dependency group -- S05-T06's
+# settings matrix boots config.settings.production in a subprocess, and
+# importing the models under the postgresql ENGINE requires it.
 DATABASES = {"default": {"ENGINE": "django.db.backends.dummy"}}

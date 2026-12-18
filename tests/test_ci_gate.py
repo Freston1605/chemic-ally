@@ -16,7 +16,9 @@ dependency) to validate the pre-commit hook config. ``SimpleTestCase``
 blocks all DB access; these checks touch only the filesystem.
 """
 
+import os
 import re
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -40,6 +42,16 @@ PRECOMMIT_CONFIG = REPO_ROOT / ".pre-commit-config.yaml"
 AGENTS_DOC = REPO_ROOT / "AGENTS.md"
 README = REPO_ROOT / "README.md"
 OPS_PLAYBOOK = REPO_ROOT / "OPS_PLAYBOOK.md"
+LEGACY_REQUIREMENTS_DIR = REPO_ROOT / "requirements"
+ROOT_REQUIREMENTS = REPO_ROOT / "requirements.txt"
+ACTIVE_DEPENDENCY_FILES = (
+    DOCKERFILE,
+    README,
+    AGENTS_DOC,
+    OPS_PLAYBOOK,
+    CI_SETTINGS,
+    PRECOMMIT_CONFIG,
+)
 
 RUFF_PIN = "ruff==0.17.8"
 TY_PIN = "ty==1.5.0"
@@ -157,7 +169,13 @@ LOCKED_RANGES = (
     ("scipy", "1.14.0", "2"),
 )
 MANUAL_SETUP_RE = re.compile(
-    r"python -m venv|pip install|source [^\n]*bin/activate"
+    r"python3?[ \t]+-m[ \t]+venv|pip3?[ \t]+install|"
+    r"source [^\n]*bin/activate"
+)
+MANUAL_VENV_RE = re.compile(
+    r"(?i)\bpython3?[ \t]+-m[ \t]+venv\b|"
+    r"\bsource[ \t]+[^\n]*bin/activate\b|"
+    r"(?:^|[\s`])\. [^\n]*bin/activate\b"
 )
 LOCAL_ONLY_PRECOMMIT_RE = re.compile(
     r"(?i)\blocal[- ]only\b[^.\n]*\bconvenience\b"
@@ -299,6 +317,71 @@ def _job_block(workflow_text, job_name):
             end = index
             break
     return "".join(lines[start:end])
+
+
+def _active_dependency_files():
+    """Return active workflows/docs/config scanned by the #111 guard."""
+    return tuple(sorted(WORKFLOWS_DIR.glob("*.yml"))) + ACTIVE_DEPENDENCY_FILES
+
+
+def _legacy_dependency_reference_errors(text):
+    """Return violations for removed requirements/pip/venv references."""
+    errors = []
+    if "requirements/" in text:
+        errors.append(
+            "must not reference the removed requirements/ directory"
+        )
+    if re.search(r"(?i)(?<![\w-])requirements\.txt\b", text):
+        errors.append(
+            "must not reference the removed root requirements.txt"
+        )
+    if PIP_INSTALL_RE.search(text):
+        errors.append(
+            "must not document or run pip installations; use locked uv"
+        )
+    if MANUAL_VENV_RE.search(text):
+        errors.append(
+            "must not document manual venv creation or activation; "
+            "uv manages .venv"
+        )
+    return errors
+
+
+def _generated_requirements_exports(repo_root):
+    """Return repository-relative generated requirements export paths."""
+    exports = []
+    for dirpath, dirnames, filenames in os.walk(repo_root):
+        dirnames[:] = sorted(
+            name
+            for name in dirnames
+            if name not in {".git", ".venv", "__pycache__"}
+        )
+        for filename in sorted(filenames):
+            lowered = filename.lower()
+            if "requirements" in lowered and lowered.endswith(".txt"):
+                exports.append(
+                    Path(dirpath, filename).relative_to(repo_root)
+                )
+    return exports
+
+
+def _requirements_cleanup_errors(repo_root):
+    """Return violations of the #111 legacy requirements cleanup."""
+    errors = []
+    if (repo_root / "requirements").exists():
+        errors.append("legacy requirements/ directory must be deleted")
+    if (repo_root / "requirements.txt").exists():
+        errors.append("legacy root requirements.txt must be deleted")
+    for relative in _generated_requirements_exports(repo_root):
+        if relative == Path("requirements.txt"):
+            continue
+        if relative.parts and relative.parts[0] == "requirements":
+            continue
+        errors.append(
+            "generated requirements export must not be committed: "
+            f"{relative.as_posix()}"
+        )
+    return errors
 
 
 def _requirement_name(requirement):
@@ -2449,6 +2532,122 @@ class UVLocalWorkflowDocsNegativeTests(SimpleTestCase):
                         f"{doc.name} uv workflow guard missed mutation: "
                         f"{label}",
                     )
+
+
+class FinalUVContractTests(SimpleTestCase):
+    """Ticket #111: legacy requirements removed and active docs finalized."""
+
+    def test_legacy_requirements_directory_and_manifest_are_absent(self):
+        self.assertFalse(
+            LEGACY_REQUIREMENTS_DIR.exists(),
+            "the legacy requirements/ directory must be deleted.",
+        )
+        self.assertFalse(
+            ROOT_REQUIREMENTS.exists(),
+            "the legacy root requirements.txt must be deleted.",
+        )
+        self.assertEqual(_requirements_cleanup_errors(REPO_ROOT), [])
+
+    def test_no_generated_requirements_exports_are_committed(self):
+        self.assertEqual(_generated_requirements_exports(REPO_ROOT), [])
+        self.assertFalse(
+            (REPO_ROOT / "requirements-lambda.txt").exists(),
+            "the generated Lambda requirements export must stay ephemeral.",
+        )
+
+    def test_active_workflows_docs_and_config_have_no_legacy_setup(self):
+        files = _active_dependency_files()
+        self.assertTrue(
+            list(WORKFLOWS_DIR.glob("*.yml")),
+            ".github/workflows must contain active workflow files",
+        )
+        for expected in ACTIVE_DEPENDENCY_FILES:
+            self.assertIn(expected, files)
+        for path in files:
+            with self.subTest(file=path.relative_to(REPO_ROOT).as_posix()):
+                self.assertTrue(path.is_file())
+                text = path.read_text(encoding="utf-8")
+                self.assertEqual(
+                    _legacy_dependency_reference_errors(text),
+                    [],
+                    f"{path.relative_to(REPO_ROOT)} must not reference "
+                    "removed requirements files, pip installs, or manual "
+                    "venv setup",
+                )
+
+
+class FinalUVContractNegativeTests(SimpleTestCase):
+    """Mutation negatives prove the #111 cleanup guards are not vacuous."""
+
+    def test_legacy_dependency_reference_mutations_are_detected(self):
+        clean = (
+            "uv sync --locked\n"
+            "uv run --locked pytest -v\n"
+            "uv tool run --from pip-audit==2.10.1 pip-audit "
+            '-r "${{ runner.temp }}/requirements-lambda.txt"\n'
+        )
+        self.assertEqual(_legacy_dependency_reference_errors(clean), [])
+        mutations = (
+            (
+                "requirements-dir",
+                "pip install -r requirements/development.txt",
+            ),
+            ("requirements-manifest", "pip install -r requirements.txt"),
+            ("requirements-mention", "see requirements/development.txt"),
+            ("requirements-root-mention", "see requirements.txt"),
+            ("pip-install", "pip install boto3"),
+            ("pip3-install", "pip3 install boto3"),
+            (
+                "python-m-pip",
+                "python -m pip install --upgrade pip",
+            ),
+            ("python3-m-venv", "python3 -m venv .venv"),
+            ("python-m-venv", "python -m venv .venv"),
+            ("source-activate", "source .venv/bin/activate"),
+            ("dot-activate", ". .venv/bin/activate"),
+        )
+        for label, sample in mutations:
+            with self.subTest(mutation=label):
+                self.assertTrue(
+                    _legacy_dependency_reference_errors(sample),
+                    f"legacy dependency guard missed mutation: {label}",
+                )
+
+    def test_active_files_reject_injected_legacy_setup(self):
+        injected = "\n# legacy\npip install -r requirements.txt\n"
+        for path in _active_dependency_files():
+            text = path.read_text(encoding="utf-8")
+            mutated = text + injected
+            self.assertNotEqual(mutated, text)
+            with self.subTest(file=path.name):
+                self.assertTrue(
+                    _legacy_dependency_reference_errors(mutated),
+                    f"active dependency guard missed injection in {path.name}",
+                )
+
+    def test_requirements_cleanup_mutations_are_detected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(_requirements_cleanup_errors(root), [])
+            (root / "README.txt").write_text("notes\n", encoding="utf-8")
+            self.assertEqual(_requirements_cleanup_errors(root), [])
+            generated = root / "requirements-lambda.txt"
+            generated.write_text("Django==5.2.18\n", encoding="utf-8")
+            self.assertTrue(_requirements_cleanup_errors(root))
+            generated.unlink()
+            legacy_dir = root / "requirements"
+            legacy_dir.mkdir()
+            (legacy_dir / "development.txt").write_text(
+                "pytest\n", encoding="utf-8"
+            )
+            self.assertTrue(_requirements_cleanup_errors(root))
+            (legacy_dir / "development.txt").unlink()
+            legacy_dir.rmdir()
+            manifest = root / "requirements.txt"
+            manifest.write_text(
+                "-r requirements/production.txt\n", encoding="utf-8"
+            )
+            self.assertTrue(_requirements_cleanup_errors(root))
 
 
 class UVWorkflowWiringTests(SimpleTestCase):
