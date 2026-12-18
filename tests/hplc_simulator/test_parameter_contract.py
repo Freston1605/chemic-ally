@@ -9,11 +9,12 @@ builders, and browser contract export data.
 import math
 from pathlib import Path
 
-import pytest
+from django.test import SimpleTestCase
+
 from hplc_simulator import parameter_contract as contract
 
 
-class TestContractConstants:
+class TestContractConstants(SimpleTestCase):
     """Bounds, defaults, chemistries, and standard sizes."""
 
     def test_column_dimension_bounds(self):
@@ -83,25 +84,30 @@ class TestContractConstants:
         assert 'rest_framework' not in source
 
 
-class TestContractNumericChecks:
+class TestContractNumericChecks(SimpleTestCase):
     """Finite-number checks and bounds on present fields."""
 
-    @pytest.mark.parametrize('value', [float('nan'), float('inf'),
-                                       float('-inf'), '150', None, True])
-    def test_rejects_non_finite_and_non_numeric(self, value):
-        issues = contract.validate_column(
-            {'chemistry': 'C18', 'length_mm': value}
-        )
-        assert any(issue.path == ('column', 'length_mm') for issue in issues)
+    def test_rejects_non_finite_and_non_numeric(self):
+        for value in [float('nan'), float('inf'), float('-inf'), '150',
+                      None, True]:
+            with self.subTest(value=value):
+                issues = contract.validate_column(
+                    {'chemistry': 'C18', 'length_mm': value}
+                )
+                assert any(
+                    issue.path == ('column', 'length_mm')
+                    for issue in issues
+                )
 
-    @pytest.mark.parametrize('length', [49.9, 250.1])
-    def test_rejects_out_of_bounds_column_dimension(self, length):
-        issues = contract.validate_column(
-            {'chemistry': 'C18', 'length_mm': length}
-        )
-        assert [issue.path for issue in issues] == [
-            ('column', 'length_mm'),
-        ]
+    def test_rejects_out_of_bounds_column_dimension(self):
+        for length in [49.9, 250.1]:
+            with self.subTest(length=length):
+                issues = contract.validate_column(
+                    {'chemistry': 'C18', 'length_mm': length}
+                )
+                assert [issue.path for issue in issues] == [
+                    ('column', 'length_mm'),
+                ]
 
     def test_accepts_arbitrary_in_bounds_column_dimensions(self):
         issues = contract.validate_column(
@@ -114,15 +120,16 @@ class TestContractNumericChecks:
         )
         assert issues == []
 
-    @pytest.mark.parametrize('value', ['NaN', 'Infinity', '-Infinity'])
-    def test_rejects_non_finite_numeric_strings(self, value):
-        issues = contract.validate_column(
-            {'chemistry': 'C18', 'length_mm': value}
-        )
-        assert [issue.path for issue in issues] == [
-            ('column', 'length_mm'),
-        ]
-        assert issues[0].message == contract.INVALID_NUMBER_MESSAGE
+    def test_rejects_non_finite_numeric_strings(self):
+        for value in ['NaN', 'Infinity', '-Infinity']:
+            with self.subTest(value=value):
+                issues = contract.validate_column(
+                    {'chemistry': 'C18', 'length_mm': value}
+                )
+                assert [issue.path for issue in issues] == [
+                    ('column', 'length_mm'),
+                ]
+                assert issues[0].message == contract.INVALID_NUMBER_MESSAGE
 
     def test_column_bounds_inclusive(self):
         issues = contract.validate_column(
@@ -145,32 +152,33 @@ class TestContractNumericChecks:
         assert issues == []
 
 
-class TestContractChemistry:
+class TestContractChemistry(SimpleTestCase):
     """Supported chemistry whitelist and Level availability."""
 
-    @pytest.mark.parametrize('chemistry', ['HILIC', 'NP'])
-    def test_rejects_unsupported_reversed_phase_modes_with_legacy_message(
-        self, chemistry
-    ):
-        issues = contract.validate_column_chemistry(chemistry)
-        assert len(issues) == 1
-        assert issues[0].path == ('column', 'chemistry')
-        assert issues[0].code == 'unsupported_chemistry'
-        assert issues[0].message == (
-            f'{chemistry} retention model is not implemented. '
-            'Only reversed-phase (C18, C8, C4, Phenyl) is supported.'
-        )
+    def test_rejects_unsupported_reversed_phase_modes_with_legacy_message(self):
+        for chemistry in ['HILIC', 'NP']:
+            with self.subTest(chemistry=chemistry):
+                issues = contract.validate_column_chemistry(chemistry)
+                assert len(issues) == 1
+                assert issues[0].path == ('column', 'chemistry')
+                assert issues[0].code == 'unsupported_chemistry'
+                assert issues[0].message == (
+                    f'{chemistry} retention model is not implemented. '
+                    'Only reversed-phase (C18, C8, C4, Phenyl) is supported.'
+                )
 
-    @pytest.mark.parametrize('chemistry', ['C18', 'C8', 'C4', 'Phenyl'])
-    def test_accepts_supported_chemistries(self, chemistry):
-        assert contract.validate_column_chemistry(chemistry) == []
+    def test_accepts_supported_chemistries(self):
+        for chemistry in ['C18', 'C8', 'C4', 'Phenyl']:
+            with self.subTest(chemistry=chemistry):
+                assert contract.validate_column_chemistry(chemistry) == []
 
-    @pytest.mark.parametrize('chemistry', ['XYZ', '', None])
-    def test_rejects_unknown_chemistry(self, chemistry):
-        issues = contract.validate_column_chemistry(chemistry)
-        assert len(issues) == 1
-        assert issues[0].code == 'unknown_chemistry'
-        assert issues[0].path == ('column', 'chemistry')
+    def test_rejects_unknown_chemistry(self):
+        for chemistry in ['XYZ', '', None]:
+            with self.subTest(chemistry=chemistry):
+                issues = contract.validate_column_chemistry(chemistry)
+                assert len(issues) == 1
+                assert issues[0].code == 'unknown_chemistry'
+                assert issues[0].path == ('column', 'chemistry')
 
     def test_level_availability_rule(self):
         issues = contract.validate_column_chemistry(
@@ -185,18 +193,15 @@ class TestContractChemistry:
             'C18', available_columns=['C18']
         ) == []
 
-    @pytest.mark.parametrize(
-        'available_columns', ['C18', {'C18': True}, 123, []]
-    )
-    def test_malformed_or_empty_available_columns_rejects_chemistry(
-        self, available_columns
-    ):
-        issues = contract.validate_column_chemistry(
-            'C18', available_columns=available_columns
-        )
-        assert len(issues) == 1
-        assert issues[0].path == ('column', 'chemistry')
-        assert issues[0].code == 'unavailable_chemistry'
+    def test_malformed_or_empty_available_columns_rejects_chemistry(self):
+        for available_columns in ['C18', {'C18': True}, 123, []]:
+            with self.subTest(available_columns=available_columns):
+                issues = contract.validate_column_chemistry(
+                    'C18', available_columns=available_columns
+                )
+                assert len(issues) == 1
+                assert issues[0].path == ('column', 'chemistry')
+                assert issues[0].code == 'unavailable_chemistry'
 
     def test_normalize_available_columns(self):
         assert contract.normalize_available_columns(
@@ -212,7 +217,7 @@ class TestContractChemistry:
         )
 
 
-class TestContractCrossFieldRules:
+class TestContractCrossFieldRules(SimpleTestCase):
     """Ordering and silica pH safety rule."""
 
     def test_rejects_end_b_below_start_b(self):
@@ -230,17 +235,18 @@ class TestContractCrossFieldRules:
             {'start_b': 50, 'end_b': 50}
         ) == []
 
-    @pytest.mark.parametrize('chemistry', ['C18', 'C8', 'C4'])
-    def test_silica_pH_rule(self, chemistry):
-        issues = contract.validate_silica_ph(
-            {'ph': 8.0}, {'chemistry': chemistry}
-        )
-        assert len(issues) == 1
-        assert issues[0].path == ('mobile_phase', 'ph')
-        assert issues[0].message == (
-            f'pH 8.0 exceeds safe range for {chemistry} '
-            'silica columns (max ~7.5)'
-        )
+    def test_silica_pH_rule(self):
+        for chemistry in ['C18', 'C8', 'C4']:
+            with self.subTest(chemistry=chemistry):
+                issues = contract.validate_silica_ph(
+                    {'ph': 8.0}, {'chemistry': chemistry}
+                )
+                assert len(issues) == 1
+                assert issues[0].path == ('mobile_phase', 'ph')
+                assert issues[0].message == (
+                    f'pH 8.0 exceeds safe range for {chemistry} '
+                    'silica columns (max ~7.5)'
+                )
 
     def test_phenyl_not_subject_to_silica_pH_rule(self):
         assert contract.validate_silica_ph(
@@ -273,7 +279,7 @@ class TestContractCrossFieldRules:
         ]
 
 
-class TestContractStoredMetadata:
+class TestContractStoredMetadata(SimpleTestCase):
     """Stored run metadata validation accepts partial legacy payloads."""
 
     def test_partial_legacy_payload_is_valid(self):
@@ -328,9 +334,8 @@ class TestContractStoredMetadata:
             ('column_config', 'chemistry'),
         ]
 
-    @pytest.mark.parametrize(
-        ('operation_config', 'field', 'message'),
-        [
+    def test_legacy_operation_messages_preserved(self):
+        cases = [
             ({'flow_rate_ml_min': 0.0}, 'flow_rate_ml_min',
              'Flow rate must be strictly positive'),
             ({'flow_rate_ml_min': -0.5}, 'flow_rate_ml_min',
@@ -343,38 +348,37 @@ class TestContractStoredMetadata:
              'Injection volume must be 1-100 uL'),
             ({'injection_volume_ul': 101}, 'injection_volume_ul',
              'Injection volume must be 1-100 uL'),
-        ],
-    )
-    def test_legacy_operation_messages_preserved(
-        self, operation_config, field, message
-    ):
-        issues = contract.validate_stored_metadata(
-            operation_config=operation_config
-        )
-        assert len(issues) == 1
-        assert issues[0].path == ('operation_config', field)
-        assert issues[0].message == message
+        ]
+        for operation_config, field, message in cases:
+            with self.subTest(
+                operation_config=operation_config, field=field
+            ):
+                issues = contract.validate_stored_metadata(
+                    operation_config=operation_config
+                )
+                assert len(issues) == 1
+                assert issues[0].path == ('operation_config', field)
+                assert issues[0].message == message
 
-    @pytest.mark.parametrize(
-        ('operation_config', 'field', 'message'),
-        [
+    def test_new_operation_bound_checks_retained(self):
+        cases = [
             ({'flow_rate_ml_min': 0.05}, 'flow_rate_ml_min',
              'Ensure this value is greater than or equal to 0.1.'),
             ({'flow_rate_ml_min': 10}, 'flow_rate_ml_min',
              'Ensure this value is less than or equal to 5.0.'),
             ({'dwell_time_min': 11}, 'dwell_time_min',
              'Ensure this value is less than or equal to 10.0.'),
-        ],
-    )
-    def test_new_operation_bound_checks_retained(
-        self, operation_config, field, message
-    ):
-        issues = contract.validate_stored_metadata(
-            operation_config=operation_config
-        )
-        assert len(issues) == 1
-        assert issues[0].path == ('operation_config', field)
-        assert issues[0].message == message
+        ]
+        for operation_config, field, message in cases:
+            with self.subTest(
+                operation_config=operation_config, field=field
+            ):
+                issues = contract.validate_stored_metadata(
+                    operation_config=operation_config
+                )
+                assert len(issues) == 1
+                assert issues[0].path == ('operation_config', field)
+                assert issues[0].message == message
 
     def test_cross_field_and_pH_rules_apply(self):
         issues = contract.validate_stored_metadata(
@@ -394,20 +398,19 @@ class TestContractStoredMetadata:
             ('operation_config', 'flow_rate_ml_min'),
         ]
 
-    @pytest.mark.parametrize(
-        'value', ['NaN', 'Infinity', '-Infinity', math.nan, math.inf]
-    )
-    def test_non_finite_stored_values_reject_invalid_number(self, value):
-        issues = contract.validate_stored_metadata(
-            operation_config={'flow_rate_ml_min': value},
-        )
-        assert [issue.path for issue in issues] == [
-            ('operation_config', 'flow_rate_ml_min'),
-        ]
-        assert issues[0].message == contract.INVALID_NUMBER_MESSAGE
+    def test_non_finite_stored_values_reject_invalid_number(self):
+        for value in ['NaN', 'Infinity', '-Infinity', math.nan, math.inf]:
+            with self.subTest(value=value):
+                issues = contract.validate_stored_metadata(
+                    operation_config={'flow_rate_ml_min': value},
+                )
+                assert [issue.path for issue in issues] == [
+                    ('operation_config', 'flow_rate_ml_min'),
+                ]
+                assert issues[0].message == contract.INVALID_NUMBER_MESSAGE
 
 
-class TestContractEngineBuilders:
+class TestContractEngineBuilders(SimpleTestCase):
     """Builders construct the engine dataclasses from validated values."""
 
     def test_builds_mobile_phase_config(self):
@@ -466,38 +469,44 @@ class TestContractEngineBuilders:
         assert config.injection_volume_ul == 10
         assert config.dwell_time_min == 1.0
 
-    @pytest.mark.parametrize('data', [
-        {'start_b': math.nan},
-        {'end_b': 'Infinity'},
-        {'ph': 99},
-        {'start_b': 60, 'end_b': 50},
-    ])
-    def test_mobile_phase_builder_rejects_invalid_values(self, data):
-        with pytest.raises(ValueError):
-            contract.build_mobile_phase_config(data)
+    def test_mobile_phase_builder_rejects_invalid_values(self):
+        cases = [
+            {'start_b': math.nan},
+            {'end_b': 'Infinity'},
+            {'ph': 99},
+            {'start_b': 60, 'end_b': 50},
+        ]
+        for data in cases:
+            with self.subTest(data=data):
+                with self.assertRaises(ValueError):
+                    contract.build_mobile_phase_config(data)
 
-    @pytest.mark.parametrize('data', [
-        {'length_mm': math.nan},
-        {'id_mm': 'Infinity'},
-        {'particle_size_um': 99},
-        {'chemistry': 'HILIC'},
-    ])
-    def test_column_builder_rejects_invalid_values(self, data):
-        with pytest.raises(ValueError):
-            contract.build_column_config(data)
+    def test_column_builder_rejects_invalid_values(self):
+        cases = [
+            {'length_mm': math.nan},
+            {'id_mm': 'Infinity'},
+            {'particle_size_um': 99},
+            {'chemistry': 'HILIC'},
+        ]
+        for data in cases:
+            with self.subTest(data=data):
+                with self.assertRaises(ValueError):
+                    contract.build_column_config(data)
 
-    @pytest.mark.parametrize('data', [
-        {'flow_rate_ml_min': math.nan},
-        {'temperature_c': 'Infinity'},
-        {'injection_volume_ul': 0},
-        {'dwell_time_min': 11},
-    ])
-    def test_operation_builder_rejects_invalid_values(self, data):
-        with pytest.raises(ValueError):
-            contract.build_operation_config(data)
+    def test_operation_builder_rejects_invalid_values(self):
+        cases = [
+            {'flow_rate_ml_min': math.nan},
+            {'temperature_c': 'Infinity'},
+            {'injection_volume_ul': 0},
+            {'dwell_time_min': 11},
+        ]
+        for data in cases:
+            with self.subTest(data=data):
+                with self.assertRaises(ValueError):
+                    contract.build_operation_config(data)
 
 
-class TestContractBrowserExport:
+class TestContractBrowserExport(SimpleTestCase):
     """Browser contract carries bounds, defaults, standard sizes, rules."""
 
     def test_browser_contract_data(self):

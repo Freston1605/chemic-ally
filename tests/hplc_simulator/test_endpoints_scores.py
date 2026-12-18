@@ -27,13 +27,16 @@ be a genuine regression rather than cross-test pollution.
 """
 
 import copy
+from typing import Any
 
 import pytest
+from django.test import TestCase
 from django.urls import reverse
 from rest_framework.test import APIClient
 
-from hplc_simulator.models import LevelProgress, UserScore
+from hplc_simulator.models import Level, LevelProgress, UserScore
 from hplc_simulator.simulation.scoring import evaluate_run
+from hplc_simulator.tokens import sign_result_token
 
 
 def server_score(total_run_time, api_level, min_resolution=1.8,
@@ -97,6 +100,23 @@ def _with_token(payload, token):
 def _fresh_token(fresh_result_token, **overrides):
     """Mint a token whose signed metrics match ``valid_score_payload``."""
     return fresh_result_token(**overrides)
+
+
+def _score_token_factory(level_id):
+    """Return a factory minting valid result tokens for ``level_id``."""
+    def _make(**overrides):
+        payload = {
+            'level_id': level_id,
+            'total_run_time': 24.5,
+            'max_pressure_bar': 120.0,
+            'min_resolution': 1.8,
+            'critical_pair': ['Caffeine', 'Acetaminophen'],
+            'overpressure': False,
+        }
+        payload.update(overrides)
+        return sign_result_token(payload)
+
+    return _make
 
 
 class TestScoreSubmissionEndpoint:
@@ -324,34 +344,73 @@ class TestScoreSubmissionEndpoint:
         assert response.status_code != 429
 
 
-class TestStoredMetadataScoreRecording:
+class TestStoredMetadataScoreRecording(TestCase):
     """Score recording validates stored metadata through the parameter contract."""
 
-    def test_partial_legacy_metadata_is_accepted(
-        self, client, api_level, valid_score_payload, fresh_result_token
-    ):
-        payload = copy.deepcopy(valid_score_payload)
+    def setUp(self):
+        self.client = APIClient()
+        self.api_level = Level.objects.create(
+            name='API Level',
+            slug='api-level',
+            description='Level used by API endpoint tests',
+            difficulty='beginner',
+            available_columns=['C18'],
+            max_pressure_bar=400.0,
+            base_points=10000.0,
+            is_active=True,
+        )
+        self.valid_score_payload: Any = {
+            'level_id': self.api_level.id,
+            'score': 8500.0,
+            'total_run_time': 24.5,
+            'min_resolution': 1.8,
+            'max_pressure_bar': 120.0,
+            'is_successful': True,
+            'overpressure': False,
+            'mobile_phase': {
+                'start_b': 5,
+                'end_b': 95,
+                'ramp_time': 20,
+                'ph': 3.0,
+                'is_gradient': True,
+            },
+            'column_config': {
+                'chemistry': 'C18',
+                'length_mm': 150,
+                'id_mm': 4.6,
+                'particle_size_um': 5.0,
+            },
+            'operation_config': {
+                'flow_rate_ml_min': 1.0,
+                'temperature_c': 30,
+                'injection_volume_ul': 10,
+            },
+        }
+        self.fresh_result_token = _score_token_factory(self.api_level.id)
+
+    def test_partial_legacy_metadata_is_accepted(self):
+        payload = copy.deepcopy(self.valid_score_payload)
         payload['mobile_phase'] = {'start_b': 5, 'end_b': 95}
         payload['column_config'] = {'chemistry': 'C18'}
         payload['operation_config'] = {'flow_rate_ml_min': 1.0}
 
-        response = client.post(
+        response = self.client.post(
             _scores_url(),
-            _with_token(payload, _fresh_token(fresh_result_token)),
+            _with_token(
+                payload, _fresh_token(self.fresh_result_token)
+            ),
             format='json',
         )
 
         assert response.status_code == 201, response.content
         assert response.status_code != 429
-        record = UserScore.objects.get(level=api_level)
+        record = UserScore.objects.get(level=self.api_level)
         assert record.mobile_phase == {'start_b': 5, 'end_b': 95}
         assert record.column_config == {'chemistry': 'C18'}
         assert record.operation_config == {'flow_rate_ml_min': 1.0}
 
-    def test_arbitrary_in_bounds_column_dimensions_are_accepted(
-        self, client, api_level, valid_score_payload, fresh_result_token
-    ):
-        payload = copy.deepcopy(valid_score_payload)
+    def test_arbitrary_in_bounds_column_dimensions_are_accepted(self):
+        payload = copy.deepcopy(self.valid_score_payload)
         column_config = {
             'chemistry': 'C18',
             'length_mm': 137.5,
@@ -360,98 +419,94 @@ class TestStoredMetadataScoreRecording:
         }
         payload['column_config'] = column_config
 
-        response = client.post(
+        response = self.client.post(
             _scores_url(),
-            _with_token(payload, _fresh_token(fresh_result_token)),
+            _with_token(
+                payload, _fresh_token(self.fresh_result_token)
+            ),
             format='json',
         )
 
         assert response.status_code == 201, response.content
         assert response.status_code != 429
-        record = UserScore.objects.get(level=api_level)
+        record = UserScore.objects.get(level=self.api_level)
         assert record.column_config == column_config
 
-    @pytest.mark.parametrize(
-        'column_config',
-        [
+    def test_invalid_metadata_returns_structured_400(self):
+        cases = [
             {'chemistry': 'C18', 'length_mm': 20},
             {'chemistry': 'C8', 'length_mm': 150},
-        ],
-    )
-    def test_invalid_metadata_returns_structured_400(
-        self, client, api_level, valid_score_payload, fresh_result_token,
-        column_config,
-    ):
-        payload = copy.deepcopy(valid_score_payload)
-        payload['column_config'] = column_config
+        ]
+        for column_config in cases:
+            with self.subTest(column_config=column_config):
+                payload = copy.deepcopy(self.valid_score_payload)
+                payload['column_config'] = column_config
 
-        response = client.post(
-            _scores_url(),
-            _with_token(payload, _fresh_token(fresh_result_token)),
-            format='json',
-        )
+                response = self.client.post(
+                    _scores_url(),
+                    _with_token(
+                        payload, _fresh_token(self.fresh_result_token)
+                    ),
+                    format='json',
+                )
 
-        assert response.status_code == 400
-        assert response.status_code != 429
-        body = response.json()
-        assert set(body) == {'errors'}
-        assert 'column_config' in body['errors']
-        assert UserScore.objects.count() == 0
+                assert response.status_code == 400
+                assert response.status_code != 429
+                body = response.json()
+                assert set(body) == {'errors'}
+                assert 'column_config' in body['errors']
+                assert UserScore.objects.count() == 0
 
-    @pytest.mark.parametrize(
-        ('operation_config', 'message'),
-        [
+    def test_invalid_stored_operation_metadata_keeps_legacy_message(self):
+        cases = [
             ({'flow_rate_ml_min': 0.0},
              'Flow rate must be strictly positive'),
             ({'temperature_c': 100}, 'Temperature must be 20-80 C'),
             ({'injection_volume_ul': 0},
              'Injection volume must be 1-100 uL'),
-        ],
-    )
-    def test_invalid_stored_operation_metadata_keeps_legacy_message(
-        self, client, api_level, valid_score_payload, fresh_result_token,
-        operation_config, message,
-    ):
-        payload = copy.deepcopy(valid_score_payload)
-        payload['operation_config'] = operation_config
+        ]
+        for operation_config, message in cases:
+            with self.subTest(operation_config=operation_config):
+                payload = copy.deepcopy(self.valid_score_payload)
+                payload['operation_config'] = operation_config
 
-        response = client.post(
-            _scores_url(),
-            _with_token(payload, _fresh_token(fresh_result_token)),
-            format='json',
-        )
+                response = self.client.post(
+                    _scores_url(),
+                    _with_token(
+                        payload, _fresh_token(self.fresh_result_token)
+                    ),
+                    format='json',
+                )
 
-        assert response.status_code == 400
-        body = response.json()
-        assert body['errors']['operation_config'] == [message]
-        assert UserScore.objects.count() == 0
+                assert response.status_code == 400
+                body = response.json()
+                assert body['errors']['operation_config'] == [message]
+                assert UserScore.objects.count() == 0
 
-    @pytest.mark.parametrize(
-        ('field', 'config'),
-        [
+    def test_non_finite_stored_metadata_returns_structured_400(self):
+        cases = [
             ('mobile_phase', {'start_b': 'NaN'}),
             ('column_config', {'chemistry': 'C18', 'length_mm': 'Infinity'}),
             ('operation_config', {'flow_rate_ml_min': 'NaN'}),
-        ],
-    )
-    def test_non_finite_stored_metadata_returns_structured_400(
-        self, client, api_level, valid_score_payload, fresh_result_token,
-        field, config,
-    ):
-        payload = copy.deepcopy(valid_score_payload)
-        payload[field] = config
+        ]
+        for field, config in cases:
+            with self.subTest(field=field):
+                payload = copy.deepcopy(self.valid_score_payload)
+                payload[field] = config
 
-        response = client.post(
-            _scores_url(),
-            _with_token(payload, _fresh_token(fresh_result_token)),
-            format='json',
-        )
+                response = self.client.post(
+                    _scores_url(),
+                    _with_token(
+                        payload, _fresh_token(self.fresh_result_token)
+                    ),
+                    format='json',
+                )
 
-        assert response.status_code == 400
-        body = response.json()
-        assert set(body) == {'errors'}
-        assert field in body['errors']
-        assert UserScore.objects.count() == 0
+                assert response.status_code == 400
+                body = response.json()
+                assert set(body) == {'errors'}
+                assert field in body['errors']
+                assert UserScore.objects.count() == 0
 
 
 class TestScoreHistoryEndpoint:

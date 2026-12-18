@@ -10,7 +10,7 @@ imported and tested on its own.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -220,25 +220,45 @@ def validate_operation(
     return _validate_numeric_group(data, OPERATION_BOUNDS, prefix)
 
 
+def _is_non_positive(value: Any) -> bool:
+    return is_finite_number(value) and value <= 0
+
+
+_LEGACY_OPERATION_MESSAGES: dict[
+    tuple[str, str], tuple[str, Callable[[Any], bool] | None]
+] = {
+    ('flow_rate_ml_min', 'min_value'): (
+        'Flow rate must be strictly positive',
+        _is_non_positive,
+    ),
+    ('temperature_c', 'min_value'): ('Temperature must be 20-80 C', None),
+    ('temperature_c', 'max_value'): ('Temperature must be 20-80 C', None),
+    ('injection_volume_ul', 'min_value'): (
+        'Injection volume must be 1-100 uL',
+        None,
+    ),
+    ('injection_volume_ul', 'max_value'): (
+        'Injection volume must be 1-100 uL',
+        None,
+    ),
+}
+
+
 def _validate_stored_operation(
     data: Mapping[str, Any],
     *,
     prefix: tuple[str, ...],
 ) -> list[ValidationIssue]:
-    issues = validate_operation(data, prefix=prefix)
     messages = []
-    for issue in issues:
+    for issue in validate_operation(data, prefix=prefix):
         field = issue.path[-1]
         value = data.get(field)
         message = issue.message
-        if issue.code == 'min_value' and field == 'flow_rate_ml_min':
-            if is_finite_number(value) and value <= 0:
-                message = 'Flow rate must be strictly positive'
-        elif issue.code in ('min_value', 'max_value'):
-            if field == 'temperature_c':
-                message = 'Temperature must be 20-80 C'
-            elif field == 'injection_volume_ul':
-                message = 'Injection volume must be 1-100 uL'
+        legacy = _LEGACY_OPERATION_MESSAGES.get((field, issue.code))
+        if legacy is not None:
+            legacy_message, applies = legacy
+            if applies is None or applies(value):
+                message = legacy_message
         messages.append(ValidationIssue(issue.path, message, issue.code))
     return messages
 
@@ -266,6 +286,21 @@ def validate_silica_ph(
     )]
 
 
+def _stored_group_mapping(
+    value: Mapping[str, Any] | None,
+    field: str,
+    issues: list[ValidationIssue],
+) -> Mapping[str, Any] | None:
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        issues.append(ValidationIssue(
+            (field,), 'Must be a JSON object', 'invalid_metadata',
+        ))
+        return None
+    return value
+
+
 def validate_stored_metadata(
     mobile_phase: Mapping[str, Any] | None = None,
     column_config: Mapping[str, Any] | None = None,
@@ -279,44 +314,32 @@ def validate_stored_metadata(
     payloads remain valid. Present values are checked against the same bounds,
     chemistry, availability, cross-field, and pH rules as the request path.
     """
-    mobile = mobile_phase if mobile_phase is not None else {}
-    column = column_config if column_config is not None else {}
-    operation = operation_config if operation_config is not None else {}
-
     issues: list[ValidationIssue] = []
-    if not isinstance(mobile, Mapping):
-        issues.append(ValidationIssue(
-            ('mobile_phase',), 'Must be a JSON object', 'invalid_metadata',
-        ))
-        mobile = {}
-    else:
+    mobile = _stored_group_mapping(
+        mobile_phase, 'mobile_phase', issues
+    )
+    if mobile is not None:
         issues.extend(validate_mobile_phase(mobile, prefix=('mobile_phase',)))
-
-    if not isinstance(column, Mapping):
-        issues.append(ValidationIssue(
-            ('column_config',), 'Must be a JSON object', 'invalid_metadata',
-        ))
-        column = {}
-    else:
+    column = _stored_group_mapping(
+        column_config, 'column_config', issues
+    )
+    if column is not None:
         issues.extend(validate_column(
             column,
             available_columns=available_columns,
             prefix=('column_config',),
         ))
-
-    if not isinstance(operation, Mapping):
-        issues.append(ValidationIssue(
-            ('operation_config',), 'Must be a JSON object', 'invalid_metadata',
-        ))
-        operation = {}
-    else:
+    operation = _stored_group_mapping(
+        operation_config, 'operation_config', issues
+    )
+    if operation is not None:
         issues.extend(_validate_stored_operation(
             operation, prefix=('operation_config',)
         ))
 
     issues.extend(validate_silica_ph(
-        mobile,
-        column,
+        mobile if mobile is not None else {},
+        column if column is not None else {},
         mobile_prefix=('mobile_phase',),
     ))
     return issues

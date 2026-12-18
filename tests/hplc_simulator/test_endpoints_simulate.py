@@ -16,11 +16,14 @@ is asserted exactly as the browser client consumes it.
 """
 
 import copy
+from typing import Any
 
 import pytest
+from django.test import TestCase
 from django.urls import reverse
 from rest_framework.test import APIClient
 
+from hplc_simulator.models import Analyte, Level
 from hplc_simulator.simulation.scoring import evaluate_run
 from hplc_simulator.tokens import verify_result_token
 
@@ -230,20 +233,87 @@ class TestSimulateEndpointLevelLookup:
         assert response.status_code != 429
 
 
-class TestSimulateEndpointParameterContract:
+class TestSimulateEndpointParameterContract(TestCase):
     """Ticket #114: bounded arbitrary dimensions and contract-owned rules."""
 
-    def test_arbitrary_in_bounds_dimensions_return_simulation(
-        self, client, valid_simulate_payload
-    ):
-        payload = copy.deepcopy(valid_simulate_payload)
+    def setUp(self):
+        self.client = APIClient()
+        self.api_level_with_analytes = Level.objects.create(
+            name='API Simulate Level',
+            slug='api-level-simulate',
+            description='Active level with analytes for simulate tests',
+            difficulty='intermediate',
+            available_columns=['C18'],
+            max_pressure_bar=400.0,
+            base_points=10000.0,
+            is_active=True,
+        )
+        analytes = [
+            Analyte.objects.create(
+                name='Caffeine',
+                formula='C8H10N4O2',
+                pka=0.6,
+                log_p=-0.07,
+                log_kw=-1.0,
+                s_parameter=2.5,
+                molecular_weight=194.19,
+                neutral_charge=False,
+            ),
+            Analyte.objects.create(
+                name='Acetaminophen',
+                formula='C8H9NO2',
+                pka=9.38,
+                log_p=0.46,
+                log_kw=-0.3,
+                s_parameter=2.8,
+                molecular_weight=151.16,
+                neutral_charge=False,
+            ),
+            Analyte.objects.create(
+                name='Ibuprofen',
+                formula='C13H18O2',
+                pka=4.91,
+                log_p=3.97,
+                log_kw=0.4,
+                s_parameter=3.0,
+                molecular_weight=206.29,
+                neutral_charge=False,
+            ),
+        ]
+        self.api_level_with_analytes.analytes.set(analytes)
+        self.valid_simulate_payload: Any = {
+            'level_id': self.api_level_with_analytes.id,
+            'mobile_phase': {
+                'start_b': 5,
+                'end_b': 95,
+                'ramp_time': 20,
+                'ph': 3.0,
+                'buffer_concentration_mm': 25,
+                'is_gradient': True,
+            },
+            'column': {
+                'chemistry': 'C18',
+                'length_mm': 150,
+                'id_mm': 4.6,
+                'particle_size_um': 5.0,
+            },
+            'operation': {
+                'flow_rate_ml_min': 1.0,
+                'temperature_c': 30,
+                'injection_volume_ul': 10,
+                'dwell_time_min': 1.0,
+            },
+        }
+
+    def test_arbitrary_in_bounds_dimensions_return_simulation(self):
+        payload = copy.deepcopy(self.valid_simulate_payload)
         payload['column'].update({
             'length_mm': 137.5,
             'id_mm': 4.0,
             'particle_size_um': 3.4,
         })
 
-        response = client.post(_simulate_url(), payload, format='json')
+        response = self.client.post(_simulate_url(), payload, format='json')
 
         assert response.status_code == 200
         body = response.json()
@@ -251,47 +321,49 @@ class TestSimulateEndpointParameterContract:
         assert body['metrics']['max_pressure_bar'] > 0
         assert isinstance(body['result_token'], str) and body['result_token']
 
-    @pytest.mark.parametrize(
-        ('field', 'value', 'message'),
-        [
-            ('length_mm', 49, 'Ensure this value is greater than or equal to 50.'),
+    def test_out_of_bounds_dimension_rejected_with_structured_error(self):
+        cases = [
+            ('length_mm', 49,
+             'Ensure this value is greater than or equal to 50.'),
             ('length_mm', 251,
              'Ensure this value is less than or equal to 250.'),
-            ('id_mm', 2.0, 'Ensure this value is greater than or equal to 2.1.'),
-            ('id_mm', 4.7, 'Ensure this value is less than or equal to 4.6.'),
+            ('id_mm', 2.0,
+             'Ensure this value is greater than or equal to 2.1.'),
+            ('id_mm', 4.7,
+             'Ensure this value is less than or equal to 4.6.'),
             ('particle_size_um', 1.7,
              'Ensure this value is greater than or equal to 1.8.'),
             ('particle_size_um', 5.1,
              'Ensure this value is less than or equal to 5.0.'),
-        ],
-    )
-    def test_out_of_bounds_dimension_rejected_with_structured_error(
-        self, client, valid_simulate_payload, field, value, message
-    ):
-        payload = copy.deepcopy(valid_simulate_payload)
-        payload['column'][field] = value
+        ]
+        for field, value, message in cases:
+            with self.subTest(field=field, value=value):
+                payload = copy.deepcopy(self.valid_simulate_payload)
+                payload['column'][field] = value
 
-        response = client.post(_simulate_url(), payload, format='json')
+                response = self.client.post(
+                    _simulate_url(), payload, format='json'
+                )
 
-        assert response.status_code == 400
-        errors = response.json()['errors']
-        assert errors['column'][field] == [message]
+                assert response.status_code == 400
+                errors = response.json()['errors']
+                assert errors['column'][field] == [message]
 
-    @pytest.mark.parametrize('value', ['not-a-number', '1e400'])
-    def test_non_numeric_or_non_finite_dimension_rejected(
-        self, client, valid_simulate_payload, value
-    ):
-        payload = copy.deepcopy(valid_simulate_payload)
-        payload['column']['length_mm'] = value
+    def test_non_numeric_or_non_finite_dimension_rejected(self):
+        for value in ['not-a-number', '1e400']:
+            with self.subTest(value=value):
+                payload = copy.deepcopy(self.valid_simulate_payload)
+                payload['column']['length_mm'] = value
 
-        response = client.post(_simulate_url(), payload, format='json')
+                response = self.client.post(
+                    _simulate_url(), payload, format='json'
+                )
 
-        assert response.status_code == 400
-        assert 'length_mm' in response.json()['errors']['column']
+                assert response.status_code == 400
+                assert 'length_mm' in response.json()['errors']['column']
 
-    @pytest.mark.parametrize(
-        ('group', 'field', 'value'),
-        [
+    def test_non_finite_numeric_strings_rejected(self):
+        cases = [
             ('mobile_phase', 'start_b', 'NaN'),
             ('mobile_phase', 'ph', 'Infinity'),
             ('column', 'length_mm', 'NaN'),
@@ -301,29 +373,27 @@ class TestSimulateEndpointParameterContract:
             ('operation', 'temperature_c', 'Infinity'),
             ('operation', 'injection_volume_ul', 'NaN'),
             ('operation', 'dwell_time_min', 'Infinity'),
-        ],
-    )
-    def test_non_finite_numeric_strings_rejected(
-        self, client, valid_simulate_payload, group, field, value
-    ):
-        payload = copy.deepcopy(valid_simulate_payload)
-        payload[group][field] = value
+        ]
+        for group, field, value in cases:
+            with self.subTest(group=group, field=field, value=value):
+                payload = copy.deepcopy(self.valid_simulate_payload)
+                payload[group][field] = value
 
-        response = client.post(_simulate_url(), payload, format='json')
+                response = self.client.post(
+                    _simulate_url(), payload, format='json'
+                )
 
-        assert response.status_code == 400
-        errors = response.json()['errors']
-        assert errors[group][field] == ['A valid number is required.']
+                assert response.status_code == 400
+                errors = response.json()['errors']
+                assert errors[group][field] == ['A valid number is required.']
 
-    def test_json_nonfinite_constant_rejected(
-        self, client, valid_simulate_payload
-    ):
+    def test_json_nonfinite_constant_rejected(self):
         import json
 
-        payload = copy.deepcopy(valid_simulate_payload)
+        payload = copy.deepcopy(self.valid_simulate_payload)
         payload['column']['length_mm'] = float('nan')
 
-        response = client.post(
+        response = self.client.post(
             _simulate_url(),
             data=json.dumps(payload),
             content_type='application/json',
@@ -331,13 +401,11 @@ class TestSimulateEndpointParameterContract:
 
         assert response.status_code == 400
 
-    def test_unavailable_level_chemistry_rejected(
-        self, client, valid_simulate_payload
-    ):
-        payload = copy.deepcopy(valid_simulate_payload)
+    def test_unavailable_level_chemistry_rejected(self):
+        payload = copy.deepcopy(self.valid_simulate_payload)
         payload['column']['chemistry'] = 'C8'
 
-        response = client.post(_simulate_url(), payload, format='json')
+        response = self.client.post(_simulate_url(), payload, format='json')
 
         assert response.status_code == 400
         errors = response.json()['errors']
@@ -345,29 +413,27 @@ class TestSimulateEndpointParameterContract:
             'Column chemistry C8 is not available for this level',
         ]
 
-    @pytest.mark.parametrize(
-        'malformed', ['C18', {'C18': True}, 123, []]
-    )
-    def test_malformed_level_available_columns_rejects_chemistry(
-        self, client, valid_simulate_payload, api_level_with_analytes,
-        malformed,
-    ):
-        api_level_with_analytes.available_columns = malformed
-        api_level_with_analytes.save(update_fields=['available_columns'])
+    def test_malformed_level_available_columns_rejects_chemistry(self):
+        for malformed in ['C18', {'C18': True}, 123, []]:
+            with self.subTest(malformed=malformed):
+                self.api_level_with_analytes.available_columns = malformed
+                self.api_level_with_analytes.save(
+                    update_fields=['available_columns']
+                )
 
-        response = client.post(
-            _simulate_url(), valid_simulate_payload, format='json'
-        )
+                response = self.client.post(
+                    _simulate_url(),
+                    self.valid_simulate_payload,
+                    format='json',
+                )
 
-        assert response.status_code == 400
-        errors = response.json()['errors']
-        assert errors['column']['chemistry'] == [
-            'Column chemistry C18 is not available for this level',
-        ]
+                assert response.status_code == 400
+                errors = response.json()['errors']
+                assert errors['column']['chemistry'] == [
+                    'Column chemistry C18 is not available for this level',
+                ]
 
-    def test_missing_level_available_columns_rejects_chemistry(
-        self, client, valid_simulate_payload
-    ):
+    def test_missing_level_available_columns_rejects_chemistry(self):
         from types import SimpleNamespace
         from unittest.mock import patch
 
@@ -375,8 +441,10 @@ class TestSimulateEndpointParameterContract:
         with patch(
             'hplc_simulator.views.get_object_or_404', return_value=level
         ):
-            response = client.post(
-                _simulate_url(), valid_simulate_payload, format='json'
+            response = self.client.post(
+                _simulate_url(),
+                self.valid_simulate_payload,
+                format='json',
             )
 
         assert response.status_code == 400
@@ -385,41 +453,41 @@ class TestSimulateEndpointParameterContract:
             'Column chemistry C18 is not available for this level',
         ]
 
-    @pytest.mark.parametrize('chemistry', ['HILIC', 'NP'])
-    def test_unsupported_chemistry_keeps_legacy_error_shape_and_message(
-        self, client, valid_simulate_payload, chemistry
-    ):
-        payload = copy.deepcopy(valid_simulate_payload)
-        payload['column']['chemistry'] = chemistry
+    def test_unsupported_chemistry_keeps_legacy_error_shape_and_message(self):
+        for chemistry in ['HILIC', 'NP']:
+            with self.subTest(chemistry=chemistry):
+                payload = copy.deepcopy(self.valid_simulate_payload)
+                payload['column']['chemistry'] = chemistry
 
-        response = client.post(_simulate_url(), payload, format='json')
+                response = self.client.post(
+                    _simulate_url(), payload, format='json'
+                )
 
-        assert response.status_code == 400
-        errors = response.json()['errors']
-        assert errors['column']['non_field_errors'] == [
-            (
-                f'{chemistry} retention model is not implemented. '
-                'Only reversed-phase (C18, C8, C4, Phenyl) is supported.'
-            ),
-        ]
+                assert response.status_code == 400
+                errors = response.json()['errors']
+                assert errors['column']['non_field_errors'] == [
+                    (
+                        f'{chemistry} retention model is not implemented. '
+                        'Only reversed-phase '
+                        '(C18, C8, C4, Phenyl) is supported.'
+                    ),
+                ]
 
-    def test_unknown_chemistry_rejected(self, client, valid_simulate_payload):
-        payload = copy.deepcopy(valid_simulate_payload)
+    def test_unknown_chemistry_rejected(self):
+        payload = copy.deepcopy(self.valid_simulate_payload)
         payload['column']['chemistry'] = 'Unobtainium'
 
-        response = client.post(_simulate_url(), payload, format='json')
+        response = self.client.post(_simulate_url(), payload, format='json')
 
         assert response.status_code == 400
         errors = response.json()['errors']
         assert 'chemistry' in errors['column']
 
-    def test_high_ph_on_silica_keeps_nested_error_shape_and_message(
-        self, client, valid_simulate_payload
-    ):
-        payload = copy.deepcopy(valid_simulate_payload)
+    def test_high_ph_on_silica_keeps_nested_error_shape_and_message(self):
+        payload = copy.deepcopy(self.valid_simulate_payload)
         payload['mobile_phase']['ph'] = 8.0
 
-        response = client.post(_simulate_url(), payload, format='json')
+        response = self.client.post(_simulate_url(), payload, format='json')
 
         assert response.status_code == 400
         errors = response.json()['errors']
@@ -427,26 +495,25 @@ class TestSimulateEndpointParameterContract:
             'pH 8.0 exceeds safe range for C18 silica columns (max ~7.5)'
         )
 
-    def test_high_ph_on_phenyl_accepted(self, client, valid_simulate_payload,
-                                        api_level_with_analytes):
-        api_level_with_analytes.available_columns = ['C18', 'Phenyl']
-        api_level_with_analytes.save(update_fields=['available_columns'])
-        payload = copy.deepcopy(valid_simulate_payload)
+    def test_high_ph_on_phenyl_accepted(self):
+        self.api_level_with_analytes.available_columns = ['C18', 'Phenyl']
+        self.api_level_with_analytes.save(
+            update_fields=['available_columns']
+        )
+        payload = copy.deepcopy(self.valid_simulate_payload)
         payload['column']['chemistry'] = 'Phenyl'
         payload['mobile_phase']['ph'] = 8.0
 
-        response = client.post(_simulate_url(), payload, format='json')
+        response = self.client.post(_simulate_url(), payload, format='json')
 
         assert response.status_code == 200
 
-    def test_end_b_below_start_b_keeps_ordering_error_shape(
-        self, client, valid_simulate_payload
-    ):
-        payload = copy.deepcopy(valid_simulate_payload)
+    def test_end_b_below_start_b_keeps_ordering_error_shape(self):
+        payload = copy.deepcopy(self.valid_simulate_payload)
         payload['mobile_phase']['start_b'] = 60
         payload['mobile_phase']['end_b'] = 50
 
-        response = client.post(_simulate_url(), payload, format='json')
+        response = self.client.post(_simulate_url(), payload, format='json')
 
         assert response.status_code == 400
         errors = response.json()['errors']
