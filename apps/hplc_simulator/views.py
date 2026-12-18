@@ -1,13 +1,14 @@
 import logging
+from typing import Any
 
 from django.http import Http404
 from django.shortcuts import get_object_or_404
-from django.utils.crypto import get_random_string
 from django.views.generic import TemplateView
 from rest_framework import status
+from rest_framework.permissions import AllowAny
+from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from rest_framework.permissions import AllowAny
 
 from .models import Level, UserScore, LevelProgress
 from .run_recording import (
@@ -34,36 +35,60 @@ from .simulation.engine import (
     generate_chromatogram,
     calculate_score,
 )
-from .tokens import sign_result_token
+from .tokens import sign_result_token, verify_result_token
 
 logger = logging.getLogger(__name__)
 
-_SESSION_KEY_CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789'
+# Placeholder used only when the submitted Result token does not verify. The
+# recording module rejects that token before reading the key, so no session is
+# created for a database-free token rejection.
+_UNPERSISTED_SESSION_KEY = 'unpersisted-invalid-result-token'
 
 
-def _allocate_session_key():
-    """Return a new session key without touching the database.
+def _result_token_from_body(raw_body: Any) -> Any:
+    """Return the submitted Result token value, guarding body shape.
 
-    The key is only committed when the Run recording module accepts the Run,
-    keeping Result token rejection database-free for first-time visitors too.
+    Args:
+        raw_body: Untrusted parsed request body value.
+
+    Returns:
+        The submitted ``result_token`` value, or ``None`` when absent.
     """
-    return get_random_string(32, _SESSION_KEY_CHARS)
+    if isinstance(raw_body, dict):
+        return raw_body.get('result_token')
+    return None
 
 
-def _persist_new_session(request, session_key):
-    """Persist the allocated session key after a Run has been accepted.
+def _resolve_session_key_for_write(
+    request: Request, raw_body: Any
+) -> str:
+    """Resolve or create the writing session key before recording a Run.
 
-    The key and new store stay unpersisted until ``record_run`` returns
-    ``Recorded``, so rejected Runs never create session rows. The store binds
-    the allocated key through Django's public session API and replaces the
-    request's empty session so SessionMiddleware writes the cookie for later
-    reads.
+    An existing session is reused. For a first-time visitor, the session is
+    created through Django's public session API only when the Result token
+    verifies, so an invalid token stays database-free even with a
+    database-backed session engine.
+
+    Args:
+        request: DRF request whose Django session should be resolved/created.
+        raw_body: Untrusted parsed request body value.
+
+    Returns:
+        A non-empty session key for the Run recording module.
+
+    Raises:
+        ValueError: If session creation yields no session key.
     """
-    session = request.session.__class__(session_key=session_key)
-    session.modified = True
-    session.save(must_create=True)
-    # DRF wraps the Django request; SessionMiddleware reads the wrapped one.
-    request._request.session = session
+    session_key = request.session.session_key
+    if session_key:
+        return session_key
+    if verify_result_token(_result_token_from_body(raw_body)) is None:
+        return _UNPERSISTED_SESSION_KEY
+    request.session.create()
+    session_key = request.session.session_key
+    if not session_key:
+        raise ValueError('session backend did not create a session key')
+    return session_key
 
 
 class LevelListView(APIView):
@@ -234,21 +259,15 @@ class ScoreSubmissionView(APIView):
         """Record a Run whose numbers came from a server-signed Result token.
 
         The recording module owns verification, validation, scoring,
-        persistence and progress aggregation. This view only supplies the
-        session key and maps each closed outcome to the existing HTTP
-        response.
+        persistence and progress aggregation. This view resolves or creates
+        the writing session key, supplies it to the module, and maps each
+        closed outcome to the existing HTTP response.
         """
-        session_key = request.session.session_key
-        new_session_key = None
-        if not session_key:
-            session_key = _allocate_session_key()
-            new_session_key = session_key
-
-        outcome = record_run(request.data, session_key)
+        raw_body = request.data
+        session_key = _resolve_session_key_for_write(request, raw_body)
+        outcome = record_run(raw_body, session_key)
 
         if isinstance(outcome, Recorded):
-            if new_session_key is not None:
-                _persist_new_session(request, new_session_key)
             return Response(
                 {'status': 'score recorded', 'score_id': outcome.score_id},
                 status=status.HTTP_201_CREATED,

@@ -216,6 +216,16 @@ class TestRecordedOutcome(RunRecordingTestCase):
         )
         self.assertEqual(progress.attempts, 1)
 
+    def test_null_critical_pair_is_recorded(self):
+        token = _token(self.api_level, critical_pair=None)
+        body = _body(self.api_level, token)
+
+        outcome = record_run(body, 'session-no-critical-pair')
+
+        self.assertIsInstance(outcome, Recorded)
+        record = UserScore.objects.get(id=outcome.score_id)
+        self.assertIsNone(record.critical_pair)
+
 
 class TestRejectedOutcomes(RunRecordingTestCase):
     def test_garbage_token_is_rejected(self):
@@ -283,7 +293,22 @@ class TestRejectedOutcomes(RunRecordingTestCase):
             {'max_pressure_bar': 900.0},
             {'max_pressure_bar': 900.0, 'overpressure': True},
             {'critical_pair': ['a', 'b', 'c']},
+            {'critical_pair': []},
+            {'critical_pair': ['only']},
+            {'critical_pair': 'not-a-list'},
             {'critical_pair': [1, 2]},
+            {'total_run_time': True},
+            {'total_run_time': float('nan')},
+            {'total_run_time': float('inf')},
+            {'total_run_time': float('-inf')},
+            {'min_resolution': True},
+            {'min_resolution': float('nan')},
+            {'min_resolution': float('inf')},
+            {'min_resolution': float('-inf')},
+            {'max_pressure_bar': True},
+            {'max_pressure_bar': float('nan')},
+            {'max_pressure_bar': float('inf')},
+            {'max_pressure_bar': float('-inf')},
         )
         for overrides in cases:
             with self.subTest(overrides=overrides):
