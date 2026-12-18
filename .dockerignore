@@ -10,13 +10,10 @@ django.log
 .env.example
 OPS_PLAYBOOK.md
 AGENTS.md
-Agents.md
 .ebextensions/
 .elasticbeanstalk/
 .platform/
 .github/
-_bmad/
-.opencode/
 Dockerfile
 .dockerignore
 template.yaml
