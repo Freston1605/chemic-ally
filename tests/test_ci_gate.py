@@ -197,9 +197,8 @@ LOCKED_EXACT_VERSIONS, LOCKED_RANGES = _lock_expectations(
     PRODUCTION_EXTRA,
     DEV_DEPENDENCIES,
 )
-MANUAL_SETUP_RE = re.compile(
-    r"python3?[ \t]+-m[ \t]+venv|pip3?[ \t]+install|"
-    r"source [^\n]*bin/activate"
+MANUAL_VENV_ONLY_RE = re.compile(
+    r"python3?[ \t]+-m[ \t]+venv|source [^\n]*bin/activate"
 )
 MANUAL_VENV_RE = re.compile(
     r"(?i)\bpython3?[ \t]+-m[ \t]+venv\b|"
@@ -690,7 +689,7 @@ def _uv_workflow_doc_errors(text):
         errors.append("documentation must explain that uv manages .venv")
     if "uv.lock" not in text:
         errors.append("documentation must reference the committed uv.lock")
-    if MANUAL_SETUP_RE.search(text):
+    if MANUAL_VENV_ONLY_RE.search(text) or PIP_INSTALL_RE.search(text):
         errors.append(
             "documentation must not keep manual virtualenv/pip setup "
             "instructions for local development"
@@ -702,7 +701,9 @@ def _ops_runbook_command_errors(text):
     """Return OPS_PLAYBOOK.md Python commands that bypass uv."""
     errors = []
     for line in text.splitlines():
-        match = re.search(r"\bpython3?\s+(?:manage\.py|scripts/)", line)
+        match = re.search(
+            r"\bpython3?\s+(?:manage\.py|scripts/|-c\b)", line
+        )
         if match is None:
             continue
         prefix = line[: match.start()]
@@ -2486,6 +2487,11 @@ class UVLocalWorkflowDocsTests(SimpleTestCase):
                 "manage",
                 "uv run python manage.py runserver",
                 "python manage.py runserver",
+            ),
+            (
+                "inline",
+                'uv run python -c "import secrets',
+                'python -c "import secrets',
             ),
         ):
             with self.subTest(mutation=label):

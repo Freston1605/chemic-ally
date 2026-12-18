@@ -717,7 +717,7 @@ aws logs tail /aws/lambda/chemically-DjangoFunction-XXXXX --follow --region us-e
 ### Rotating Secrets
 
 1. **Django SECRET_KEY:**
-   - Generate: `python -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"`
+   - Generate: `uv run python -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"`
    - Update Lambda environment variable
    - Update GitHub secret `DJANGO_SECRET_KEY`
    - Redeploy
@@ -728,7 +728,7 @@ aws logs tail /aws/lambda/chemically-DjangoFunction-XXXXX --follow --region us-e
    - No redeploy needed
 
 3. **Origin secret (M006/S03, R029):**
-   - Generate: `python -c "import secrets; print(secrets.token_urlsafe(48))"`
+   - Generate: `uv run python -c "import secrets; print(secrets.token_urlsafe(48))"`
    - Update the GitHub secret `ORIGIN_SECRET`
    - Redeploy: the new value must reach BOTH the Lambda environment
      (`ORIGIN_HEADER_SECRET`) and the CloudFront origin custom header. They are
