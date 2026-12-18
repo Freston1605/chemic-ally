@@ -5,7 +5,8 @@ pytest-cov==6.1.1
 # R016: base.py requires SECRET_KEY (no hard-coded fallback); pytest-env
 # injects the test key declared in pytest.ini's `env =` line.
 pytest-env==1.1.5
-flake8==7.0.0
+# Lint gate: behavior-parity rules live in pyproject.toml.
+ruff==0.17.8
 # Needed so tests can import config.asgi (the Lambda handler seam).
 mangum>=0.19
 # S05-T06 settings matrix: booting config.settings.production in a subprocess

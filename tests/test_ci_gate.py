@@ -15,6 +15,7 @@ checks touch only the filesystem.
 """
 
 import re
+import tomllib
 from pathlib import Path
 
 from django.test import SimpleTestCase
@@ -25,6 +26,14 @@ BASE_REQUIREMENTS = REPO_ROOT / "requirements" / "base.txt"
 CI_SETTINGS = REPO_ROOT / "config" / "settings" / "ci.py"
 TEMPLATE = REPO_ROOT / "template.yaml"
 DEPLOY_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "deploy.yml"
+PYPROJECT = REPO_ROOT / "pyproject.toml"
+PYTEST_INI = REPO_ROOT / "pytest.ini"
+FLAKE8_CONFIG = REPO_ROOT / ".flake8"
+AGENTS_DOC = REPO_ROOT / "AGENTS.md"
+README = REPO_ROOT / "README.md"
+OPS_PLAYBOOK = REPO_ROOT / "OPS_PLAYBOOK.md"
+
+RUFF_PIN = "ruff==0.17.8"
 
 SCOPED_COV_MODULES = (
     "hplc_simulator.views",
@@ -87,6 +96,138 @@ def _step_env_entries(workflow_text, step_name):
             if entry:
                 entries.append(entry.group(1))
     return entries
+
+
+def _job_block(workflow_text, job_name):
+    """Return the named top-level workflow job's block, or "" if absent."""
+    lines = workflow_text.splitlines(keepends=True)
+    start = None
+    for index, line in enumerate(lines):
+        if re.match(r"^  " + re.escape(job_name) + r":[ \t]*$", line):
+            start = index
+            break
+    if start is None:
+        return ""
+    end = len(lines)
+    for index in range(start + 1, len(lines)):
+        if re.match(r"^  [A-Za-z0-9_-]+:[ \t]*$", lines[index]):
+            end = index
+            break
+    return "".join(lines[start:end])
+
+
+def _development_requirements_errors(text):
+    """Return violations of the #99/#100 developer-requirements contract."""
+    errors = []
+    ruff_lines = re.findall(r"(?m)^ruff\b.*$", text)
+    if ruff_lines != [RUFF_PIN]:
+        errors.append(
+            "requirements/development.txt must exact-pin ruff as "
+            f"{RUFF_PIN} (found {ruff_lines!r})"
+        )
+    if re.search(r"(?i)flake8", text):
+        errors.append("requirements/development.txt must not reference flake8")
+    return errors
+
+
+def _ruff_config_errors(pyproject_text):
+    """Return violations of the ruff contract in pyproject.toml."""
+    try:
+        data = tomllib.loads(pyproject_text)
+    except tomllib.TOMLDecodeError as exc:
+        return [f"pyproject.toml is not valid TOML: {exc}"]
+    tool = data.get("tool", {})
+    if "pytest" in tool:
+        return [
+            "pytest configuration must stay in pytest.ini, not pyproject.toml"
+        ]
+    ruff = tool.get("ruff")
+    if not isinstance(ruff, dict):
+        return ["pyproject.toml must define a [tool.ruff] table"]
+    errors = []
+    if ruff.get("target-version") != "py314":
+        errors.append("[tool.ruff] target-version must be 'py314'")
+    if ruff.get("line-length") != 88:
+        errors.append("[tool.ruff] line-length must be 88")
+    lint = ruff.get("lint")
+    if not isinstance(lint, dict):
+        errors.append("pyproject.toml must define a [tool.ruff.lint] table")
+    else:
+        select = lint.get("select")
+        if not isinstance(select, list) or set(select) != {"E", "W", "F"}:
+            errors.append(
+                "[tool.ruff.lint] select must be exactly E, W, F"
+            )
+        ignore = lint.get("ignore")
+        if not isinstance(ignore, list) or not {"E203", "W503"}.issubset(
+            set(ignore)
+        ):
+            errors.append(
+                "[tool.ruff.lint] ignore must cover E203 and W503"
+            )
+    exclude = ruff.get("exclude")
+    if not isinstance(exclude, list):
+        errors.append("[tool.ruff] exclude must be a list")
+    else:
+        for pattern in (".git", "__pycache__", "*/migrations/*", ".venv"):
+            if pattern not in exclude:
+                errors.append(f"[tool.ruff] exclude must cover {pattern}")
+    return errors
+
+
+def _lint_job_errors(workflow_text):
+    """Return violations of the blocking ruff lint-job wiring."""
+    job = _job_block(workflow_text, "lint")
+    if not job:
+        return [".github/workflows/deploy.yml must define a lint job"]
+    errors = []
+    if re.search(r"(?i)flake8", workflow_text):
+        errors.append("deploy.yml must not reference flake8")
+    if not re.search(
+        r"^[ \t]*run:[ \t]*ruff check \.[ \t]*$", job, re.MULTILINE
+    ):
+        errors.append(
+            "the lint job must run a blocking 'ruff check .' step"
+        )
+    if re.search(r"continue-on-error[ \t]*:[ \t]*true", job):
+        errors.append("lint job steps must not set continue-on-error: true")
+    if "|| true" in job:
+        errors.append(
+            "lint job commands must not be made non-blocking with '|| true'"
+        )
+    if not re.search(
+        r"^[ \t]*run:[ \t]*cfn-lint template\.yaml edge-template\.yaml"
+        r"[ \t]*$",
+        job,
+        re.MULTILINE,
+    ):
+        errors.append(
+            "the lint job must keep the cfn-lint template check"
+        )
+    return errors
+
+
+def _agents_doc_errors(text):
+    """Return violations of the developer-doc ruff/Python 3.14 contract."""
+    errors = []
+    if re.search(r"(?i)flake8", text):
+        errors.append("AGENTS.md must not reference flake8")
+    if "ruff check ." not in text:
+        errors.append("AGENTS.md must document 'ruff check .'")
+    if "Python 3.14" not in text:
+        errors.append("AGENTS.md must state Python 3.14")
+    if re.search(r"\b3\.1[12]\b", text):
+        errors.append("AGENTS.md must not claim Python 3.11/3.12")
+    ci_order_lines = [
+        line for line in text.splitlines() if "CI order" in line
+    ]
+    if not ci_order_lines or not any(
+        "ruff" in line.lower() for line in ci_order_lines
+    ):
+        errors.append(
+            "AGENTS.md CI order must document the ruff lint gate"
+        )
+    return errors
 
 
 class CoverageGateWiringTests(SimpleTestCase):
@@ -414,3 +555,237 @@ class MigratorAndCalibrationPinsTests(SimpleTestCase):
             "pip-audit calibration): drift re-opens advisories the "
             "allowlist does not cover and turns the blocking scan red.",
         )
+
+
+class RuffLintGateTests(SimpleTestCase):
+    """#99/#100: ruff replaces flake8 as the single lint gate.
+
+    The lint contract lives in a root pyproject.toml and is exercised by
+    both local developers and the CI lint job; flake8 must not silently
+    return through requirements, config, workflow, or documentation.
+    """
+
+    def test_development_requirements_pin_ruff_exactly_without_flake8(self):
+        text = DEVELOPMENT_REQUIREMENTS.read_text(encoding="utf-8")
+        self.assertEqual(_development_requirements_errors(text), [])
+
+    def test_flake8_config_is_removed(self):
+        self.assertFalse(
+            FLAKE8_CONFIG.exists(),
+            ".flake8 must be deleted now that ruff owns the lint contract.",
+        )
+
+    def test_pyproject_is_valid_toml_and_expresses_ruff_contract(self):
+        self.assertTrue(
+            PYPROJECT.is_file(),
+            "pyproject.toml must hold the root [tool.ruff] configuration.",
+        )
+        text = PYPROJECT.read_text(encoding="utf-8")
+        data = tomllib.loads(text)
+        self.assertIn("ruff", data.get("tool", {}))
+        self.assertEqual(_ruff_config_errors(text), [])
+
+    def test_pytest_configuration_stays_in_pytest_ini(self):
+        self.assertTrue(
+            PYTEST_INI.is_file(),
+            "pytest.ini must remain the pytest configuration home.",
+        )
+        self.assertIn(
+            "[pytest]",
+            PYTEST_INI.read_text(encoding="utf-8"),
+        )
+        data = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+        self.assertNotIn(
+            "pytest",
+            data.get("tool", {}),
+            "pytest configuration must not migrate into pyproject.toml.",
+        )
+
+    def test_lint_job_runs_blocking_ruff_and_keeps_cfn_lint(self):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(_lint_job_errors(text), [])
+
+    def test_agents_docs_reflect_ruff_and_python_314(self):
+        text = AGENTS_DOC.read_text(encoding="utf-8")
+        self.assertEqual(_agents_doc_errors(text), [])
+
+    def test_developer_docs_have_no_flake8_references(self):
+        for doc in (AGENTS_DOC, README, OPS_PLAYBOOK):
+            text = doc.read_text(encoding="utf-8")
+            self.assertNotRegex(
+                text,
+                r"(?i)flake8",
+                f"{doc.name} must not reference flake8.",
+            )
+
+    def test_readme_documents_the_ruff_lint_gate(self):
+        text = README.read_text(encoding="utf-8")
+        self.assertIn(
+            "ruff check .",
+            text,
+            "README.md must document the ruff lint gate.",
+        )
+
+    def test_ops_playbook_ci_order_includes_ruff(self):
+        text = OPS_PLAYBOOK.read_text(encoding="utf-8")
+        pipeline_lines = [
+            line
+            for line in text.splitlines()
+            if "Security Scan" in line and "Lint" in line
+        ]
+        self.assertTrue(
+            pipeline_lines,
+            "OPS_PLAYBOOK.md must keep a documented CI pipeline order.",
+        )
+        self.assertTrue(
+            any("ruff" in line.lower() for line in pipeline_lines),
+            "OPS_PLAYBOOK.md CI order must name the ruff lint gate.",
+        )
+
+
+class RuffLintGateNegativeTests(SimpleTestCase):
+    """Mutation negatives prove the ruff guards are not vacuous."""
+
+    def test_loose_ruff_pin_is_rejected(self):
+        text = DEVELOPMENT_REQUIREMENTS.read_text(encoding="utf-8")
+        mutated = text.replace(RUFF_PIN, "ruff>=0.17.8")
+        self.assertNotEqual(mutated, text)
+        self.assertTrue(_development_requirements_errors(mutated))
+
+    def test_ruff_version_drift_is_rejected(self):
+        text = DEVELOPMENT_REQUIREMENTS.read_text(encoding="utf-8")
+        mutated = text.replace(RUFF_PIN, "ruff==0.17.9")
+        self.assertNotEqual(mutated, text)
+        self.assertTrue(_development_requirements_errors(mutated))
+
+    def test_reintroduced_flake8_pin_is_rejected(self):
+        text = DEVELOPMENT_REQUIREMENTS.read_text(encoding="utf-8")
+        mutated = text + "flake8==7.0.0\n"
+        self.assertTrue(_development_requirements_errors(mutated))
+
+    def test_pyproject_contract_mutations_are_detected(self):
+        text = PYPROJECT.read_text(encoding="utf-8")
+        mutations = (
+            (
+                "target-version",
+                'target-version = "py314"',
+                'target-version = "py312"',
+            ),
+            ("line-length", "line-length = 88", "line-length = 100"),
+            (
+                "select",
+                'select = ["E", "W", "F"]',
+                'select = ["E", "W"]',
+            ),
+            (
+                "ignore",
+                'ignore = ["E203", "W503"]',
+                'ignore = ["W503"]',
+            ),
+            ("exclude", '    ".venv",', '    ".env",'),
+            (
+                "pytest-table",
+                "[tool.ruff]",
+                "[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n"
+                "[tool.ruff]",
+            ),
+            (
+                "invalid-toml",
+                "line-length = 88",
+                "line-length =",
+            ),
+        )
+        for label, old, new in mutations:
+            with self.subTest(mutation=label):
+                self.assertIn(old, text)
+                mutated = text.replace(old, new, 1)
+                self.assertNotEqual(mutated, text)
+                self.assertTrue(
+                    _ruff_config_errors(mutated),
+                    f"ruff contract guard missed mutation: {label}",
+                )
+
+    def test_flake8_step_reintroduction_is_rejected(self):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        mutated = text.replace(
+            "run: ruff check .",
+            "run: flake8 .",
+            1,
+        )
+        self.assertNotEqual(mutated, text)
+        self.assertTrue(_lint_job_errors(mutated))
+
+    def test_flake8_step_added_alongside_ruff_is_rejected(self):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        mutated = text.replace(
+            "run: ruff check .",
+            "run: ruff check .\n"
+            "      - name: Lint (Flake8)\n"
+            "        run: flake8 .",
+            1,
+        )
+        self.assertNotEqual(mutated, text)
+        self.assertTrue(_lint_job_errors(mutated))
+
+    def test_nonblocking_ruff_step_is_rejected(self):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        for suffix in (" || true", " || exit 0"):
+            with self.subTest(suffix=suffix):
+                mutated = text.replace(
+                    "run: ruff check .",
+                    "run: ruff check ." + suffix,
+                    1,
+                )
+                self.assertNotEqual(mutated, text)
+                self.assertTrue(_lint_job_errors(mutated))
+
+    def test_continue_on_error_ruff_step_is_rejected(self):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        mutated = text.replace(
+            "        run: ruff check .",
+            "        continue-on-error: true\n"
+            "        run: ruff check .",
+            1,
+        )
+        self.assertNotEqual(mutated, text)
+        self.assertTrue(_lint_job_errors(mutated))
+
+    def test_cfn_lint_removal_is_rejected(self):
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        mutated = text.replace(
+            "run: cfn-lint template.yaml edge-template.yaml",
+            "run: echo skipped",
+            1,
+        )
+        self.assertNotEqual(mutated, text)
+        self.assertTrue(_lint_job_errors(mutated))
+
+    def test_agents_docs_mutations_are_detected(self):
+        text = AGENTS_DOC.read_text(encoding="utf-8")
+        mutations = (
+            (
+                "flake8-command",
+                "ruff check .",
+                "flake8 .",
+            ),
+            (
+                "stale-python-version",
+                "- Python 3.14 in CI",
+                "- Python 3.11/3.12 in CI",
+            ),
+        )
+        for label, old, new in mutations:
+            with self.subTest(mutation=label):
+                self.assertIn(old, text)
+                mutated = text.replace(old, new, 1)
+                self.assertNotEqual(mutated, text)
+                self.assertTrue(
+                    _agents_doc_errors(mutated),
+                    f"docs guard missed mutation: {label}",
+                )
+        ci_line = next(
+            line for line in text.splitlines() if "CI order" in line
+        )
+        mutated = text.replace(ci_line, ci_line.replace("ruff", "lint"))
+        self.assertNotEqual(mutated, text)
+        self.assertTrue(_agents_doc_errors(mutated))
