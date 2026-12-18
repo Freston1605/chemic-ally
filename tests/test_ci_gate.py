@@ -16,7 +16,6 @@ dependency) to validate the pre-commit hook config. ``SimpleTestCase``
 blocks all DB access; these checks touch only the filesystem.
 """
 
-import os
 import re
 import tempfile
 import tomllib
@@ -30,7 +29,9 @@ from tests.uv_guard_shared import (
     PIP_INSTALL_RE,
     SETUP_UV_ACTION,
     UV_VERSION,
+    generated_requirements_exports as _generated_requirements_exports,
     pinned_uv_step_indices,
+    requirements_cleanup_errors as _requirements_cleanup_errors,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -61,11 +62,6 @@ ACTIVE_DEPENDENCY_FILES = (
     PRECOMMIT_CONFIG,
 )
 
-RUFF_PIN = "ruff==0.17.8"
-TY_PIN = "ty==1.5.0"
-DJANGO_STUBS_PIN = "django-stubs==6.1.3"
-PRECOMMIT_PIN = "pre-commit==4.7.0"
-PYTEST_COV_PIN = "pytest-cov==6.1.1"
 LAMBDA_BASE_IMAGE = "public.ecr.aws/lambda/python:3.14"
 UV_SOURCE_IMAGE_REPO = "ghcr.io/astral-sh/uv"
 MIGRATED_UV_JOBS = (
@@ -143,32 +139,63 @@ DEV_DEPENDENCIES = (
     "cfn-lint==1.58.0",
     "pyyaml>=6.0.1",
 )
-LOCKED_EXACT_VERSIONS = {
-    "chempy": "0.9.0",
-    "django": "5.2.18",
-    "pint": "0.24.4",
-    "pyparsing": "3.2.3",
-    "python-dotenv": "1.2.4",
-    "boto3": "1.38.7",
-    "django-storages": "1.14.5",
-    "djangorestframework": "3.15.2",
-    "gunicorn": "22.0.0",
-    "psycopg2-binary": "2.9.13",
-    "pytest": "8.4.0",
-    "pytest-django": "4.11.1",
-    "pytest-cov": "6.1.1",
-    "pytest-env": "1.1.5",
-    "ruff": "0.17.8",
-    "ty": "1.5.0",
-    "django-stubs": "6.1.3",
-    "pre-commit": "4.7.0",
-    "cfn-lint": "1.58.0",
-}
-LOCKED_RANGES = (
-    ("mangum", "0.19", None),
-    ("pyyaml", "6.0.1", None),
-    ("numpy", "2.1.0", "3"),
-    ("scipy", "1.14.0", "2"),
+def _requirement_name(requirement):
+    """Return the lowercased distribution name of a requirement string."""
+    match = re.match(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)", requirement)
+    return match.group(1).lower() if match else ""
+
+
+def _pinned_requirement(requirements, package):
+    """Return the single exact-pinned requirement for package."""
+    matches = [
+        requirement
+        for requirement in requirements
+        if _requirement_name(requirement) == package.lower()
+        and "==" in requirement
+    ]
+    if len(matches) != 1:
+        raise AssertionError(
+            f"expected one exact pin for {package}, found {matches!r}"
+        )
+    return matches[0]
+
+
+def _lock_expectations(*requirement_sets):
+    """Derive lockfile exact pins and bounded ranges from the manifest sets."""
+    exact = {}
+    ranges = []
+    for requirements in requirement_sets:
+        for requirement in requirements:
+            name = _requirement_name(requirement)
+            if "==" in requirement:
+                exact[name] = requirement.split("==", 1)[1]
+                continue
+            match = re.fullmatch(
+                r"(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)"
+                r">=(?P<lower>[^,<]+)(?:,<(?P<upper>.+))?",
+                requirement,
+            )
+            if match is not None:
+                ranges.append(
+                    (
+                        match.group("name").lower(),
+                        match.group("lower"),
+                        match.group("upper"),
+                    )
+                )
+    return exact, tuple(ranges)
+
+
+RUFF_PIN = _pinned_requirement(DEV_DEPENDENCIES, "ruff")
+TY_PIN = _pinned_requirement(DEV_DEPENDENCIES, "ty")
+DJANGO_STUBS_PIN = _pinned_requirement(DEV_DEPENDENCIES, "django-stubs")
+PRECOMMIT_PIN = _pinned_requirement(DEV_DEPENDENCIES, "pre-commit")
+PYTEST_COV_PIN = _pinned_requirement(DEV_DEPENDENCIES, "pytest-cov")
+LOCKED_EXACT_VERSIONS, LOCKED_RANGES = _lock_expectations(
+    BASE_DEPENDENCIES,
+    LAMBDA_EXTRA,
+    PRODUCTION_EXTRA,
+    DEV_DEPENDENCIES,
 )
 MANUAL_SETUP_RE = re.compile(
     r"python3?[ \t]+-m[ \t]+venv|pip3?[ \t]+install|"
@@ -347,52 +374,6 @@ def _legacy_dependency_reference_errors(text):
             "uv manages .venv"
         )
     return errors
-
-
-def _generated_requirements_exports(repo_root):
-    """Return repository-relative generated requirements export paths."""
-    ignored_dirs = {
-        ".git",
-        ".venv",
-        "__pycache__",
-        ".pytest_cache",
-        ".ruff_cache",
-        ".mypy_cache",
-        ".tox",
-    }
-    exports = []
-    for dirpath, dirnames, filenames in os.walk(repo_root):
-        dirnames[:] = sorted(
-            name for name in dirnames if name not in ignored_dirs
-        )
-        for filename in sorted(filenames):
-            lowered = filename.lower()
-            if "requirements" in lowered and lowered.endswith(".txt"):
-                exports.append(
-                    Path(dirpath, filename).relative_to(repo_root)
-                )
-    return exports
-
-
-def _requirements_cleanup_errors(repo_root):
-    """Return violations of the #111 legacy requirements cleanup."""
-    errors = []
-    if (repo_root / "requirements").exists():
-        errors.append("legacy requirements/ directory must be deleted")
-    if (repo_root / "requirements.txt").exists():
-        errors.append("legacy root requirements.txt must be deleted")
-    for relative in _generated_requirements_exports(repo_root):
-        errors.append(
-            "generated requirements export must not be committed: "
-            f"{relative.as_posix()}"
-        )
-    return errors
-
-
-def _requirement_name(requirement):
-    """Return the lowercased distribution name of a requirement string."""
-    match = re.match(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)", requirement)
-    return match.group(1).lower() if match else ""
 
 
 def _development_dependencies_errors(pyproject_text):
@@ -707,11 +688,27 @@ def _uv_workflow_doc_errors(text):
         errors.append("documentation must document running commands via 'uv run'")
     if ".venv" not in text:
         errors.append("documentation must explain that uv manages .venv")
+    if "uv.lock" not in text:
+        errors.append("documentation must reference the committed uv.lock")
     if MANUAL_SETUP_RE.search(text):
         errors.append(
             "documentation must not keep manual virtualenv/pip setup "
             "instructions for local development"
         )
+    return errors
+
+
+def _ops_runbook_command_errors(text):
+    """Return bare script commands in OPS_PLAYBOOK.md that skip uv."""
+    errors = []
+    for line in text.splitlines():
+        if re.search(r"\bpython3?\s+scripts/", line) and (
+            "uv run --locked --no-dev python " not in line
+        ):
+            errors.append(
+                "OPS_PLAYBOOK.md script commands must use the locked uv "
+                f"environment: {line.strip()}"
+            )
     return errors
 
 
@@ -2473,6 +2470,20 @@ class UVLocalWorkflowDocsTests(SimpleTestCase):
         text = README.read_text(encoding="utf-8")
         self.assertIn("Python 3.14", text)
 
+    def test_ops_runbook_script_commands_use_locked_uv(self):
+        text = OPS_PLAYBOOK.read_text(encoding="utf-8")
+        self.assertEqual(_ops_runbook_command_errors(text), [])
+
+    def test_ops_runbook_bare_script_command_mutation_is_detected(self):
+        text = OPS_PLAYBOOK.read_text(encoding="utf-8")
+        mutated = text.replace(
+            "uv run --locked --no-dev python scripts/verify_edge.py",
+            "python scripts/verify_edge.py",
+            1,
+        )
+        self.assertNotEqual(mutated, text)
+        self.assertTrue(_ops_runbook_command_errors(mutated))
+
 
 class UVLocalWorkflowDocsNegativeTests(SimpleTestCase):
     """Mutation negatives prove the uv workflow docs guards are not vacuous."""
@@ -2482,6 +2493,7 @@ class UVLocalWorkflowDocsNegativeTests(SimpleTestCase):
             ("missing-uv-sync", "uv sync", "sync"),
             ("missing-uv-run", "uv run ", ""),
             ("missing-venv", ".venv", "virtualenv-dir"),
+            ("missing-lockfile", "uv.lock", "lockfile"),
             (
                 "manual-setup",
                 "uv sync",

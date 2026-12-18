@@ -5,7 +5,10 @@ agree on the canonical pinned uv environment, so the constants and the
 workflow step-matching logic live here instead of being duplicated.
 """
 
+import os
 import re
+import subprocess
+from pathlib import Path
 
 UV_VERSION = "0.14.0"
 SETUP_UV_ACTION = "astral-sh/setup-uv@v10"
@@ -60,3 +63,77 @@ def pinned_uv_step_indices(steps):
         ):
             indices["sync"] = index
     return indices
+
+
+def _is_requirements_export(filename):
+    lowered = filename.lower()
+    return "requirements" in lowered and lowered.endswith(".txt")
+
+
+def _tracked_paths(repo_root):
+    """Return git-tracked paths when repo_root is a git worktree."""
+    if not (repo_root / ".git").exists():
+        return None
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(repo_root), "ls-files", "-z"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return [Path(entry) for entry in completed.stdout.split("\0") if entry]
+
+
+def generated_requirements_exports(repo_root):
+    """Return generated requirements exports present in the repository.
+
+    Only git-tracked files count when the repository is available, so a
+    developer's untracked scratch files do not fail the guard. A tempdir
+    without git (used by negative tests) falls back to a directory walk.
+    """
+    repo_root = Path(repo_root)
+    tracked = _tracked_paths(repo_root)
+    if tracked is not None:
+        return sorted(
+            path
+            for path in tracked
+            if _is_requirements_export(path.name)
+        )
+    ignored_dirs = {
+        ".git",
+        ".venv",
+        "__pycache__",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".mypy_cache",
+        ".tox",
+    }
+    exports = []
+    for dirpath, dirnames, filenames in os.walk(repo_root):
+        dirnames[:] = sorted(
+            name for name in dirnames if name not in ignored_dirs
+        )
+        for filename in sorted(filenames):
+            if _is_requirements_export(filename):
+                exports.append(
+                    Path(dirpath, filename).relative_to(repo_root)
+                )
+    return sorted(exports)
+
+
+def requirements_cleanup_errors(repo_root):
+    """Return violations of the #111 legacy requirements cleanup."""
+    repo_root = Path(repo_root)
+    errors = []
+    if (repo_root / "requirements").exists():
+        errors.append("legacy requirements/ directory must be deleted")
+    if (repo_root / "requirements.txt").exists():
+        errors.append("legacy root requirements.txt must be deleted")
+    for relative in generated_requirements_exports(repo_root):
+        errors.append(
+            "generated requirements export must not be committed: "
+            f"{relative.as_posix()}"
+        )
+    return errors
