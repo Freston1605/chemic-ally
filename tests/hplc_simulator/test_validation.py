@@ -66,6 +66,40 @@ class TestColumnConfigSerializer:
         serializer = ColumnConfigSerializer(data=data)
         assert serializer.is_valid(), serializer.errors
 
+    def test_accepts_arbitrary_in_bounds_dimensions(self):
+        data = {
+            'chemistry': 'C18',
+            'length_mm': 137.5,
+            'id_mm': 2.7,
+            'particle_size_um': 3.4,
+        }
+        serializer = ColumnConfigSerializer(data=data)
+        assert serializer.is_valid(), serializer.errors
+
+    def test_rejects_out_of_bounds_dimension_with_bound_message(self):
+        data = {
+            'chemistry': 'C18',
+            'length_mm': 49,
+            'id_mm': 4.6,
+            'particle_size_um': 5.0,
+        }
+        serializer = ColumnConfigSerializer(data=data)
+        assert not serializer.is_valid()
+        assert serializer.errors['length_mm'] == [
+            'Ensure this value is greater than or equal to 50.',
+        ]
+
+    def test_rejects_unknown_chemistry(self):
+        data = {
+            'chemistry': 'Unobtainium',
+            'length_mm': 150,
+            'id_mm': 4.6,
+            'particle_size_um': 5.0,
+        }
+        serializer = ColumnConfigSerializer(data=data)
+        assert not serializer.is_valid()
+        assert 'chemistry' in serializer.errors
+
 
 class TestOperationConfigSerializer:
     """Test operation parameter validation."""

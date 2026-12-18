@@ -5,27 +5,26 @@ from django.db import IntegrityError
 from django.shortcuts import get_object_or_404
 from django.views.generic import TemplateView
 from rest_framework import status
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from rest_framework.permissions import AllowAny
 
-from .models import Level, UserScore, LevelProgress
+from . import parameter_contract as contract
+from .models import Level, LevelProgress, UserScore
 from .serializers import (
-    LevelListSerializer,
     LevelDetailSerializer,
+    LevelListSerializer,
+    LevelProgressSerializer,
+    ScoreSubmissionSerializer,
     SimulationRequestSerializer,
     SimulationResponseSerializer,
-    ScoreSubmissionSerializer,
     UserScoreSerializer,
-    LevelProgressSerializer,
+    serializer_errors_from_issues,
 )
 from .simulation.engine import (
     AnalyteProperties,
-    ColumnConfig,
-    MobilePhaseConfig,
-    OperationConfig,
-    generate_chromatogram,
     calculate_score,
+    generate_chromatogram,
 )
 from .tokens import (
     hash_result_token,
@@ -137,6 +136,19 @@ class SimulateView(APIView):
         level_id = data['level_id']
         level = get_object_or_404(Level, id=level_id, is_active=True)
 
+        available_columns = level.available_columns
+        if not isinstance(available_columns, (list, tuple, set)):
+            available_columns = None
+        issues = contract.validate_column_chemistry(
+            data['column']['chemistry'],
+            available_columns=available_columns,
+        )
+        if issues:
+            return Response(
+                {'errors': serializer_errors_from_issues(issues)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         analytes = []
         for analyte in level.analytes.all():
             analytes.append(AnalyteProperties(
@@ -149,27 +161,12 @@ class SimulateView(APIView):
                 extinction_coefficient=analyte.extinction_coefficient,
             ))
 
-        mobile_config = MobilePhaseConfig(
-            start_b=data['mobile_phase']['start_b'],
-            end_b=data['mobile_phase']['end_b'],
-            ramp_time=data['mobile_phase']['ramp_time'],
-            ph=data['mobile_phase']['ph'],
-            buffer_concentration_mm=data['mobile_phase']['buffer_concentration_mm'],
-            is_gradient=data['mobile_phase'].get('is_gradient', True),
+        mobile_config = contract.build_mobile_phase_config(
+            data['mobile_phase']
         )
-
-        column_config = ColumnConfig(
-            chemistry=data['column']['chemistry'],
-            length_mm=data['column']['length_mm'],
-            id_mm=data['column']['id_mm'],
-            particle_size_um=data['column']['particle_size_um'],
-        )
-
-        operation_config = OperationConfig(
-            flow_rate_ml_min=data['operation']['flow_rate_ml_min'],
-            temperature_c=data['operation']['temperature_c'],
-            injection_volume_ul=data['operation']['injection_volume_ul'],
-            dwell_time_min=data['operation'].get('dwell_time_min', 1.0),
+        column_config = contract.build_column_config(data['column'])
+        operation_config = contract.build_operation_config(
+            data['operation']
         )
 
         try:

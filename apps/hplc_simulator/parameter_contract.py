@@ -1,0 +1,374 @@
+"""Pure Simulation parameter contract for the HPLC simulator.
+
+This module is the single source of truth for parameter bounds, defaults,
+allowed column chemistries, Standard column sizes, cross-field rules, engine
+configuration construction, stored-metadata validation, and browser contract
+export data. It intentionally has no framework dependencies so it can be
+imported and tested on its own.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+COLUMN_CHEMISTRIES = ('C18', 'C8', 'C4', 'Phenyl')
+SILICA_COLUMN_CHEMISTRIES = ('C18', 'C8', 'C4')
+UNSUPPORTED_COLUMN_CHEMISTRIES = ('HILIC', 'NP')
+SILICA_PH_MAX = 7.5
+
+MOBILE_PHASE_BOUNDS: dict[str, tuple[float, float]] = {
+    'start_b': (0, 100),
+    'end_b': (0, 100),
+    'ramp_time': (0.5, 60),
+    'ph': (2.0, 8.0),
+    'buffer_concentration_mm': (1, 100),
+}
+COLUMN_BOUNDS: dict[str, tuple[float, float]] = {
+    'length_mm': (50, 250),
+    'id_mm': (2.1, 4.6),
+    'particle_size_um': (1.8, 5.0),
+}
+OPERATION_BOUNDS: dict[str, tuple[float, float]] = {
+    'flow_rate_ml_min': (0.1, 5.0),
+    'temperature_c': (20, 80),
+    'injection_volume_ul': (1, 100),
+    'dwell_time_min': (0.1, 10.0),
+}
+PARAMETER_BOUNDS = {
+    'mobile_phase': MOBILE_PHASE_BOUNDS,
+    'column': COLUMN_BOUNDS,
+    'operation': OPERATION_BOUNDS,
+}
+
+MOBILE_PHASE_DEFAULTS: dict[str, Any] = {
+    'start_b': 5,
+    'end_b': 95,
+    'ramp_time': 20,
+    'ph': 3.0,
+    'buffer_concentration_mm': 10,
+    'is_gradient': True,
+}
+COLUMN_DEFAULTS: dict[str, Any] = {
+    'chemistry': 'C18',
+    'length_mm': 150,
+    'id_mm': 4.6,
+    'particle_size_um': 5.0,
+}
+OPERATION_DEFAULTS: dict[str, Any] = {
+    'flow_rate_ml_min': 1.0,
+    'temperature_c': 30,
+    'injection_volume_ul': 10,
+    'dwell_time_min': 1.0,
+}
+
+STANDARD_COLUMN_SIZES = {
+    'length_mm': (50, 100, 150, 250),
+    'id_mm': (2.1, 3.0, 4.6),
+    'particle_size_um': (1.8, 3.0, 5.0),
+}
+
+INVALID_NUMBER_MESSAGE = 'A valid number is required.'
+
+
+@dataclass(frozen=True)
+class ValidationIssue:
+    """One canonical validation failure addressed by field path."""
+
+    path: tuple[str, ...]
+    message: str
+    code: str
+
+
+def is_finite_number(value: Any) -> bool:
+    """Return True only for non-boolean finite int/float values."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _bound_issue(
+    path: tuple[str, ...],
+    value: Any,
+    bounds: tuple[float, float],
+) -> ValidationIssue | None:
+    minimum, maximum = bounds
+    if not is_finite_number(value):
+        return ValidationIssue(path, INVALID_NUMBER_MESSAGE, 'invalid_number')
+    if value < minimum:
+        return ValidationIssue(
+            path,
+            f'Ensure this value is greater than or equal to {minimum}.',
+            'min_value',
+        )
+    if value > maximum:
+        return ValidationIssue(
+            path,
+            f'Ensure this value is less than or equal to {maximum}.',
+            'max_value',
+        )
+    return None
+
+
+def _validate_numeric_group(
+    data: Mapping[str, Any],
+    bounds: Mapping[str, tuple[float, float]],
+    prefix: tuple[str, ...],
+) -> list[ValidationIssue]:
+    issues: list[ValidationIssue] = []
+    for name, (minimum, maximum) in bounds.items():
+        if name not in data:
+            continue
+        issue = _bound_issue(prefix + (name,), data[name], (minimum, maximum))
+        if issue is not None:
+            issues.append(issue)
+    return issues
+
+
+def validate_mobile_phase(
+    data: Mapping[str, Any],
+    *,
+    prefix: tuple[str, ...] = ('mobile_phase',),
+) -> list[ValidationIssue]:
+    """Validate present mobile-phase fields and cross-field ordering."""
+    issues = _validate_numeric_group(data, MOBILE_PHASE_BOUNDS, prefix)
+    start_b = data.get('start_b')
+    end_b = data.get('end_b')
+    if (
+        is_finite_number(start_b)
+        and is_finite_number(end_b)
+        and end_b < start_b
+    ):
+        issues.append(ValidationIssue(
+            prefix + ('end_b',),
+            'end_b must be greater than or equal to start_b',
+            'end_b_before_start_b',
+        ))
+    return issues
+
+
+def validate_column_chemistry(
+    chemistry: Any,
+    *,
+    available_columns: Sequence[str] | None = None,
+    prefix: tuple[str, ...] = ('column',),
+) -> list[ValidationIssue]:
+    """Validate the chemistry whitelist and optional Level availability."""
+    path = prefix + ('chemistry',)
+    if chemistry in UNSUPPORTED_COLUMN_CHEMISTRIES:
+        return [ValidationIssue(
+            path,
+            f'{chemistry} retention model is not implemented. '
+            'Only reversed-phase (C18, C8, C4, Phenyl) is supported.',
+            'unsupported_chemistry',
+        )]
+    if chemistry not in COLUMN_CHEMISTRIES:
+        return [ValidationIssue(
+            path,
+            f"Unsupported column chemistry {chemistry!r}. "
+            'Choose from C18, C8, C4, Phenyl.',
+            'unknown_chemistry',
+        )]
+    if available_columns is not None and chemistry not in available_columns:
+        return [ValidationIssue(
+            path,
+            f'Column chemistry {chemistry} is not available for this level',
+            'unavailable_chemistry',
+        )]
+    return []
+
+
+def validate_column(
+    data: Mapping[str, Any],
+    *,
+    available_columns: Sequence[str] | None = None,
+    prefix: tuple[str, ...] = ('column',),
+) -> list[ValidationIssue]:
+    """Validate present column fields, chemistry, and dimensions."""
+    issues = _validate_numeric_group(data, COLUMN_BOUNDS, prefix)
+    if 'chemistry' in data:
+        issues.extend(validate_column_chemistry(
+            data['chemistry'],
+            available_columns=available_columns,
+            prefix=prefix,
+        ))
+    return issues
+
+
+def validate_operation(
+    data: Mapping[str, Any],
+    *,
+    prefix: tuple[str, ...] = ('operation',),
+) -> list[ValidationIssue]:
+    """Validate present operation fields."""
+    return _validate_numeric_group(data, OPERATION_BOUNDS, prefix)
+
+
+def validate_silica_ph(
+    mobile_phase: Mapping[str, Any],
+    column: Mapping[str, Any],
+    *,
+    mobile_prefix: tuple[str, ...] = ('mobile_phase',),
+    column_prefix: tuple[str, ...] = ('column',),
+) -> list[ValidationIssue]:
+    """Apply the silica pH safety rule when both inputs are present."""
+    ph = mobile_phase.get('ph')
+    chemistry = column.get('chemistry')
+    if (
+        not is_finite_number(ph)
+        or chemistry not in SILICA_COLUMN_CHEMISTRIES
+        or ph <= SILICA_PH_MAX
+    ):
+        return []
+    return [ValidationIssue(
+        mobile_prefix + ('ph',),
+        f'pH {ph} exceeds safe range for {chemistry} '
+        'silica columns (max ~7.5)',
+        'silica_ph_exceeded',
+    )]
+
+
+def validate_simulation_parameters(
+    mobile_phase: Mapping[str, Any],
+    column: Mapping[str, Any],
+    operation: Mapping[str, Any],
+    *,
+    available_columns: Sequence[str] | None = None,
+) -> list[ValidationIssue]:
+    """Validate a complete or partial simulation parameter set."""
+    issues = validate_mobile_phase(mobile_phase)
+    issues.extend(validate_column(column, available_columns=available_columns))
+    issues.extend(validate_operation(operation))
+    issues.extend(validate_silica_ph(mobile_phase, column))
+    return issues
+
+
+def validate_stored_metadata(
+    mobile_phase: Mapping[str, Any] | None = None,
+    column_config: Mapping[str, Any] | None = None,
+    operation_config: Mapping[str, Any] | None = None,
+    *,
+    available_columns: Sequence[str] | None = None,
+) -> list[ValidationIssue]:
+    """Validate present fields of stored run metadata.
+
+    Omitted groups and omitted fields are left alone so historical partial
+    payloads remain valid. Present values are checked against the same bounds,
+    chemistry, availability, cross-field, and pH rules as the request path.
+    """
+    mobile = mobile_phase if mobile_phase is not None else {}
+    column = column_config if column_config is not None else {}
+    operation = operation_config if operation_config is not None else {}
+
+    issues: list[ValidationIssue] = []
+    if not isinstance(mobile, Mapping):
+        issues.append(ValidationIssue(
+            ('mobile_phase',), 'Must be a JSON object', 'invalid_metadata',
+        ))
+        mobile = {}
+    else:
+        issues.extend(validate_mobile_phase(mobile, prefix=('mobile_phase',)))
+
+    if not isinstance(column, Mapping):
+        issues.append(ValidationIssue(
+            ('column_config',), 'Must be a JSON object', 'invalid_metadata',
+        ))
+        column = {}
+    else:
+        issues.extend(validate_column(
+            column,
+            available_columns=available_columns,
+            prefix=('column_config',),
+        ))
+
+    if not isinstance(operation, Mapping):
+        issues.append(ValidationIssue(
+            ('operation_config',), 'Must be a JSON object', 'invalid_metadata',
+        ))
+        operation = {}
+    else:
+        issues.extend(validate_operation(
+            operation, prefix=('operation_config',)
+        ))
+
+    issues.extend(validate_silica_ph(
+        mobile,
+        column,
+        mobile_prefix=('mobile_phase',),
+        column_prefix=('column_config',),
+    ))
+    return issues
+
+
+def build_mobile_phase_config(data: Mapping[str, Any]):
+    """Build an engine MobilePhaseConfig using contract defaults."""
+    from .simulation.engine import MobilePhaseConfig
+
+    values = {**MOBILE_PHASE_DEFAULTS, **data}
+    return MobilePhaseConfig(
+        start_b=values['start_b'],
+        end_b=values['end_b'],
+        ramp_time=values['ramp_time'],
+        ph=values['ph'],
+        buffer_concentration_mm=values['buffer_concentration_mm'],
+        is_gradient=values['is_gradient'],
+    )
+
+
+def build_column_config(data: Mapping[str, Any]):
+    """Build an engine ColumnConfig using contract defaults."""
+    from .simulation.engine import ColumnConfig
+
+    values = {**COLUMN_DEFAULTS, **data}
+    return ColumnConfig(
+        chemistry=values['chemistry'],
+        length_mm=values['length_mm'],
+        id_mm=values['id_mm'],
+        particle_size_um=values['particle_size_um'],
+    )
+
+
+def build_operation_config(data: Mapping[str, Any]):
+    """Build an engine OperationConfig using contract defaults."""
+    from .simulation.engine import OperationConfig
+
+    values = {**OPERATION_DEFAULTS, **data}
+    return OperationConfig(
+        flow_rate_ml_min=values['flow_rate_ml_min'],
+        temperature_c=values['temperature_c'],
+        injection_volume_ul=values['injection_volume_ul'],
+        dwell_time_min=values['dwell_time_min'],
+    )
+
+
+def get_browser_contract() -> dict[str, Any]:
+    """Return JSON-serializable parameter metadata for the browser."""
+    return {
+        'chemistries': list(COLUMN_CHEMISTRIES),
+        'bounds': {
+            group: {
+                name: {'min': minimum, 'max': maximum}
+                for name, (minimum, maximum) in bounds.items()
+            }
+            for group, bounds in PARAMETER_BOUNDS.items()
+        },
+        'defaults': {
+            'mobile_phase': dict(MOBILE_PHASE_DEFAULTS),
+            'column': dict(COLUMN_DEFAULTS),
+            'operation': dict(OPERATION_DEFAULTS),
+        },
+        'standard_column_sizes': {
+            name: list(sizes)
+            for name, sizes in STANDARD_COLUMN_SIZES.items()
+        },
+        'rules': {
+            'silica_ph_max': SILICA_PH_MAX,
+            'silica_chemistries': list(SILICA_COLUMN_CHEMISTRIES),
+            'supported_chemistries': list(COLUMN_CHEMISTRIES),
+            'end_b_min_start_b': True,
+        },
+    }

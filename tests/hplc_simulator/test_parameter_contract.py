@@ -1,0 +1,420 @@
+"""Direct tests for the pure Simulation parameter contract (ticket #114).
+
+The contract module must not depend on Django or DRF: it owns numeric bounds,
+defaults, finite checks, chemistry rules, level availability, cross-field
+rules, standard column sizes, stored-metadata validation, engine config
+builders, and browser contract export data.
+"""
+
+import math
+from pathlib import Path
+
+import pytest
+from hplc_simulator import parameter_contract as contract
+
+
+class TestContractConstants:
+    """Bounds, defaults, chemistries, and standard sizes."""
+
+    def test_column_dimension_bounds(self):
+        assert contract.COLUMN_BOUNDS['length_mm'] == (50, 250)
+        assert contract.COLUMN_BOUNDS['id_mm'] == (2.1, 4.6)
+        assert contract.COLUMN_BOUNDS['particle_size_um'] == (1.8, 5.0)
+
+    def test_standard_column_sizes_unchanged(self):
+        assert list(contract.STANDARD_COLUMN_SIZES['length_mm']) == [
+            50, 100, 150, 250,
+        ]
+        assert list(contract.STANDARD_COLUMN_SIZES['id_mm']) == [
+            2.1, 3.0, 4.6,
+        ]
+        assert list(contract.STANDARD_COLUMN_SIZES['particle_size_um']) == [
+            1.8, 3.0, 5.0,
+        ]
+
+    def test_mobile_phase_and_operation_bounds(self):
+        assert contract.MOBILE_PHASE_BOUNDS == {
+            'start_b': (0, 100),
+            'end_b': (0, 100),
+            'ramp_time': (0.5, 60),
+            'ph': (2.0, 8.0),
+            'buffer_concentration_mm': (1, 100),
+        }
+        assert contract.OPERATION_BOUNDS == {
+            'flow_rate_ml_min': (0.1, 5.0),
+            'temperature_c': (20, 80),
+            'injection_volume_ul': (1, 100),
+            'dwell_time_min': (0.1, 10.0),
+        }
+
+    def test_defaults(self):
+        assert contract.MOBILE_PHASE_DEFAULTS == {
+            'start_b': 5,
+            'end_b': 95,
+            'ramp_time': 20,
+            'ph': 3.0,
+            'buffer_concentration_mm': 10,
+            'is_gradient': True,
+        }
+        assert contract.COLUMN_DEFAULTS == {
+            'chemistry': 'C18',
+            'length_mm': 150,
+            'id_mm': 4.6,
+            'particle_size_um': 5.0,
+        }
+        assert contract.OPERATION_DEFAULTS == {
+            'flow_rate_ml_min': 1.0,
+            'temperature_c': 30,
+            'injection_volume_ul': 10,
+            'dwell_time_min': 1.0,
+        }
+
+    def test_supported_chemistries(self):
+        assert set(contract.COLUMN_CHEMISTRIES) == {
+            'C18', 'C8', 'C4', 'Phenyl',
+        }
+        assert set(contract.SILICA_COLUMN_CHEMISTRIES) == {
+            'C18', 'C8', 'C4',
+        }
+
+    def test_contract_module_has_no_django_or_drf_imports(self):
+        source = Path(contract.__file__).read_text(encoding='utf-8')
+        assert 'django' not in source
+        assert 'rest_framework' not in source
+
+
+class TestContractNumericChecks:
+    """Finite-number checks and bounds on present fields."""
+
+    @pytest.mark.parametrize('value', [float('nan'), float('inf'),
+                                       float('-inf'), '150', None, True])
+    def test_rejects_non_finite_and_non_numeric(self, value):
+        issues = contract.validate_column(
+            {'chemistry': 'C18', 'length_mm': value}
+        )
+        assert any(issue.path == ('column', 'length_mm') for issue in issues)
+
+    @pytest.mark.parametrize('length', [49.9, 250.1])
+    def test_rejects_out_of_bounds_column_dimension(self, length):
+        issues = contract.validate_column(
+            {'chemistry': 'C18', 'length_mm': length}
+        )
+        assert [issue.path for issue in issues] == [
+            ('column', 'length_mm'),
+        ]
+
+    def test_accepts_arbitrary_in_bounds_column_dimensions(self):
+        issues = contract.validate_column(
+            {
+                'chemistry': 'C18',
+                'length_mm': 137.5,
+                'id_mm': 2.7,
+                'particle_size_um': 3.4,
+            }
+        )
+        assert issues == []
+
+    def test_column_bounds_inclusive(self):
+        issues = contract.validate_column(
+            {
+                'chemistry': 'Phenyl',
+                'length_mm': 50,
+                'id_mm': 4.6,
+                'particle_size_um': 1.8,
+            }
+        )
+        assert issues == []
+        issues = contract.validate_column(
+            {
+                'chemistry': 'Phenyl',
+                'length_mm': 250,
+                'id_mm': 2.1,
+                'particle_size_um': 5.0,
+            }
+        )
+        assert issues == []
+
+
+class TestContractChemistry:
+    """Supported chemistry whitelist and Level availability."""
+
+    @pytest.mark.parametrize('chemistry', ['HILIC', 'NP'])
+    def test_rejects_unsupported_reversed_phase_modes_with_legacy_message(
+        self, chemistry
+    ):
+        issues = contract.validate_column_chemistry(chemistry)
+        assert len(issues) == 1
+        assert issues[0].path == ('column', 'chemistry')
+        assert issues[0].code == 'unsupported_chemistry'
+        assert issues[0].message == (
+            f'{chemistry} retention model is not implemented. '
+            'Only reversed-phase (C18, C8, C4, Phenyl) is supported.'
+        )
+
+    @pytest.mark.parametrize('chemistry', ['C18', 'C8', 'C4', 'Phenyl'])
+    def test_accepts_supported_chemistries(self, chemistry):
+        assert contract.validate_column_chemistry(chemistry) == []
+
+    @pytest.mark.parametrize('chemistry', ['XYZ', '', None])
+    def test_rejects_unknown_chemistry(self, chemistry):
+        issues = contract.validate_column_chemistry(chemistry)
+        assert len(issues) == 1
+        assert issues[0].code == 'unknown_chemistry'
+        assert issues[0].path == ('column', 'chemistry')
+
+    def test_level_availability_rule(self):
+        issues = contract.validate_column_chemistry(
+            'C8', available_columns=['C18', 'Phenyl']
+        )
+        assert len(issues) == 1
+        assert issues[0].code == 'unavailable_chemistry'
+        assert issues[0].path == ('column', 'chemistry')
+
+    def test_level_availability_allows_listed_chemistry(self):
+        assert contract.validate_column_chemistry(
+            'C18', available_columns=['C18']
+        ) == []
+
+
+class TestContractCrossFieldRules:
+    """Ordering and silica pH safety rule."""
+
+    def test_rejects_end_b_below_start_b(self):
+        issues = contract.validate_mobile_phase(
+            {'start_b': 60, 'end_b': 50}
+        )
+        assert len(issues) == 1
+        assert issues[0].code == 'end_b_before_start_b'
+        assert issues[0].message == (
+            'end_b must be greater than or equal to start_b'
+        )
+
+    def test_allows_equal_start_and_end_b(self):
+        assert contract.validate_mobile_phase(
+            {'start_b': 50, 'end_b': 50}
+        ) == []
+
+    @pytest.mark.parametrize('chemistry', ['C18', 'C8', 'C4'])
+    def test_silica_pH_rule(self, chemistry):
+        issues = contract.validate_silica_ph(
+            {'ph': 8.0}, {'chemistry': chemistry}
+        )
+        assert len(issues) == 1
+        assert issues[0].path == ('mobile_phase', 'ph')
+        assert issues[0].message == (
+            f'pH 8.0 exceeds safe range for {chemistry} '
+            'silica columns (max ~7.5)'
+        )
+
+    def test_phenyl_not_subject_to_silica_pH_rule(self):
+        assert contract.validate_silica_ph(
+            {'ph': 8.0}, {'chemistry': 'Phenyl'}
+        ) == []
+
+    def test_silica_pH_at_limit_allowed(self):
+        assert contract.validate_silica_ph(
+            {'ph': 7.5}, {'chemistry': 'C18'}
+        ) == []
+
+    def test_full_validation_reports_nested_paths(self):
+        issues = contract.validate_simulation_parameters(
+            mobile_phase={
+                'start_b': 5, 'end_b': 95, 'ramp_time': 20,
+                'ph': 8.0, 'buffer_concentration_mm': 10,
+            },
+            column={
+                'chemistry': 'C18', 'length_mm': 150,
+                'id_mm': 4.6, 'particle_size_um': 5.0,
+            },
+            operation={
+                'flow_rate_ml_min': 1.0, 'temperature_c': 30,
+                'injection_volume_ul': 10, 'dwell_time_min': 1.0,
+            },
+            available_columns=['C18'],
+        )
+        assert [issue.path for issue in issues] == [
+            ('mobile_phase', 'ph'),
+        ]
+
+
+class TestContractStoredMetadata:
+    """Stored run metadata validation accepts partial legacy payloads."""
+
+    def test_partial_legacy_payload_is_valid(self):
+        issues = contract.validate_stored_metadata(
+            mobile_phase={'start_b': 5, 'end_b': 95},
+            column_config={'chemistry': 'C18'},
+            operation_config={'flow_rate_ml_min': 1.0},
+        )
+        assert issues == []
+
+    def test_full_valid_metadata_is_valid(self):
+        issues = contract.validate_stored_metadata(
+            mobile_phase={
+                'start_b': 5, 'end_b': 95, 'ramp_time': 20,
+                'ph': 3.0, 'buffer_concentration_mm': 25,
+                'is_gradient': True,
+            },
+            column_config={
+                'chemistry': 'C18', 'length_mm': 137.5,
+                'id_mm': 2.7, 'particle_size_um': 3.4,
+            },
+            operation_config={
+                'flow_rate_ml_min': 1.0, 'temperature_c': 30,
+                'injection_volume_ul': 10, 'dwell_time_min': 1.0,
+            },
+            available_columns=['C18'],
+        )
+        assert issues == []
+
+    def test_out_of_bounds_present_field_rejected(self):
+        issues = contract.validate_stored_metadata(
+            column_config={'chemistry': 'C18', 'length_mm': 20},
+        )
+        assert [issue.path for issue in issues] == [
+            ('column_config', 'length_mm'),
+        ]
+
+    def test_unavailable_chemistry_rejected(self):
+        issues = contract.validate_stored_metadata(
+            column_config={'chemistry': 'C8'},
+            available_columns=['C18'],
+        )
+        assert [issue.path for issue in issues] == [
+            ('column_config', 'chemistry'),
+        ]
+
+    def test_unsupported_chemistry_rejected(self):
+        issues = contract.validate_stored_metadata(
+            column_config={'chemistry': 'HILIC'},
+        )
+        assert [issue.path for issue in issues] == [
+            ('column_config', 'chemistry'),
+        ]
+
+    def test_cross_field_and_pH_rules_apply(self):
+        issues = contract.validate_stored_metadata(
+            mobile_phase={'start_b': 60, 'end_b': 50, 'ph': 8.0},
+            column_config={'chemistry': 'C18'},
+        )
+        assert {issue.path for issue in issues} == {
+            ('mobile_phase', 'end_b'),
+            ('mobile_phase', 'ph'),
+        }
+
+    def test_non_finite_stored_value_rejected(self):
+        issues = contract.validate_stored_metadata(
+            operation_config={'flow_rate_ml_min': math.nan},
+        )
+        assert [issue.path for issue in issues] == [
+            ('operation_config', 'flow_rate_ml_min'),
+        ]
+
+
+class TestContractEngineBuilders:
+    """Builders construct the engine dataclasses from validated values."""
+
+    def test_builds_mobile_phase_config(self):
+        config = contract.build_mobile_phase_config({
+            'start_b': 10, 'end_b': 80, 'ramp_time': 15,
+            'ph': 3.2, 'buffer_concentration_mm': 20,
+            'is_gradient': False,
+        })
+        assert config.start_b == 10
+        assert config.end_b == 80
+        assert config.ramp_time == 15
+        assert config.ph == 3.2
+        assert config.buffer_concentration_mm == 20
+        assert config.is_gradient is False
+
+    def test_mobile_phase_builder_uses_contract_defaults(self):
+        config = contract.build_mobile_phase_config({})
+        assert config.start_b == 5
+        assert config.end_b == 95
+        assert config.ramp_time == 20
+        assert config.ph == 3.0
+        assert config.buffer_concentration_mm == 10
+        assert config.is_gradient is True
+
+    def test_builds_column_config(self):
+        config = contract.build_column_config({
+            'chemistry': 'C8', 'length_mm': 137.5,
+            'id_mm': 2.7, 'particle_size_um': 3.4,
+        })
+        assert config.chemistry == 'C8'
+        assert config.length_mm == 137.5
+        assert config.id_mm == 2.7
+        assert config.particle_size_um == 3.4
+
+    def test_column_builder_uses_contract_defaults(self):
+        config = contract.build_column_config({})
+        assert config.chemistry == 'C18'
+        assert config.length_mm == 150
+        assert config.id_mm == 4.6
+        assert config.particle_size_um == 5.0
+
+    def test_builds_operation_config(self):
+        config = contract.build_operation_config({
+            'flow_rate_ml_min': 2.0, 'temperature_c': 40,
+            'injection_volume_ul': 20, 'dwell_time_min': 2.5,
+        })
+        assert config.flow_rate_ml_min == 2.0
+        assert config.temperature_c == 40
+        assert config.injection_volume_ul == 20
+        assert config.dwell_time_min == 2.5
+
+    def test_operation_builder_uses_contract_defaults(self):
+        config = contract.build_operation_config({})
+        assert config.flow_rate_ml_min == 1.0
+        assert config.temperature_c == 30
+        assert config.injection_volume_ul == 10
+        assert config.dwell_time_min == 1.0
+
+
+class TestContractBrowserExport:
+    """Browser contract carries bounds, defaults, standard sizes, rules."""
+
+    def test_browser_contract_data(self):
+        data = contract.get_browser_contract()
+        assert data['chemistries'] == ['C18', 'C8', 'C4', 'Phenyl']
+        assert data['standard_column_sizes'] == {
+            'length_mm': [50, 100, 150, 250],
+            'id_mm': [2.1, 3.0, 4.6],
+            'particle_size_um': [1.8, 3.0, 5.0],
+        }
+        assert data['bounds']['column']['length_mm'] == {
+            'min': 50, 'max': 250,
+        }
+        assert data['bounds']['mobile_phase']['ph'] == {
+            'min': 2.0, 'max': 8.0,
+        }
+        assert data['bounds']['operation']['flow_rate_ml_min'] == {
+            'min': 0.1, 'max': 5.0,
+        }
+        assert data['defaults']['column'] == {
+            'chemistry': 'C18',
+            'length_mm': 150,
+            'id_mm': 4.6,
+            'particle_size_um': 5.0,
+        }
+        assert data['defaults']['mobile_phase'] == (
+            contract.MOBILE_PHASE_DEFAULTS
+        )
+        assert data['defaults']['operation'] == (
+            contract.OPERATION_DEFAULTS
+        )
+        assert data['rules']['silica_ph_max'] == 7.5
+        assert data['rules']['silica_chemistries'] == ['C18', 'C8', 'C4']
+
+    def test_browser_contract_is_json_serializable_and_isolated(self):
+        import json
+
+        first = contract.get_browser_contract()
+        second = contract.get_browser_contract()
+        assert json.loads(json.dumps(first)) == first
+        first['chemistries'].append('NP')
+        first['standard_column_sizes']['length_mm'].append(999)
+        assert second['chemistries'] == ['C18', 'C8', 'C4', 'Phenyl']
+        assert second['standard_column_sizes']['length_mm'] == [
+            50, 100, 150, 250,
+        ]

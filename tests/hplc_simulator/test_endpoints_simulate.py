@@ -151,3 +151,162 @@ class TestSimulateEndpointLevelLookup:
 
         assert response.status_code == 404
         assert response.status_code != 429
+
+
+class TestSimulateEndpointParameterContract:
+    """Ticket #114: bounded arbitrary dimensions and contract-owned rules."""
+
+    def test_arbitrary_in_bounds_dimensions_return_simulation(
+        self, client, valid_simulate_payload
+    ):
+        payload = copy.deepcopy(valid_simulate_payload)
+        payload['column'].update({
+            'length_mm': 137.5,
+            'id_mm': 4.0,
+            'particle_size_um': 3.4,
+        })
+
+        response = client.post(_simulate_url(), payload, format='json')
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body['metrics']['total_run_time'] > 0
+        assert body['metrics']['max_pressure_bar'] > 0
+        assert isinstance(body['result_token'], str) and body['result_token']
+
+    @pytest.mark.parametrize(
+        ('field', 'value', 'message'),
+        [
+            ('length_mm', 49, 'Ensure this value is greater than or equal to 50.'),
+            ('length_mm', 251,
+             'Ensure this value is less than or equal to 250.'),
+            ('id_mm', 2.0, 'Ensure this value is greater than or equal to 2.1.'),
+            ('id_mm', 4.7, 'Ensure this value is less than or equal to 4.6.'),
+            ('particle_size_um', 1.7,
+             'Ensure this value is greater than or equal to 1.8.'),
+            ('particle_size_um', 5.1,
+             'Ensure this value is less than or equal to 5.0.'),
+        ],
+    )
+    def test_out_of_bounds_dimension_rejected_with_structured_error(
+        self, client, valid_simulate_payload, field, value, message
+    ):
+        payload = copy.deepcopy(valid_simulate_payload)
+        payload['column'][field] = value
+
+        response = client.post(_simulate_url(), payload, format='json')
+
+        assert response.status_code == 400
+        errors = response.json()['errors']
+        assert errors['column'][field] == [message]
+
+    @pytest.mark.parametrize('value', ['not-a-number', '1e400'])
+    def test_non_numeric_or_non_finite_dimension_rejected(
+        self, client, valid_simulate_payload, value
+    ):
+        payload = copy.deepcopy(valid_simulate_payload)
+        payload['column']['length_mm'] = value
+
+        response = client.post(_simulate_url(), payload, format='json')
+
+        assert response.status_code == 400
+        assert 'length_mm' in response.json()['errors']['column']
+
+    def test_json_nonfinite_constant_rejected(
+        self, client, valid_simulate_payload
+    ):
+        import json
+
+        payload = copy.deepcopy(valid_simulate_payload)
+        payload['column']['length_mm'] = float('nan')
+
+        response = client.post(
+            _simulate_url(),
+            data=json.dumps(payload),
+            content_type='application/json',
+        )
+
+        assert response.status_code == 400
+
+    def test_unavailable_level_chemistry_rejected(
+        self, client, valid_simulate_payload
+    ):
+        payload = copy.deepcopy(valid_simulate_payload)
+        payload['column']['chemistry'] = 'C8'
+
+        response = client.post(_simulate_url(), payload, format='json')
+
+        assert response.status_code == 400
+        errors = response.json()['errors']
+        assert errors['column']['chemistry'] == [
+            'Column chemistry C8 is not available for this level',
+        ]
+
+    @pytest.mark.parametrize('chemistry', ['HILIC', 'NP'])
+    def test_unsupported_chemistry_keeps_legacy_error_shape_and_message(
+        self, client, valid_simulate_payload, chemistry
+    ):
+        payload = copy.deepcopy(valid_simulate_payload)
+        payload['column']['chemistry'] = chemistry
+
+        response = client.post(_simulate_url(), payload, format='json')
+
+        assert response.status_code == 400
+        errors = response.json()['errors']
+        assert errors['column']['non_field_errors'] == [
+            (
+                f'{chemistry} retention model is not implemented. '
+                'Only reversed-phase (C18, C8, C4, Phenyl) is supported.'
+            ),
+        ]
+
+    def test_unknown_chemistry_rejected(self, client, valid_simulate_payload):
+        payload = copy.deepcopy(valid_simulate_payload)
+        payload['column']['chemistry'] = 'Unobtainium'
+
+        response = client.post(_simulate_url(), payload, format='json')
+
+        assert response.status_code == 400
+        errors = response.json()['errors']
+        assert 'chemistry' in errors['column']
+
+    def test_high_ph_on_silica_keeps_nested_error_shape_and_message(
+        self, client, valid_simulate_payload
+    ):
+        payload = copy.deepcopy(valid_simulate_payload)
+        payload['mobile_phase']['ph'] = 8.0
+
+        response = client.post(_simulate_url(), payload, format='json')
+
+        assert response.status_code == 400
+        errors = response.json()['errors']
+        assert errors['mobile_phase']['ph'] == (
+            'pH 8.0 exceeds safe range for C18 silica columns (max ~7.5)'
+        )
+
+    def test_high_ph_on_phenyl_accepted(self, client, valid_simulate_payload,
+                                        api_level_with_analytes):
+        api_level_with_analytes.available_columns = ['C18', 'Phenyl']
+        api_level_with_analytes.save(update_fields=['available_columns'])
+        payload = copy.deepcopy(valid_simulate_payload)
+        payload['column']['chemistry'] = 'Phenyl'
+        payload['mobile_phase']['ph'] = 8.0
+
+        response = client.post(_simulate_url(), payload, format='json')
+
+        assert response.status_code == 200
+
+    def test_end_b_below_start_b_keeps_ordering_error_shape(
+        self, client, valid_simulate_payload
+    ):
+        payload = copy.deepcopy(valid_simulate_payload)
+        payload['mobile_phase']['start_b'] = 60
+        payload['mobile_phase']['end_b'] = 50
+
+        response = client.post(_simulate_url(), payload, format='json')
+
+        assert response.status_code == 400
+        errors = response.json()['errors']
+        assert errors['mobile_phase']['non_field_errors'] == [
+            'end_b must be greater than or equal to start_b',
+        ]
