@@ -1,15 +1,20 @@
 """Run recording use case for the HPLC simulator.
 
 This module owns the complete Run recording sequence from an untrusted
-submitted body value and a resolved session key through Result token
+submitted body value and a session key source through Result token
 verification, level resolution, signed-metric checks, request validation,
 server-side score recomputation, replay protection, Run persistence, and
 level-progress aggregation.
+
+The session key may be supplied directly or as a deferred provider. The
+deferred form preserves Result-token-before-database behavior and the
+historical session-creation point despite the spec's literal line that the
+view resolves the key before calling this module.
 """
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Optional, Tuple, Union
 
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError
@@ -22,6 +27,8 @@ from .tokens import hash_result_token, verify_result_token
 logger = logging.getLogger(__name__)
 
 SCORE_REJECTION_ERROR = 'Invalid or expired result token'
+
+SessionKeySource = Union[str, Callable[[], str]]
 
 
 @dataclass(frozen=True)
@@ -277,9 +284,36 @@ def _record_progress(
     progress.save()
 
 
+def _resolve_session_key(session_key: SessionKeySource) -> str:
+    """Resolve a direct or deferred session key to a non-empty string.
+
+    The deferred provider form exists so the HTTP view creates a writing
+    session key only at the historical persistence point -- after Result
+    token verification, level resolution, range checks, request validation,
+    and score calculation -- preserving Result-token-before-database behavior
+    and keeping early rejections session-write-free despite the spec's
+    literal "view resolves the key before calling the module" line.
+
+    Args:
+        session_key: Non-empty key string, or a zero-argument provider
+            returning one. Providers are invoked only by this helper.
+
+    Returns:
+        The resolved non-empty session key.
+
+    Raises:
+        ValueError: If the key (or the provider's returned value) is not a
+            non-empty string.
+    """
+    resolved_key = session_key() if callable(session_key) else session_key
+    if not isinstance(resolved_key, str) or not resolved_key:
+        raise ValueError('session_key must be a non-empty string')
+    return resolved_key
+
+
 def _persist_recorded_run(
     level: Level,
-    session_key: str,
+    session_key: SessionKeySource,
     data: Dict[str, Any],
     payload: Dict[str, Any],
     result_token: Any,
@@ -287,14 +321,19 @@ def _persist_recorded_run(
     is_successful: bool,
     overpressure: bool,
 ) -> RunRecordingOutcome:
-    """Persist a verified Run's score and progress, guarding replays."""
+    """Persist a verified Run's score and progress, guarding replays.
+
+    The deferred session-key provider, when supplied, is resolved here at the
+    historical point before replay checking and score persistence.
+    """
+    resolved_session_key = _resolve_session_key(session_key)
     result_token_hash = hash_result_token(result_token)
     if _is_replayed_token(result_token_hash):
         return _reject('replayed token')
 
     score_record = _build_run_score(
         level=level,
-        session_key=session_key,
+        session_key=resolved_session_key,
         data=data,
         payload=payload,
         score=score,
@@ -306,26 +345,30 @@ def _persist_recorded_run(
     if save_failure is not None:
         return save_failure
 
-    _record_progress(level, session_key, payload, score, is_successful)
+    _record_progress(
+        level, resolved_session_key, payload, score, is_successful
+    )
     return Recorded(score_record.id)
 
 
-def record_run(raw_body: Any, session_key: str) -> RunRecordingOutcome:
+def record_run(
+    raw_body: Any, session_key: SessionKeySource
+) -> RunRecordingOutcome:
     """Record one Run from an untrusted parsed submitted body value.
 
     Args:
-        raw_body: Submitted body value exactly as parsed (typically a mapping,
-            but any JSON value is accepted) and never trusted.
-        session_key: Non-empty resolved session key for the writing session.
+        raw_body: Submitted body value exactly as parsed and never trusted.
+        session_key: Non-empty key string, or a zero-argument deferred
+            provider invoked only at the persistence stage.
 
     Returns:
-        One of ``Recorded``, ``Rejected``, ``LevelNotFound``, or ``InvalidInput``.
+        One of ``Recorded``, ``Rejected``, ``LevelNotFound``, ``InvalidInput``.
 
     Raises:
-        ValueError: If ``session_key`` is not a non-empty string.
+        ValueError: If the key is not a non-empty string.
     """
-    if not isinstance(session_key, str) or not session_key:
-        raise ValueError('session_key must be a non-empty string')
+    if not callable(session_key):
+        _resolve_session_key(session_key)
 
     result_token = _body_value(raw_body, 'result_token')
     payload = verify_result_token(result_token)

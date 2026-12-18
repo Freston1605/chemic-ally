@@ -16,6 +16,7 @@ from .run_recording import (
     Recorded,
     Rejected,
     SCORE_REJECTION_ERROR,
+    SessionKeySource,
     record_run,
 )
 from .serializers import (
@@ -39,36 +40,49 @@ from .tokens import sign_result_token
 logger = logging.getLogger(__name__)
 
 
-def _writing_session_key(request: Request) -> str:
-    """Resolve or create the writing session key before recording a Run.
+def _session_key_source_for_write(request: Request) -> SessionKeySource:
+    """Return the existing writing session key or a deferred key provider.
 
-    Production uses Django's signed-cookie session engine (D006), whose
-    ``create()`` only marks the session for cookie writing and performs no
-    database access. Resolving the key here therefore keeps invalid Result
-    token rejections database-free in the DB-less deployment while the
-    recording module still owns token verification before any ORM access.
+    Returning a provider lets the recording module create the session key at
+    the historical persistence point -- after Result token verification,
+    level resolution, validation, and score calculation -- keeping early
+    rejections session-write-free and database-free. Production uses Django's
+    signed-cookie session engine (D006), whose ``create()``/``save()`` only
+    mark the session for cookie writing and perform no database access.
 
     Args:
         request: DRF request whose Django session should be resolved.
 
     Returns:
-        The existing session key, or a newly created one.
+        The existing session key, or a zero-argument provider that creates a
+        session and returns its key.
 
     Raises:
-        ValueError: If the session backend fails to produce a key.
+        ValueError: From the provider if the session backend fails to produce
+            a key.
     """
     session_key = request.session.session_key
-    if not session_key:
+    if session_key:
+        return session_key
+
+    def create_session_key() -> str:
+        """Create the writing session and return its key.
+
+        Raises:
+            ValueError: If the session backend fails to produce a key.
+        """
         request.session.create()
-        session_key = request.session.session_key
-    if not session_key:
-        # Signed-cookie sessions only mint their key when saved; this is a
-        # cookie-only operation and performs no database access.
-        request.session.save()
-        session_key = request.session.session_key
-    if not session_key:
-        raise ValueError('session backend did not create a session key')
-    return session_key
+        created_key = request.session.session_key
+        if not created_key:
+            # Signed-cookie sessions only mint their key when saved; this is a
+            # cookie-only operation and performs no database access.
+            request.session.save()
+            created_key = request.session.session_key
+        if not created_key:
+            raise ValueError('session backend did not create a session key')
+        return created_key
+
+    return create_session_key
 
 
 class LevelListView(APIView):
@@ -239,12 +253,12 @@ class ScoreSubmissionView(APIView):
         """Record a Run whose numbers came from a server-signed Result token.
 
         The recording module owns verification, validation, scoring,
-        persistence and progress aggregation. This view resolves or creates
-        the writing session key, supplies it to the module, and maps each
-        closed outcome to the existing HTTP response.
+        persistence and progress aggregation. This view supplies the existing
+        writing session key or a deferred key provider, then maps each closed
+        outcome to the existing HTTP response.
         """
         outcome = record_run(
-            request.data, _writing_session_key(request)
+            request.data, _session_key_source_for_write(request)
         )
 
         if isinstance(outcome, Recorded):

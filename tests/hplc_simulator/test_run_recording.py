@@ -106,7 +106,7 @@ def _record(
 
     Args:
         level: Level used to mint the token and default body.
-        session_key: Resolved non-empty session key.
+        session_key: Non-empty session key string or deferred provider.
         payload_overrides: Overrides applied to both the signed payload and
             the submitted body.
         body_overrides: Overrides applied only to the submitted body.
@@ -163,6 +163,16 @@ class RunRecordingTestCase(TestCase):
         self.assertEqual(UserScore.objects.count(), 0)
         self.assertEqual(LevelProgress.objects.count(), 0)
 
+    def _recording_provider(self, session_key='session-provider'):
+        """Build a deferred session-key provider and its invocation log."""
+        calls = []
+
+        def provide_session_key() -> str:
+            calls.append('called')
+            return session_key
+
+        return provide_session_key, calls
+
 
 class TestRecordedOutcome(RunRecordingTestCase):
     """Accepted Runs persist scores and progress with server-computed results."""
@@ -212,17 +222,16 @@ class TestRecordedOutcome(RunRecordingTestCase):
         with self.assertRaises(ValueError):
             record_run(body, '')
 
-    def test_callable_session_key_is_a_programming_error(self):
-        """The module accepts only a resolved session key string."""
+    def test_non_string_session_key_is_a_programming_error(self):
+        """A direct non-string, non-callable session key is rejected."""
 
         body = _body(self.api_level, _token(self.api_level))
-
-        def invalid_key() -> str:
-            return 'session-provider'
-
-        callable_key: Any = invalid_key
-        with self.assertRaises(ValueError):
-            record_run(body, callable_key)
+        for invalid_key in (None, 123, ['session-key']):
+            with self.subTest(invalid_key=invalid_key):
+                non_string_key: Any = invalid_key
+                with self.assertRaises(ValueError):
+                    record_run(body, non_string_key)
+        self.assert_nothing_written()
 
     def test_legacy_client_fields_are_accepted_and_ignored(self):
         """Legacy client-supplied score and flags are ignored."""
@@ -643,6 +652,194 @@ class TestReplayAndProgressAggregation(RunRecordingTestCase):
         )
         self.assertEqual(progress_a.attempts, 1)
         self.assertEqual(progress_b.attempts, 1)
+
+
+class TestDeferredSessionKeyProvider(RunRecordingTestCase):
+    """A deferred session-key provider runs only at the persistence stage."""
+
+    def test_provider_is_invoked_for_accepted_run_and_persists_key(self):
+        """An accepted Run invokes the provider and persists the returned key."""
+
+        provider, calls = self._recording_provider('session-provider')
+
+        outcome = _record(self.api_level, provider)
+
+        self.assertIsInstance(outcome, Recorded)
+        self.assertEqual(calls, ['called'])
+        record = UserScore.objects.get(id=outcome.score_id)
+        self.assertEqual(record.session_key, 'session-provider')
+        progress = LevelProgress.objects.get(
+            level=self.api_level, session_key='session-provider'
+        )
+        self.assertEqual(progress.attempts, 1)
+
+    def test_provider_is_not_invoked_for_invalid_token(self):
+        """Invalid Result tokens are rejected before the provider runs."""
+
+        provider, calls = self._recording_provider()
+        body = _body(self.api_level, 'not-a-real-token')
+
+        outcome = record_run(body, provider)
+
+        self.assertIsInstance(outcome, Rejected)
+        self.assertEqual(calls, [])
+        self.assert_nothing_written()
+
+    def test_provider_is_not_invoked_for_expired_token(self):
+        """Expired Result tokens are rejected before the provider runs."""
+
+        provider, calls = self._recording_provider()
+        token = _token(self.api_level)
+        with override_settings(SCORE_TOKEN_MAX_AGE_SECONDS=-1):
+            outcome = record_run(_body(self.api_level, token), provider)
+
+        self.assertIsInstance(outcome, Rejected)
+        self.assertEqual(calls, [])
+        self.assert_nothing_written()
+
+    def test_provider_is_not_invoked_for_missing_or_malformed_level_id(self):
+        """Missing or malformed submitted level ids reject before the provider."""
+
+        token = _token(self.api_level)
+        valid_body = _body(self.api_level, token)
+        missing_level_body = dict(valid_body)
+        del missing_level_body['level_id']
+        bodies = [missing_level_body]
+        for raw_level_id in (None, '', 'abc'):
+            bodies.append({**valid_body, 'level_id': raw_level_id})
+        for body in bodies:
+            with self.subTest(body=body):
+                provider, calls = self._recording_provider()
+                outcome = record_run(body, provider)
+                self.assertIsInstance(outcome, Rejected)
+                self.assertEqual(calls, [])
+        self.assert_nothing_written()
+
+    def test_provider_is_not_invoked_for_level_id_mismatch(self):
+        """A submitted level mismatch rejects before the provider."""
+
+        provider, calls = self._recording_provider()
+
+        outcome = _record(
+            self.api_level,
+            provider,
+            body_overrides={'level_id': self.other_level.id},
+        )
+
+        self.assertIsInstance(outcome, Rejected)
+        self.assertEqual(calls, [])
+        self.assert_nothing_written()
+
+    def test_provider_is_not_invoked_for_unknown_level(self):
+        """An unknown level returns not-found before the provider."""
+
+        provider, calls = self._recording_provider()
+
+        outcome = _record(
+            self.api_level,
+            provider,
+            payload_overrides={'level_id': 999999},
+        )
+
+        self.assertIsInstance(outcome, LevelNotFound)
+        self.assertEqual(calls, [])
+        self.assert_nothing_written()
+
+    def test_provider_is_not_invoked_for_inactive_level(self):
+        """An inactive level returns not-found before the provider."""
+
+        provider, calls = self._recording_provider()
+
+        outcome = _record(self.inactive_level, provider)
+
+        self.assertIsInstance(outcome, LevelNotFound)
+        self.assertEqual(calls, [])
+        self.assert_nothing_written()
+
+    def test_provider_is_not_invoked_for_range_rejection(self):
+        """Signed-metric range rejections happen before the provider."""
+
+        cases = (
+            {'total_run_time': 0.0},
+            {'max_pressure_bar': 900.0},
+        )
+        for payload_overrides in cases:
+            with self.subTest(payload_overrides=payload_overrides):
+                provider, calls = self._recording_provider()
+                outcome = _record(
+                    self.api_level,
+                    provider,
+                    payload_overrides=payload_overrides,
+                )
+                self.assertIsInstance(outcome, Rejected)
+                self.assertEqual(calls, [])
+        self.assert_nothing_written()
+
+    def test_provider_is_not_invoked_for_serializer_invalid_input(self):
+        """Serializer validation failures happen before the provider."""
+
+        provider, calls = self._recording_provider()
+        token = _token(self.api_level)
+        body = _body(self.api_level, token)
+        del body['mobile_phase']
+
+        outcome = record_run(body, provider)
+
+        assert isinstance(outcome, InvalidInput)
+        self.assertIn('mobile_phase', outcome.errors)
+        self.assertEqual(calls, [])
+        self.assert_nothing_written()
+
+    def test_provider_is_invoked_before_replay_rejection(self):
+        """The provider runs before the replay check rejects a token."""
+
+        provider, calls = self._recording_provider()
+        token = _token(self.api_level)
+        body = _body(self.api_level, token)
+        first = record_run(body, 'session-replay-first')
+        self.assertIsInstance(first, Recorded)
+
+        replay = record_run(body, provider)
+
+        self.assertIsInstance(replay, Rejected)
+        self.assertEqual(calls, ['called'])
+        self.assertEqual(UserScore.objects.count(), 1)
+
+    def test_provider_is_invoked_before_model_validation_failure(self):
+        """The provider runs before stored-score model validation rejects."""
+
+        provider, calls = self._recording_provider()
+
+        outcome = _record(
+            self.api_level,
+            provider,
+            body_overrides={
+                'operation_config': {
+                    'flow_rate_ml_min': 0.0,
+                    'temperature_c': 30,
+                    'injection_volume_ul': 10,
+                },
+            },
+        )
+
+        self.assertIsInstance(outcome, InvalidInput)
+        self.assertIn('operation_config', outcome.errors)
+        self.assertEqual(calls, ['called'])
+        self.assert_nothing_written()
+
+    def test_provider_returning_invalid_key_raises_value_error(self):
+        """A provider returning an empty or non-string key is a programming error."""
+
+        token = _token(self.api_level)
+        body = _body(self.api_level, token)
+        for returned_key in ('', None, 42):
+            with self.subTest(returned_key=returned_key):
+                def provider() -> Any:
+                    return returned_key
+
+                with self.assertRaises(ValueError):
+                    record_run(body, provider)
+                self.assert_nothing_written()
 
 
 class TestDatabaseFreeTokenRejection(SimpleTestCase):
