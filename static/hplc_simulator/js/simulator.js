@@ -60,21 +60,26 @@ function loadDimensionFields() {
     return fields;
 }
 
-function boundValidationSpecs(contract, dimensionFields) {
-    const labels = {
-        start_b: 'Start B%',
-        end_b: 'End B%',
-        ramp_time: 'Ramp time',
-        ph: 'pH',
-        buffer_concentration_mm: 'Buffer concentration',
-        column_length_mm: 'Column length',
-        column_id_mm: 'Column inner diameter',
-        particle_size_um: 'Particle size',
-        flow_rate_ml_min: 'Flow rate',
-        temperature_c: 'Temperature',
-        injection_volume_ul: 'Injection volume',
-        dwell_time_min: 'Dwell time',
-    };
+function collectValidationLabels(root, labels) {
+    root.querySelectorAll('label[data-validation-field]').forEach((label) => {
+        const field = label.dataset.validationField;
+        const text = label.textContent.trim();
+        if (field && text) {
+            labels[field] = text;
+        }
+    });
+    root.querySelectorAll('template').forEach((template) => {
+        collectValidationLabels(template.content, labels);
+    });
+}
+
+function loadValidationLabels() {
+    const labels = {};
+    collectValidationLabels(document, labels);
+    return labels;
+}
+
+function boundValidationSpecs(contract, dimensionFields, validationLabels = {}) {
     const columnFieldsByContractKey = {};
     for (const [field, mapping] of Object.entries(dimensionFields)) {
         columnFieldsByContractKey[mapping.contractKey] = field;
@@ -90,7 +95,7 @@ function boundValidationSpecs(contract, dimensionFields) {
                 field,
                 group,
                 boundKey,
-                label: labels[field] || field,
+                label: validationLabels[field] || field,
             });
         }
     }
@@ -362,7 +367,11 @@ function hplcSimulator() {
             };
 
             for (const { field, group, boundKey, label } of (
-                boundValidationSpecs(contract, this.dimensionFields)
+                boundValidationSpecs(
+                    contract,
+                    this.dimensionFields,
+                    loadValidationLabels(),
+                )
             )) {
                 validateBound(field, group, boundKey, label);
             }

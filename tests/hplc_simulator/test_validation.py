@@ -1,29 +1,18 @@
-import pytest
 from django.core.exceptions import ValidationError
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
+
+from hplc_simulator import parameter_contract as contract
 from hplc_simulator.models import Level, UserScore
 from hplc_simulator.serializers import (
     ColumnConfigSerializer,
     MobilePhaseSerializer,
     OperationConfigSerializer,
     SimulationRequestSerializer,
+    serializer_errors,
 )
 
 
-@pytest.fixture
-def sample_level(db):
-    return Level.objects.create(
-        name='Test Level',
-        slug='test-level-django',
-        description='Test',
-        difficulty='beginner',
-        available_columns=['C18'],
-        max_pressure_bar=400.0,
-        base_points=10000.0,
-    )
-
-
-class TestColumnConfigSerializer:
+class TestColumnConfigSerializer(SimpleTestCase):
     """Test column chemistry validation."""
 
     def test_rejects_hilic(self):
@@ -102,21 +91,22 @@ class TestColumnConfigSerializer:
         assert not serializer.is_valid()
         assert 'chemistry' in serializer.errors
 
-    @pytest.mark.parametrize(
-        'field', ['length_mm', 'id_mm', 'particle_size_um']
-    )
-    @pytest.mark.parametrize('value', ['NaN', 'Infinity', '-Infinity'])
-    def test_rejects_non_finite_dimension_values(self, field, value):
-        data = {
-            'chemistry': 'C18',
-            'length_mm': 150,
-            'id_mm': 4.6,
-            'particle_size_um': 5.0,
-        }
-        data[field] = value
-        serializer = ColumnConfigSerializer(data=data)
-        assert not serializer.is_valid()
-        assert serializer.errors[field] == ['A valid number is required.']
+    def test_rejects_non_finite_dimension_values(self):
+        for field in ('length_mm', 'id_mm', 'particle_size_um'):
+            for value in ('NaN', 'Infinity', '-Infinity'):
+                with self.subTest(field=field, value=value):
+                    data = {
+                        'chemistry': 'C18',
+                        'length_mm': 150,
+                        'id_mm': 4.6,
+                        'particle_size_um': 5.0,
+                    }
+                    data[field] = value
+                    serializer = ColumnConfigSerializer(data=data)
+                    assert not serializer.is_valid()
+                    assert serializer.errors[field] == [
+                        'A valid number is required.',
+                    ]
 
 
 class TestNonFiniteRequestParameters(SimpleTestCase):
@@ -153,7 +143,111 @@ class TestNonFiniteRequestParameters(SimpleTestCase):
                 ]
 
 
-class TestOperationConfigSerializer:
+class TestSerializerErrorMapping(SimpleTestCase):
+    """Serializer errors divert configured issue codes to non-field errors."""
+
+    def test_diverts_non_field_codes_and_maps_remaining_issues(self):
+        issues = [
+            contract.ValidationIssue(
+                ('start_b',), 'bad number', 'invalid_number'
+            ),
+            contract.ValidationIssue(
+                ('end_b',), 'ordering', 'end_b_before_start_b'
+            ),
+            contract.ValidationIssue(
+                ('end_b',), 'also ordering', 'end_b_before_start_b'
+            ),
+        ]
+        assert serializer_errors(
+            issues,
+            non_field_codes={'end_b_before_start_b'},
+        ) == {
+            'start_b': ['bad number'],
+            'non_field_errors': ['ordering', 'also ordering'],
+        }
+
+    def test_without_non_field_codes_maps_every_issue_by_field(self):
+        issues = [
+            contract.ValidationIssue(
+                ('column', 'chemistry'), 'unsupported', 'unknown_chemistry'
+            ),
+            contract.ValidationIssue(
+                ('column', 'length_mm'), 'too short', 'min_value'
+            ),
+        ]
+        assert serializer_errors(issues) == {
+            'column': {
+                'chemistry': ['unsupported'],
+                'length_mm': ['too short'],
+            },
+        }
+        assert serializer_errors([]) == {}
+
+
+class TestBooleanRequestParameters(SimpleTestCase):
+    """Booleans are non-numeric and rejected before numeric coercion."""
+
+    def _assert_rejected(self, serializer_class, base_data, fields):
+        for field in fields:
+            for value in (True, False):
+                with self.subTest(field=field, value=value):
+                    data = {**base_data, field: value}
+                    serializer = serializer_class(data=data)
+                    assert not serializer.is_valid()
+                    assert serializer.errors[field] == [
+                        'A valid number is required.',
+                    ]
+
+    def test_mobile_phase_rejects_booleans_for_numeric_fields(self):
+        self._assert_rejected(
+            MobilePhaseSerializer,
+            {
+                'start_b': 5,
+                'end_b': 95,
+                'ramp_time': 20,
+                'ph': 3.0,
+                'buffer_concentration_mm': 10,
+            },
+            (
+                'start_b',
+                'end_b',
+                'ramp_time',
+                'ph',
+                'buffer_concentration_mm',
+            ),
+        )
+
+    def test_column_config_rejects_booleans_for_numeric_fields(self):
+        self._assert_rejected(
+            ColumnConfigSerializer,
+            {
+                'chemistry': 'C18',
+                'length_mm': 150,
+                'id_mm': 4.6,
+                'particle_size_um': 5.0,
+            },
+            ('length_mm', 'id_mm', 'particle_size_um'),
+        )
+
+    def test_operation_config_rejects_booleans_for_numeric_fields(self):
+        self._assert_rejected(
+            OperationConfigSerializer,
+            {
+                'flow_rate_ml_min': 1.0,
+                'temperature_c': 30,
+                'injection_volume_ul': 10,
+                'dwell_time_min': 1.0,
+            },
+            (
+                'flow_rate_ml_min',
+                'temperature_c',
+                'injection_volume_ul',
+                'dwell_time_min',
+            ),
+        )
+
+
+class TestOperationConfigSerializer(SimpleTestCase):
     """Test operation parameter validation."""
 
     def test_rejects_zero_flow_rate(self):
@@ -185,7 +279,7 @@ class TestOperationConfigSerializer:
         assert serializer.is_valid(), serializer.errors
 
 
-class TestSimulationRequestSerializer:
+class TestSimulationRequestSerializer(SimpleTestCase):
     """Test cross-field validation in simulation request."""
 
     def _valid_payload(self, **overrides):
@@ -243,101 +337,23 @@ class TestSimulationRequestSerializer:
         assert 'column' in serializer.errors
 
 
-class TestUserScoreClean:
+class TestUserScoreClean(TestCase):
     """Test UserScore.clean() cross-field validation."""
 
-    def test_overpressure_flag_required_when_exceeded(self, db, sample_level):
-        """If pressure exceeds level limit, overpressure flag must be set."""
-        score = UserScore(
-            level=sample_level,
-            session_key='test-clean-1',
-            mobile_phase={'start_b': 5, 'end_b': 95},
-            column_config={'chemistry': 'C18'},
-            operation_config={'flow_rate_ml_min': 1.0},
-            total_run_time=25.0,
-            max_pressure_bar=500.0,
-            min_resolution=1.5,
-            score=300.0,
-            is_successful=True,
-            overpressure=False,
+    def setUp(self):
+        self.sample_level = Level.objects.create(
+            name='Test Level',
+            slug='test-level-django',
+            description='Test',
+            difficulty='beginner',
+            available_columns=['C18'],
+            max_pressure_bar=400.0,
+            base_points=10000.0,
         )
-        with pytest.raises(ValidationError) as exc_info:
-            score.full_clean()
-        assert 'overpressure' in exc_info.value.message_dict
 
-    def test_overpressure_accepted_when_flagged(self, db, sample_level):
-        """Overpressure is valid when flag is set."""
-        score = UserScore(
-            level=sample_level,
-            session_key='test-clean-2',
-            mobile_phase={'start_b': 5, 'end_b': 95},
-            column_config={'chemistry': 'C18'},
-            operation_config={'flow_rate_ml_min': 1.0},
-            total_run_time=25.0,
-            max_pressure_bar=500.0,
-            min_resolution=0.0,
-            score=0.0,
-            is_successful=False,
-            overpressure=True,
-        )
-        score.full_clean()
-
-    def test_hilic_column_config_rejected(self, db, sample_level):
-        score = UserScore(
-            level=sample_level,
-            session_key='test-clean-3',
-            mobile_phase={'start_b': 5, 'end_b': 95},
-            column_config={'chemistry': 'HILIC'},
-            operation_config={'flow_rate_ml_min': 1.0},
-            total_run_time=25.0,
-            max_pressure_bar=120.0,
-            min_resolution=1.5,
-            score=300.0,
-            is_successful=True,
-            overpressure=False,
-        )
-        with pytest.raises(ValidationError) as exc_info:
-            score.full_clean()
-        assert 'column_config' in exc_info.value.message_dict
-
-    def test_zero_flow_rate_rejected(self, db, sample_level):
-        score = UserScore(
-            level=sample_level,
-            session_key='test-clean-4',
-            mobile_phase={'start_b': 5, 'end_b': 95},
-            column_config={'chemistry': 'C18'},
-            operation_config={'flow_rate_ml_min': 0.0},
-            total_run_time=25.0,
-            max_pressure_bar=120.0,
-            min_resolution=1.5,
-            score=300.0,
-            is_successful=True,
-            overpressure=False,
-        )
-        with pytest.raises(ValidationError) as exc_info:
-            score.full_clean()
-        assert 'operation_config' in exc_info.value.message_dict
-
-    def test_valid_score_passes_clean(self, db, sample_level):
-        score = UserScore(
-            level=sample_level,
-            session_key='test-clean-5',
-            mobile_phase={'start_b': 5, 'end_b': 95},
-            column_config={'chemistry': 'C18'},
-            operation_config={'flow_rate_ml_min': 1.0, 'temperature_c': 30,
-                              'injection_volume_ul': 10},
-            total_run_time=25.0,
-            max_pressure_bar=120.0,
-            min_resolution=1.5,
-            score=300.0,
-            is_successful=True,
-            overpressure=False,
-        )
-        score.full_clean()
-
-    def _make_score(self, level, **overrides):
+    def _make_score(self, **overrides):
         data = {
-            'level': level,
+            'level': self.sample_level,
             'session_key': 'test-clean-metadata',
             'mobile_phase': {'start_b': 5, 'end_b': 95},
             'column_config': {'chemistry': 'C18'},
@@ -352,29 +368,113 @@ class TestUserScoreClean:
         data.update(overrides)
         return UserScore(**data)
 
-    def test_out_of_bounds_column_dimension_rejected(self, db, sample_level):
+    def test_overpressure_flag_required_when_exceeded(self):
+        """If pressure exceeds level limit, overpressure flag must be set."""
+        score = UserScore(
+            level=self.sample_level,
+            session_key='test-clean-1',
+            mobile_phase={'start_b': 5, 'end_b': 95},
+            column_config={'chemistry': 'C18'},
+            operation_config={'flow_rate_ml_min': 1.0},
+            total_run_time=25.0,
+            max_pressure_bar=500.0,
+            min_resolution=1.5,
+            score=300.0,
+            is_successful=True,
+            overpressure=False,
+        )
+        with self.assertRaises(ValidationError) as exc_info:
+            score.full_clean()
+        assert 'overpressure' in exc_info.exception.message_dict
+
+    def test_overpressure_accepted_when_flagged(self):
+        """Overpressure is valid when flag is set."""
+        score = UserScore(
+            level=self.sample_level,
+            session_key='test-clean-2',
+            mobile_phase={'start_b': 5, 'end_b': 95},
+            column_config={'chemistry': 'C18'},
+            operation_config={'flow_rate_ml_min': 1.0},
+            total_run_time=25.0,
+            max_pressure_bar=500.0,
+            min_resolution=0.0,
+            score=0.0,
+            is_successful=False,
+            overpressure=True,
+        )
+        score.full_clean()
+
+    def test_hilic_column_config_rejected(self):
+        score = UserScore(
+            level=self.sample_level,
+            session_key='test-clean-3',
+            mobile_phase={'start_b': 5, 'end_b': 95},
+            column_config={'chemistry': 'HILIC'},
+            operation_config={'flow_rate_ml_min': 1.0},
+            total_run_time=25.0,
+            max_pressure_bar=120.0,
+            min_resolution=1.5,
+            score=300.0,
+            is_successful=True,
+            overpressure=False,
+        )
+        with self.assertRaises(ValidationError) as exc_info:
+            score.full_clean()
+        assert 'column_config' in exc_info.exception.message_dict
+
+    def test_zero_flow_rate_rejected(self):
+        score = UserScore(
+            level=self.sample_level,
+            session_key='test-clean-4',
+            mobile_phase={'start_b': 5, 'end_b': 95},
+            column_config={'chemistry': 'C18'},
+            operation_config={'flow_rate_ml_min': 0.0},
+            total_run_time=25.0,
+            max_pressure_bar=120.0,
+            min_resolution=1.5,
+            score=300.0,
+            is_successful=True,
+            overpressure=False,
+        )
+        with self.assertRaises(ValidationError) as exc_info:
+            score.full_clean()
+        assert 'operation_config' in exc_info.exception.message_dict
+
+    def test_valid_score_passes_clean(self):
+        score = UserScore(
+            level=self.sample_level,
+            session_key='test-clean-5',
+            mobile_phase={'start_b': 5, 'end_b': 95},
+            column_config={'chemistry': 'C18'},
+            operation_config={'flow_rate_ml_min': 1.0, 'temperature_c': 30,
+                              'injection_volume_ul': 10},
+            total_run_time=25.0,
+            max_pressure_bar=120.0,
+            min_resolution=1.5,
+            score=300.0,
+            is_successful=True,
+            overpressure=False,
+        )
+        score.full_clean()
+
+    def test_out_of_bounds_column_dimension_rejected(self):
         score = self._make_score(
-            sample_level,
             column_config={'chemistry': 'C18', 'length_mm': 20},
         )
-        with pytest.raises(ValidationError) as exc_info:
+        with self.assertRaises(ValidationError) as exc_info:
             score.full_clean()
-        assert 'column_config' in exc_info.value.message_dict
+        assert 'column_config' in exc_info.exception.message_dict
 
-    def test_partial_legacy_metadata_is_valid(self, db, sample_level):
+    def test_partial_legacy_metadata_is_valid(self):
         score = self._make_score(
-            sample_level,
             mobile_phase={'start_b': 5, 'end_b': 95},
             column_config={'chemistry': 'C18'},
             operation_config={'flow_rate_ml_min': 1.0},
         )
         score.full_clean()
 
-    def test_arbitrary_in_bounds_column_dimensions_are_valid(
-        self, db, sample_level
-    ):
+    def test_arbitrary_in_bounds_column_dimensions_are_valid(self):
         score = self._make_score(
-            sample_level,
             column_config={
                 'chemistry': 'C18',
                 'length_mm': 137.5,
@@ -384,71 +484,58 @@ class TestUserScoreClean:
         )
         score.full_clean()
 
-    def test_unavailable_level_chemistry_rejected(self, db, sample_level):
+    def test_unavailable_level_chemistry_rejected(self):
         score = self._make_score(
-            sample_level,
             column_config={'chemistry': 'C8'},
         )
-        with pytest.raises(ValidationError) as exc_info:
+        with self.assertRaises(ValidationError) as exc_info:
             score.full_clean()
-        assert 'column_config' in exc_info.value.message_dict
+        assert 'column_config' in exc_info.exception.message_dict
 
-    def test_unknown_column_chemistry_rejected(self, db, sample_level):
+    def test_unknown_column_chemistry_rejected(self):
         score = self._make_score(
-            sample_level,
             column_config={'chemistry': 'Unobtainium'},
         )
-        with pytest.raises(ValidationError) as exc_info:
+        with self.assertRaises(ValidationError) as exc_info:
             score.full_clean()
-        assert 'column_config' in exc_info.value.message_dict
+        assert 'column_config' in exc_info.exception.message_dict
 
-    def test_mobile_phase_bounds_and_ordering_rejected(
-        self, db, sample_level
-    ):
+    def test_mobile_phase_bounds_and_ordering_rejected(self):
         score = self._make_score(
-            sample_level,
             mobile_phase={'start_b': 60, 'end_b': 50},
         )
-        with pytest.raises(ValidationError) as exc_info:
+        with self.assertRaises(ValidationError) as exc_info:
             score.full_clean()
-        assert 'mobile_phase' in exc_info.value.message_dict
+        assert 'mobile_phase' in exc_info.exception.message_dict
 
-    def test_silica_ph_rule_applies_to_stored_metadata(
-        self, db, sample_level
-    ):
+    def test_silica_ph_rule_applies_to_stored_metadata(self):
         score = self._make_score(
-            sample_level,
             mobile_phase={'ph': 8.0},
             column_config={'chemistry': 'C18'},
         )
-        with pytest.raises(ValidationError) as exc_info:
+        with self.assertRaises(ValidationError) as exc_info:
             score.full_clean()
-        assert 'mobile_phase' in exc_info.value.message_dict
+        assert 'mobile_phase' in exc_info.exception.message_dict
 
-    def test_operation_bounds_rejected(self, db, sample_level):
+    def test_operation_bounds_rejected(self):
         score = self._make_score(
-            sample_level,
             operation_config={'temperature_c': 100},
         )
-        with pytest.raises(ValidationError) as exc_info:
+        with self.assertRaises(ValidationError) as exc_info:
             score.full_clean()
-        assert 'operation_config' in exc_info.value.message_dict
+        assert 'operation_config' in exc_info.exception.message_dict
 
-    @pytest.mark.parametrize(
-        'malformed', ['C18', {'C18': True}, 123, None]
-    )
-    def test_malformed_level_available_columns_rejects_chemistry(
-        self, db, sample_level, malformed
-    ):
-        score = self._make_score(sample_level)
-        score.level.available_columns = malformed
-        with pytest.raises(ValidationError) as exc_info:
-            score.full_clean()
-        assert 'column_config' in exc_info.value.message_dict
+    def test_malformed_level_available_columns_rejects_chemistry(self):
+        for malformed in ['C18', {'C18': True}, 123, None]:
+            with self.subTest(malformed=malformed):
+                score = self._make_score()
+                score.level.available_columns = malformed
+                with self.assertRaises(ValidationError) as exc_info:
+                    score.full_clean()
+                assert 'column_config' in exc_info.exception.message_dict
 
-    @pytest.mark.parametrize(
-        ('operation_config', 'message'),
-        [
+    def test_legacy_operation_messages_preserved(self):
+        cases = [
             ({'flow_rate_ml_min': 0.0},
              'Flow rate must be strictly positive'),
             ({'flow_rate_ml_min': -0.5},
@@ -459,39 +546,55 @@ class TestUserScoreClean:
              'Injection volume must be 1-100 uL'),
             ({'injection_volume_ul': 101},
              'Injection volume must be 1-100 uL'),
-        ],
-    )
-    def test_legacy_operation_messages_preserved(
-        self, db, sample_level, operation_config, message
-    ):
-        score = self._make_score(
-            sample_level, operation_config=operation_config
-        )
-        with pytest.raises(ValidationError) as exc_info:
-            score.full_clean()
-        assert exc_info.value.message_dict['operation_config'] == [message]
+        ]
+        for operation_config, message in cases:
+            with self.subTest(
+                operation_config=operation_config, message=message
+            ):
+                score = self._make_score(
+                    operation_config=operation_config,
+                )
+                with self.assertRaises(ValidationError) as exc_info:
+                    score.full_clean()
+                assert exc_info.exception.message_dict[
+                    'operation_config'
+                ] == [message]
 
-    def test_non_object_metadata_rejected(self, db, sample_level):
+    def test_non_object_metadata_rejected(self):
         score = self._make_score(
-            sample_level,
             operation_config=['not', 'an', 'object'],
         )
-        with pytest.raises(ValidationError) as exc_info:
+        with self.assertRaises(ValidationError) as exc_info:
             score.full_clean()
-        assert 'operation_config' in exc_info.value.message_dict
+        assert 'operation_config' in exc_info.exception.message_dict
 
-    @pytest.mark.parametrize(
-        ('field', 'value'),
-        [
+    def test_non_finite_or_non_numeric_stored_metadata_rejected(self):
+        cases = [
             ('mobile_phase', {'start_b': 'NaN'}),
             ('column_config', {'chemistry': 'C18', 'length_mm': 'Infinity'}),
             ('operation_config', {'flow_rate_ml_min': 'NaN'}),
-        ],
-    )
-    def test_non_finite_or_non_numeric_stored_metadata_rejected(
-        self, db, sample_level, field, value
-    ):
-        score = self._make_score(sample_level, **{field: value})
-        with pytest.raises(ValidationError) as exc_info:
-            score.full_clean()
-        assert field in exc_info.value.message_dict
+        ]
+        for field, value in cases:
+            with self.subTest(field=field, value=value):
+                score = self._make_score(**{field: value})
+                with self.assertRaises(ValidationError) as exc_info:
+                    score.full_clean()
+                assert field in exc_info.exception.message_dict
+
+    def test_boolean_stored_metadata_rejected(self):
+        cases = [
+            ('mobile_phase', {'start_b': True}),
+            ('mobile_phase', {'ph': False}),
+            ('column_config', {'chemistry': 'C18', 'length_mm': True}),
+            ('column_config', {'chemistry': 'C18', 'id_mm': False}),
+            ('operation_config', {'flow_rate_ml_min': True}),
+            ('operation_config', {'injection_volume_ul': False}),
+        ]
+        for field, value in cases:
+            with self.subTest(field=field, value=value):
+                score = self._make_score(**{field: value})
+                with self.assertRaises(ValidationError) as exc_info:
+                    score.full_clean()
+                assert exc_info.exception.message_dict[field] == [
+                    'A valid number is required.',
+                ]
