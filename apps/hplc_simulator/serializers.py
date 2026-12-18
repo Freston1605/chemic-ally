@@ -196,8 +196,8 @@ class ScoreSubmissionSerializer(serializers.Serializer):
     (``static/hplc_simulator/js/simulator.js`` ``submitScore``, which predates
     the token) and are **never read**: they are write-only and ignored, so a
     stale tab keeps working while a patched one can no longer influence the
-    persisted result. ``overpressure`` is mirrored from the signed payload in
-    the view, not taken from here.
+    persisted result. ``overpressure`` is recomputed by Scoring in the view,
+    not taken from here or trusted from the signed token's copy alone.
     """
 
     level_id = serializers.IntegerField(min_value=1)

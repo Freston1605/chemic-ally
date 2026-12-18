@@ -12,7 +12,7 @@ serializer surface, the verification path, or the hash/uniqueness check --
 turns one of these tests red:
 
 * :class:`TestEndToEndRoundTrip` -- the happy path, plus the proof that the
-  persisted score is the server's ``calculate_score`` value rather than the
+  persisted score is the server's ``evaluate_run`` value rather than the
   client's ``score`` field.
 * :class:`TestOrganicTamperVariants` -- forgeries derived programmatically
   from a real token (index computed, never pasted).
@@ -52,7 +52,7 @@ from hplc_simulator.serializers import (
     ScoreSubmissionSerializer,
     SimulationResponseSerializer,
 )
-from hplc_simulator.simulation.engine import calculate_score
+from hplc_simulator.simulation.scoring import evaluate_run
 from hplc_simulator.tokens import (
     SIGNED_FIELDS,
     hash_result_token,
@@ -306,7 +306,7 @@ class TestEndToEndRoundTrip:
         assert payload['status'] == 'score recorded'
         assert isinstance(payload['score_id'], int)
 
-        expected_score, expected_success = calculate_score(
+        expected = evaluate_run(
             total_run_time=metrics['total_run_time'],
             min_resolution=metrics['min_resolution'],
             max_pressure_bar=metrics['max_pressure_bar'],
@@ -317,9 +317,10 @@ class TestEndToEndRoundTrip:
         record = UserScore.objects.get(
             level=api_level_with_analytes, session_key=session_key
         )
-        assert record.score == pytest.approx(expected_score)
+        assert record.score == pytest.approx(expected.score)
         assert record.score != pytest.approx(body['score'])
-        assert record.is_successful is expected_success
+        assert record.is_successful is expected.is_successful
+        assert record.overpressure is expected.overpressure
         assert record.result_token_hash == hash_result_token(
             simulated['result_token']
         )

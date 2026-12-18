@@ -25,7 +25,6 @@ from .simulation.engine import (
     MobilePhaseConfig,
     OperationConfig,
     generate_chromatogram,
-    calculate_score,
 )
 from .simulation.scoring import evaluate_run
 from .tokens import (
@@ -70,8 +69,8 @@ def _range_check_signed_metrics(payload, level):
     ``CheckConstraint``s) so a signed-but-impossible result is refused with
     the uniform 400 instead of tripping a 500 or a DB constraint later.
 
-    ``total_run_time`` must be strictly positive because it is the divisor in
-    :func:`calculate_score` and the model's ``clean()`` rejects zero.
+    ``total_run_time`` must be strictly positive because Scoring divides by it
+    and the model's ``clean()`` rejects zero.
     ``max_pressure_bar`` must not exceed the level's own limit: a run above
     the column limit is not a legitimate result of this level, and a signed
     ``overpressure`` flag must not be able to launder it into an accepted one.
@@ -305,8 +304,11 @@ class ScoreSubmissionView(APIView):
         # (e) Defensive redundancy: step (d) already makes this unreachable,
         # but it keeps the model's ``clean()`` invariant unviolatable if the
         # range check is ever loosened.
-        overpressure = bool(payload['overpressure'])
-        if payload['max_pressure_bar'] > level.max_pressure_bar and not overpressure:
+        signed_overpressure = bool(payload['overpressure'])
+        if (
+            payload['max_pressure_bar'] > level.max_pressure_bar
+            and not signed_overpressure
+        ):
             return _reject_token('overpressure flag missing')
 
         serializer = ScoreSubmissionSerializer(data=request.data)
@@ -318,17 +320,22 @@ class ScoreSubmissionView(APIView):
 
         data = serializer.validated_data
 
-        # (f) THE authoritative values: recomputed by the server from the
-        # signed metrics. ``data['score']`` / ``data['is_successful']`` are
-        # still accepted by the serializer for backward compatibility and are
-        # never read -- that is the entire point of R014.
-        score, is_successful = calculate_score(
+        # (f) THE authoritative values: recomputed by the server through the
+        # single Scoring module from the signed metrics. ``data['score']`` /
+        # ``data['is_successful']`` are still accepted by the serializer for
+        # backward compatibility and are never read -- that is the entire
+        # point of R014. The stored overpressure flag also comes from Scoring
+        # rather than from the signed flag or the legacy request field.
+        score_result = evaluate_run(
             total_run_time=payload['total_run_time'],
             min_resolution=payload['min_resolution'],
             max_pressure_bar=payload['max_pressure_bar'],
             pressure_limit=level.max_pressure_bar,
             base_points=level.base_points,
         )
+        score = score_result.score
+        is_successful = score_result.is_successful
+        overpressure = score_result.overpressure
 
         session_key = request.session.session_key
         if not session_key:
