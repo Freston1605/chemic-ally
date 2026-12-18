@@ -119,12 +119,9 @@ class SimulateView(APIView):
         level_id = data['level_id']
         level = get_object_or_404(Level, id=level_id, is_active=True)
 
-        available_columns = contract.normalize_available_columns(
-            level.available_columns
-        )
-        issues = contract.validate_column_chemistry(
+        issues = contract.validate_column_availability(
             data['column']['chemistry'],
-            available_columns=available_columns,
+            available_columns=level.available_columns,
         )
         if issues:
             return Response(

@@ -387,6 +387,37 @@ class TestSimulateEndpointParameterContract(TestCase):
                 errors = response.json()['errors']
                 assert errors[group][field] == ['A valid number is required.']
 
+    def test_boolean_request_parameters_rejected(self):
+        cases = [
+            ('mobile_phase', 'start_b'),
+            ('mobile_phase', 'end_b'),
+            ('mobile_phase', 'ramp_time'),
+            ('mobile_phase', 'ph'),
+            ('mobile_phase', 'buffer_concentration_mm'),
+            ('column', 'length_mm'),
+            ('column', 'id_mm'),
+            ('column', 'particle_size_um'),
+            ('operation', 'flow_rate_ml_min'),
+            ('operation', 'temperature_c'),
+            ('operation', 'injection_volume_ul'),
+            ('operation', 'dwell_time_min'),
+        ]
+        for group, field in cases:
+            for value in (True, False):
+                with self.subTest(group=group, field=field, value=value):
+                    payload = copy.deepcopy(self.valid_simulate_payload)
+                    payload[group][field] = value
+
+                    response = self.client.post(
+                        _simulate_url(), payload, format='json'
+                    )
+
+                    assert response.status_code == 400
+                    errors = response.json()['errors']
+                    assert errors[group][field] == [
+                        'A valid number is required.',
+                    ]
+
     def test_json_nonfinite_constant_rejected(self):
         import json
 

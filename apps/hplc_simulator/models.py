@@ -211,7 +211,6 @@ class UserScore(models.Model):
                 f'Pressure {self.max_pressure_bar:.0f} bar exceeds level limit '
                 f'{self.level.max_pressure_bar:.0f} bar; overpressure flag must be set'
             )
-        metadata_errors = {}
         available_columns = None
         if self.level_id:
             available_columns = contract.normalize_available_columns(
@@ -223,11 +222,7 @@ class UserScore(models.Model):
             self.operation_config,
             available_columns=available_columns,
         )
-        for issue in issues:
-            field = issue.path[0]
-            metadata_errors.setdefault(field, []).append(issue.message)
-        for field, messages in metadata_errors.items():
-            errors[field] = ' '.join(messages)
+        errors.update(contract.collapsed_errors_from_issues(issues))
         if errors:
             from django.core.exceptions import ValidationError
             raise ValidationError(errors)

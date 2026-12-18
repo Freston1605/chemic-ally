@@ -14,6 +14,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from .legacy_operation_messages import legacy_operation_message
+
 COLUMN_CHEMISTRIES = ('C18', 'C8', 'C4', 'Phenyl')
 SILICA_COLUMN_CHEMISTRIES = ('C18', 'C8', 'C4')
 UNSUPPORTED_COLUMN_CHEMISTRIES = ('HILIC', 'NP')
@@ -161,6 +163,26 @@ def normalize_available_columns(available_columns: Any) -> tuple[str, ...]:
     )
 
 
+def validate_column_availability(
+    chemistry: Any,
+    *,
+    available_columns: Any = None,
+    prefix: tuple[str, ...] = ('column',),
+) -> list[ValidationIssue]:
+    """Validate chemistry availability against a Level's available columns.
+
+    Missing or malformed available columns normalize to an empty set, so no
+    chemistry is considered available for that Level.
+    """
+    if chemistry in normalize_available_columns(available_columns):
+        return []
+    return [ValidationIssue(
+        prefix + ('chemistry',),
+        f'Column chemistry {chemistry} is not available for this level',
+        'unavailable_chemistry',
+    )]
+
+
 def validate_column_chemistry(
     chemistry: Any,
     *,
@@ -183,14 +205,12 @@ def validate_column_chemistry(
             'Choose from C18, C8, C4, Phenyl.',
             'unknown_chemistry',
         )]
-    if available_columns is not None and chemistry not in (
-        normalize_available_columns(available_columns)
-    ):
-        return [ValidationIssue(
-            path,
-            f'Column chemistry {chemistry} is not available for this level',
-            'unavailable_chemistry',
-        )]
+    if available_columns is not None:
+        return validate_column_availability(
+            chemistry,
+            available_columns=available_columns,
+            prefix=prefix,
+        )
     return []
 
 
@@ -220,30 +240,6 @@ def validate_operation(
     return _validate_numeric_group(data, OPERATION_BOUNDS, prefix)
 
 
-def _is_non_positive(value: Any) -> bool:
-    return is_finite_number(value) and value <= 0
-
-
-_LEGACY_OPERATION_MESSAGES: dict[
-    tuple[str, str], tuple[str, Callable[[Any], bool] | None]
-] = {
-    ('flow_rate_ml_min', 'min_value'): (
-        'Flow rate must be strictly positive',
-        _is_non_positive,
-    ),
-    ('temperature_c', 'min_value'): ('Temperature must be 20-80 C', None),
-    ('temperature_c', 'max_value'): ('Temperature must be 20-80 C', None),
-    ('injection_volume_ul', 'min_value'): (
-        'Injection volume must be 1-100 uL',
-        None,
-    ),
-    ('injection_volume_ul', 'max_value'): (
-        'Injection volume must be 1-100 uL',
-        None,
-    ),
-}
-
-
 def _validate_stored_operation(
     data: Mapping[str, Any],
     *,
@@ -252,13 +248,12 @@ def _validate_stored_operation(
     messages = []
     for issue in validate_operation(data, prefix=prefix):
         field = issue.path[-1]
-        value = data.get(field)
-        message = issue.message
-        legacy = _LEGACY_OPERATION_MESSAGES.get((field, issue.code))
-        if legacy is not None:
-            legacy_message, applies = legacy
-            if applies is None or applies(value):
-                message = legacy_message
+        legacy_message = legacy_operation_message(
+            field,
+            issue.code,
+            data.get(field),
+        )
+        message = legacy_message if legacy_message is not None else issue.message
         messages.append(ValidationIssue(issue.path, message, issue.code))
     return messages
 
@@ -362,6 +357,19 @@ def errors_from_issues(
         messages = cursor.setdefault(leaf, [])
         messages.append(issue.message)
     return errors
+
+
+def collapsed_errors_from_issues(
+    issues: Sequence[ValidationIssue],
+) -> dict[str, str]:
+    """Translate issues into top-level field keys with space-joined messages."""
+    grouped: dict[str, list[str]] = {}
+    for issue in issues:
+        grouped.setdefault(issue.path[0], []).append(issue.message)
+    return {
+        field: ' '.join(messages)
+        for field, messages in grouped.items()
+    }
 
 
 def _validated_config_values(

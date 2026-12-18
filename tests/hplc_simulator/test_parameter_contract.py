@@ -193,6 +193,36 @@ class TestContractChemistry(SimpleTestCase):
             'C18', available_columns=['C18']
         ) == []
 
+    def test_level_availability_helper_reports_only_availability(self):
+        issues = contract.validate_column_availability(
+            'C8', available_columns=['C18', 'Phenyl']
+        )
+        assert len(issues) == 1
+        assert issues[0].path == ('column', 'chemistry')
+        assert issues[0].code == 'unavailable_chemistry'
+        assert issues[0].message == (
+            'Column chemistry C8 is not available for this level'
+        )
+        assert contract.validate_column_availability(
+            'C18', available_columns=['C18']
+        ) == []
+        assert contract.validate_column_availability(
+            'HILIC', available_columns=['HILIC']
+        ) == []
+
+    def test_availability_helper_rejects_missing_or_malformed_columns(self):
+        for available_columns in [None, 'C18', {'C18': True}, 123, []]:
+            with self.subTest(available_columns=available_columns):
+                issues = contract.validate_column_availability(
+                    'C18', available_columns=available_columns
+                )
+                assert len(issues) == 1
+                assert issues[0].path == ('column', 'chemistry')
+                assert issues[0].code == 'unavailable_chemistry'
+                assert issues[0].message == (
+                    'Column chemistry C18 is not available for this level'
+                )
+
     def test_malformed_or_empty_available_columns_rejects_chemistry(self):
         for available_columns in ['C18', {'C18': True}, 123, []]:
             with self.subTest(available_columns=available_columns):
@@ -586,3 +616,30 @@ class TestContractErrorMapping(SimpleTestCase):
         assert contract.errors_from_issues([]) == {}
         issue = contract.ValidationIssue(('field',), 'bad', 'unknown')
         assert contract.errors_from_issues([issue]) == {'field': ['bad']}
+
+    def test_collapsed_errors_from_issues_joins_by_top_level_field(self):
+        issues = [
+            contract.ValidationIssue(
+                ('column', 'length_mm'), 'too short', 'min_value'
+            ),
+            contract.ValidationIssue(
+                ('column', 'id_mm'), 'too narrow', 'min_value'
+            ),
+            contract.ValidationIssue(
+                ('column', 'length_mm'), 'too long', 'max_value'
+            ),
+            contract.ValidationIssue(
+                ('mobile_phase', 'ph'), 'unsafe pH', 'silica_ph_exceeded'
+            ),
+        ]
+        assert contract.collapsed_errors_from_issues(issues) == {
+            'column': 'too short too narrow too long',
+            'mobile_phase': 'unsafe pH',
+        }
+
+    def test_collapsed_errors_from_issues_empty_and_top_level(self):
+        assert contract.collapsed_errors_from_issues([]) == {}
+        issue = contract.ValidationIssue(('field',), 'bad', 'unknown')
+        assert contract.collapsed_errors_from_issues([issue]) == {
+            'field': 'bad',
+        }

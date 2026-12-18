@@ -15,7 +15,9 @@ class _PageElements(HTMLParser):
         super().__init__()
         self.inputs = []
         self.labels = {}
+        self.label_fields = {}
         self._label_for = None
+        self._label_field = None
         self._label_parts = []
 
     def handle_starttag(self, tag, attrs):
@@ -24,6 +26,7 @@ class _PageElements(HTMLParser):
             self.inputs.append(attributes)
         elif tag == 'label':
             self._label_for = attributes.get('for')
+            self._label_field = attributes.get('data-validation-field')
             self._label_parts = []
 
     def handle_data(self, data):
@@ -34,7 +37,9 @@ class _PageElements(HTMLParser):
         if tag == 'label' and self._label_for is not None:
             text = ' '.join(''.join(self._label_parts).split())
             self.labels[self._label_for] = text
+            self.label_fields[self._label_for] = self._label_field
             self._label_for = None
+            self._label_field = None
             self._label_parts = []
 
 
@@ -177,3 +182,41 @@ class TestSimulatorPageParameterContract(SimpleTestCase):
                 control = controls[f'{prefix}-{suffix}']
                 assert control['data-dimension-field'] == field
                 assert control['data-contract-key'] == contract_key
+
+    def test_bound_controls_expose_validation_labels_for_js(self):
+        response = Client().get(_simulator_url())
+
+        assert response.status_code == 200
+        page = _page_elements(response)
+        controls = {
+            control['id']: control
+            for control in page.inputs
+            if 'id' in control
+        }
+        mobile_and_operation = (
+            ('mobile-phase-start-b', 'start_b', 'Start B%'),
+            ('mobile-phase-end-b', 'end_b', 'End B%'),
+            ('mobile-phase-ramp-time', 'ramp_time', 'Ramp Time'),
+            ('mobile-phase-ph', 'ph', 'pH'),
+            ('operation-flow-rate-ml-min', 'flow_rate_ml_min', 'Flow Rate'),
+            ('operation-temperature-c', 'temperature_c', 'Temperature'),
+            ('operation-injection-volume-ul', 'injection_volume_ul',
+             'Injection Volume'),
+            ('operation-dwell-time-min', 'dwell_time_min', 'Dwell Time'),
+        )
+        for control_id, field, label in mobile_and_operation:
+            with self.subTest(control_id=control_id):
+                assert controls[control_id]['type'] == 'range'
+                assert page.labels.get(control_id) == label
+                assert page.label_fields.get(control_id) == field
+
+        dimensions = (
+            ('column-length-mm-number', 'column_length_mm', 'Length'),
+            ('column-id-mm-number', 'column_id_mm', 'Inner diameter'),
+            ('column-particle-size-um-number', 'particle_size_um',
+             'Particle size'),
+        )
+        for control_id, field, label in dimensions:
+            with self.subTest(control_id=control_id):
+                assert page.labels.get(control_id) == label
+                assert page.label_fields.get(control_id) == field

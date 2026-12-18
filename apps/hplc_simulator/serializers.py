@@ -4,6 +4,33 @@ from . import parameter_contract as contract
 from .models import Analyte, Level, LevelProgress, UserScore
 
 
+class ContractFloatField(serializers.FloatField):
+    """Numeric field that rejects booleans before float coercion."""
+
+    def to_internal_value(self, data):
+        if isinstance(data, bool):
+            raise serializers.ValidationError(
+                contract.INVALID_NUMBER_MESSAGE,
+                code='invalid_number',
+            )
+        return super().to_internal_value(data)
+
+
+def serializer_errors(issues, *, non_field_codes=()):
+    """Translate contract issues into DRF field/non-field errors."""
+    diverted_codes = set(non_field_codes)
+    non_field_messages = [
+        issue.message for issue in issues if issue.code in diverted_codes
+    ]
+    field_issues = [
+        issue for issue in issues if issue.code not in diverted_codes
+    ]
+    errors = contract.errors_from_issues(field_issues)
+    if non_field_messages:
+        errors.setdefault('non_field_errors', []).extend(non_field_messages)
+    return errors
+
+
 class AnalyteSerializer(serializers.ModelSerializer):
     class Meta:
         model = Analyte
@@ -51,11 +78,11 @@ class LevelDetailSerializer(serializers.ModelSerializer):
 
 
 class MobilePhaseSerializer(serializers.Serializer):
-    start_b = serializers.FloatField()
-    end_b = serializers.FloatField()
-    ramp_time = serializers.FloatField()
-    ph = serializers.FloatField()
-    buffer_concentration_mm = serializers.FloatField()
+    start_b = ContractFloatField()
+    end_b = ContractFloatField()
+    ramp_time = ContractFloatField()
+    ph = ContractFloatField()
+    buffer_concentration_mm = ContractFloatField()
     is_gradient = serializers.BooleanField(
         required=False,
         default=contract.MOBILE_PHASE_DEFAULTS['is_gradient'],
@@ -64,60 +91,35 @@ class MobilePhaseSerializer(serializers.Serializer):
     def validate(self, data):
         issues = contract.validate_mobile_phase(data, prefix=())
         if issues:
-            ordering = [
-                i.message for i in issues
-                if i.code == 'end_b_before_start_b'
-            ]
-            field_issues = [
-                i for i in issues if i.code != 'end_b_before_start_b'
-            ]
-            errors = contract.errors_from_issues(field_issues)
-            if ordering:
-                errors.setdefault('non_field_errors', []).extend(ordering)
-            raise serializers.ValidationError(errors)
+            raise serializers.ValidationError(serializer_errors(
+                issues,
+                non_field_codes={'end_b_before_start_b'},
+            ))
         return data
 
 
 class ColumnConfigSerializer(serializers.Serializer):
     chemistry = serializers.CharField()
-    length_mm = serializers.FloatField()
-    id_mm = serializers.FloatField()
-    particle_size_um = serializers.FloatField()
+    length_mm = ContractFloatField()
+    id_mm = ContractFloatField()
+    particle_size_um = ContractFloatField()
 
     def validate(self, data):
         data = super().validate(data)
         issues = contract.validate_column(data, prefix=())
-        if not issues:
-            return data
-        dimension_issues = [
-            issue for issue in issues if issue.path != ('chemistry',)
-        ]
-        if dimension_issues:
-            raise serializers.ValidationError(
-                contract.errors_from_issues(dimension_issues)
-            )
-        non_field_messages = [
-            issue.message
-            for issue in issues
-            if issue.code == 'unsupported_chemistry'
-        ]
-        field_issues = [
-            issue for issue in issues
-            if issue.code != 'unsupported_chemistry'
-        ]
-        errors = contract.errors_from_issues(field_issues)
-        if non_field_messages:
-            errors.setdefault('non_field_errors', []).extend(
-                non_field_messages
-            )
-        raise serializers.ValidationError(errors)
+        if issues:
+            raise serializers.ValidationError(serializer_errors(
+                issues,
+                non_field_codes={'unsupported_chemistry'},
+            ))
+        return data
 
 
 class OperationConfigSerializer(serializers.Serializer):
-    flow_rate_ml_min = serializers.FloatField()
-    temperature_c = serializers.FloatField()
-    injection_volume_ul = serializers.FloatField()
-    dwell_time_min = serializers.FloatField(
+    flow_rate_ml_min = ContractFloatField()
+    temperature_c = ContractFloatField()
+    injection_volume_ul = ContractFloatField()
+    dwell_time_min = ContractFloatField(
         default=contract.OPERATION_DEFAULTS['dwell_time_min'],
         required=False,
     )
@@ -125,9 +127,7 @@ class OperationConfigSerializer(serializers.Serializer):
     def validate(self, data):
         issues = contract.validate_operation(data, prefix=())
         if issues:
-            raise serializers.ValidationError(
-                contract.errors_from_issues(issues)
-            )
+            raise serializers.ValidationError(serializer_errors(issues))
         return data
 
 
