@@ -155,3 +155,25 @@ class TestSimulatorPageParameterContract(SimpleTestCase):
             assert float(slider['max']) == maximum
             assert float(number['min']) == minimum
             assert float(number['max']) == maximum
+
+    def test_dimension_controls_expose_field_and_contract_key_mappings(self):
+        response = Client().get(_simulator_url())
+
+        assert response.status_code == 200
+        controls = {
+            control['id']: control
+            for control in _page_elements(response).inputs
+            if 'id' in control
+        }
+        mappings = {
+            'column-length-mm': ('column_length_mm', 'length_mm'),
+            'column-id-mm': ('column_id_mm', 'id_mm'),
+            'column-particle-size-um': (
+                'particle_size_um', 'particle_size_um',
+            ),
+        }
+        for prefix, (field, contract_key) in mappings.items():
+            for suffix in ('slider', 'number'):
+                control = controls[f'{prefix}-{suffix}']
+                assert control['data-dimension-field'] == field
+                assert control['data-contract-key'] == contract_key

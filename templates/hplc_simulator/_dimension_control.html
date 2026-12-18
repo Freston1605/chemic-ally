@@ -5,6 +5,8 @@
                 </div>
                 <div class="ca-dimension-controls">
                   <input type="range" class="ca-slider" id="{{ prefix }}-slider"
+                         data-dimension-field="{{ field }}"
+                         data-contract-key="{{ contract_key }}"
                          min="{{ minimum }}"
                          max="{{ maximum }}"
                          step="any"
@@ -12,6 +14,8 @@
                          @input="onDimensionSlider('{{ field }}', $event)"
                          @change="updateSliderFill($event)">
                   <input type="number" class="ca-number-input" id="{{ prefix }}-number"
+                         data-dimension-field="{{ field }}"
+                         data-contract-key="{{ contract_key }}"
                          min="{{ minimum }}"
                          max="{{ maximum }}"
                          step="any"

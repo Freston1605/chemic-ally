@@ -28,7 +28,6 @@ from .serializers import (
     SimulationResponseSerializer,
     UserScoreSerializer,
     LevelProgressSerializer,
-    serializer_errors_from_issues,
 )
 from .simulation.engine import (
     AnalyteProperties,
@@ -129,7 +128,7 @@ class SimulateView(APIView):
         )
         if issues:
             return Response(
-                {'errors': serializer_errors_from_issues(issues)},
+                {'errors': contract.errors_from_issues(issues)},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 

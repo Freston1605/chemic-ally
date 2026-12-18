@@ -4,18 +4,6 @@ from . import parameter_contract as contract
 from .models import Analyte, Level, LevelProgress, UserScore
 
 
-def serializer_errors_from_issues(issues):
-    """Translate canonical contract paths into DRF error dictionaries."""
-    errors = {}
-    for issue in issues:
-        cursor = errors
-        for part in issue.path[:-1]:
-            cursor = cursor.setdefault(part, {})
-        leaf = issue.path[-1]
-        cursor.setdefault(leaf, []).append(issue.message)
-    return errors
-
-
 class AnalyteSerializer(serializers.ModelSerializer):
     class Meta:
         model = Analyte
@@ -83,7 +71,7 @@ class MobilePhaseSerializer(serializers.Serializer):
             field_issues = [
                 i for i in issues if i.code != 'end_b_before_start_b'
             ]
-            errors = serializer_errors_from_issues(field_issues)
+            errors = contract.errors_from_issues(field_issues)
             if ordering:
                 errors.setdefault('non_field_errors', []).extend(ordering)
             raise serializers.ValidationError(errors)
@@ -106,15 +94,23 @@ class ColumnConfigSerializer(serializers.Serializer):
         ]
         if dimension_issues:
             raise serializers.ValidationError(
-                serializer_errors_from_issues(dimension_issues)
+                contract.errors_from_issues(dimension_issues)
             )
-        if issues[0].code == 'unsupported_chemistry':
-            raise serializers.ValidationError(
-                [i.message for i in issues]
+        non_field_messages = [
+            issue.message
+            for issue in issues
+            if issue.code == 'unsupported_chemistry'
+        ]
+        field_issues = [
+            issue for issue in issues
+            if issue.code != 'unsupported_chemistry'
+        ]
+        errors = contract.errors_from_issues(field_issues)
+        if non_field_messages:
+            errors.setdefault('non_field_errors', []).extend(
+                non_field_messages
             )
-        raise serializers.ValidationError(
-            serializer_errors_from_issues(issues)
-        )
+        raise serializers.ValidationError(errors)
 
 
 class OperationConfigSerializer(serializers.Serializer):
@@ -130,7 +126,7 @@ class OperationConfigSerializer(serializers.Serializer):
         issues = contract.validate_operation(data, prefix=())
         if issues:
             raise serializers.ValidationError(
-                serializer_errors_from_issues(issues)
+                contract.errors_from_issues(issues)
             )
         return data
 

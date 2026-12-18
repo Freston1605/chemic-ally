@@ -38,6 +38,65 @@ function filterSupportedColumns(columns, supportedColumns) {
     return columns.filter((col) => supportedColumns.includes(col));
 }
 
+function loadDimensionFields() {
+    const fields = {};
+    document.querySelectorAll('[data-dimension-field]').forEach((element) => {
+        const field = element.dataset.dimensionField;
+        const contractKey = element.dataset.contractKey;
+        if (!field || !contractKey) return;
+        const mapping = fields[field] || {
+            contractKey,
+            sliderId: null,
+            numberId: null,
+        };
+        mapping.contractKey = contractKey;
+        if (element.type === 'range') {
+            mapping.sliderId = element.id;
+        } else if (element.type === 'number') {
+            mapping.numberId = element.id;
+        }
+        fields[field] = mapping;
+    });
+    return fields;
+}
+
+function boundValidationSpecs(contract, dimensionFields) {
+    const labels = {
+        start_b: 'Start B%',
+        end_b: 'End B%',
+        ramp_time: 'Ramp time',
+        ph: 'pH',
+        buffer_concentration_mm: 'Buffer concentration',
+        column_length_mm: 'Column length',
+        column_id_mm: 'Column inner diameter',
+        particle_size_um: 'Particle size',
+        flow_rate_ml_min: 'Flow rate',
+        temperature_c: 'Temperature',
+        injection_volume_ul: 'Injection volume',
+        dwell_time_min: 'Dwell time',
+    };
+    const columnFieldsByContractKey = {};
+    for (const [field, mapping] of Object.entries(dimensionFields)) {
+        columnFieldsByContractKey[mapping.contractKey] = field;
+    }
+    const specs = [];
+    for (const [group, groupBounds] of Object.entries(contract.bounds)) {
+        for (const boundKey of Object.keys(groupBounds)) {
+            const field = group === 'column'
+                ? columnFieldsByContractKey[boundKey]
+                : boundKey;
+            if (!field) continue;
+            specs.push({
+                field,
+                group,
+                boundKey,
+                label: labels[field] || field,
+            });
+        }
+    }
+    return specs;
+}
+
 function buildContractParams(contract, availableColumns) {
     const defaults = contract.defaults;
     const supportedColumns = contract.rules.supported_chemistries;
@@ -75,23 +134,7 @@ function hplcSimulator() {
         level: {},
         availableColumns: parameterContract.chemistries.slice(),
         snapToStandard: true,
-        dimensionFields: {
-            column_length_mm: {
-                contractKey: 'length_mm',
-                sliderId: 'column-length-mm-slider',
-                numberId: 'column-length-mm-number',
-            },
-            column_id_mm: {
-                contractKey: 'id_mm',
-                sliderId: 'column-id-mm-slider',
-                numberId: 'column-id-mm-number',
-            },
-            particle_size_um: {
-                contractKey: 'particle_size_um',
-                sliderId: 'column-particle-size-um-slider',
-                numberId: 'column-particle-size-um-number',
-            },
-        },
+        dimensionFields: loadDimensionFields(),
         openSections: {
             column: true,
             mobilePhase: false,
@@ -164,9 +207,7 @@ function hplcSimulator() {
             if (checkbox) {
                 checkbox.checked = true;
             }
-            Object.keys(this.dimensionFields).forEach((field) => {
-                this.refreshDimensionControl(field);
-            });
+            this.snapAllDimensions();
         },
 
         toggleAccordion(section) {
@@ -232,10 +273,6 @@ function hplcSimulator() {
             }
         },
 
-        refreshDimensionControl(field) {
-            this.applyDimensionValue(field, this.params[field]);
-        },
-
         commitDimensionValue(field, value) {
             const committed = this.snapToStandard
                 ? this.snapDimension(field, value)
@@ -275,19 +312,20 @@ function hplcSimulator() {
             this.commitDimensionValue(field, numeric);
         },
 
-        onSnapToggle(event) {
-            this.snapToStandard = Boolean(event.target.checked);
-            if (!this.snapToStandard) return;
+        snapAllDimensions() {
             Object.keys(this.dimensionFields).forEach((field) => {
                 let value = this.params[field];
-                if (
-                    typeof value === 'number' &&
-                    Number.isFinite(value)
-                ) {
+                if (typeof value === 'number' && Number.isFinite(value)) {
                     value = this.snapDimension(field, value);
                 }
                 this.applyDimensionValue(field, value);
             });
+        },
+
+        onSnapToggle(event) {
+            this.snapToStandard = Boolean(event.target.checked);
+            if (!this.snapToStandard) return;
+            this.snapAllDimensions();
         },
 
         estimatePressure() {
@@ -323,47 +361,10 @@ function hplcSimulator() {
                 }
             };
 
-            const boundFields = [
-                ['start_b', 'mobile_phase', 'start_b', 'Start B%'],
-                ['end_b', 'mobile_phase', 'end_b', 'End B%'],
-                ['ramp_time', 'mobile_phase', 'ramp_time', 'Ramp time'],
-                ['ph', 'mobile_phase', 'ph', 'pH'],
-                [
-                    'buffer_concentration_mm',
-                    'mobile_phase',
-                    'buffer_concentration_mm',
-                    'Buffer concentration',
-                ],
-                ['column_length_mm', 'column', 'length_mm', 'Column length'],
-                [
-                    'column_id_mm',
-                    'column',
-                    'id_mm',
-                    'Column inner diameter',
-                ],
-                [
-                    'particle_size_um',
-                    'column',
-                    'particle_size_um',
-                    'Particle size',
-                ],
-                [
-                    'flow_rate_ml_min',
-                    'operation',
-                    'flow_rate_ml_min',
-                    'Flow rate',
-                ],
-                ['temperature_c', 'operation', 'temperature_c', 'Temperature'],
-                [
-                    'injection_volume_ul',
-                    'operation',
-                    'injection_volume_ul',
-                    'Injection volume',
-                ],
-                ['dwell_time_min', 'operation', 'dwell_time_min', 'Dwell time'],
-            ];
-            for (const [key, group, boundKey, label] of boundFields) {
-                validateBound(key, group, boundKey, label);
+            for (const { field, group, boundKey, label } of (
+                boundValidationSpecs(contract, this.dimensionFields)
+            )) {
+                validateBound(field, group, boundKey, label);
             }
 
             const isFiniteNumber = (value) =>

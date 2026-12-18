@@ -66,9 +66,9 @@
                 <input type="checkbox" id="snap-column-sizes" x-model="snapToStandard" @change="onSnapToggle($event)" checked>
                 <label for="snap-column-sizes">Snap dimensions to standard column sizes</label>
               </div>
-              {% include "hplc_simulator/_dimension_control.html" with field="column_length_mm" label="Length" unit="mm" prefix="column-length-mm" minimum=parameter_contract.bounds.column.length_mm.min maximum=parameter_contract.bounds.column.length_mm.max %}
-              {% include "hplc_simulator/_dimension_control.html" with field="column_id_mm" label="Inner diameter" unit="mm" prefix="column-id-mm" minimum=parameter_contract.bounds.column.id_mm.min maximum=parameter_contract.bounds.column.id_mm.max %}
-              {% include "hplc_simulator/_dimension_control.html" with field="particle_size_um" label="Particle size" unit="µm" prefix="column-particle-size-um" minimum=parameter_contract.bounds.column.particle_size_um.min maximum=parameter_contract.bounds.column.particle_size_um.max %}
+              {% include "hplc_simulator/_dimension_control.html" with field="column_length_mm" contract_key="length_mm" label="Length" unit="mm" prefix="column-length-mm" minimum=parameter_contract.bounds.column.length_mm.min maximum=parameter_contract.bounds.column.length_mm.max %}
+              {% include "hplc_simulator/_dimension_control.html" with field="column_id_mm" contract_key="id_mm" label="Inner diameter" unit="mm" prefix="column-id-mm" minimum=parameter_contract.bounds.column.id_mm.min maximum=parameter_contract.bounds.column.id_mm.max %}
+              {% include "hplc_simulator/_dimension_control.html" with field="particle_size_um" contract_key="particle_size_um" label="Particle size" unit="µm" prefix="column-particle-size-um" minimum=parameter_contract.bounds.column.particle_size_um.min maximum=parameter_contract.bounds.column.particle_size_um.max %}
             </div>
           </div>
 
