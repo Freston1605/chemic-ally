@@ -215,14 +215,14 @@ aws rds restore-db-instance-from-db-snapshot \
 
 **Automated (CI/CD):**
 1. Merge code to `main` branch
-2. GitHub Actions pipeline: parallel jobs Lint (ruff + cfn-lint), Typecheck (ty), Test, and Security Scan all gate the Docker build/push → SAM deploy
+2. GitHub Actions pipeline (locked uv dependencies from `uv.lock`): parallel jobs Lint (ruff + cfn-lint), Typecheck (ty), Test, and Security Scan all gate the Docker build/push → SAM deploy
 3. Monitor: AWS Lambda console or CloudWatch
 
 **Local quality gates (optional):**
-`uv sync` creates and manages `.venv` from `pyproject.toml` and `uv.lock` (including the `dev` dependency group). Pre-commit hooks are a local-only developer convenience; the CI pipeline runs the direct pinned `ruff check .` and `ty check` commands and does not execute or validate hooks. To reproduce the gates locally:
+`uv sync --locked` creates and manages `.venv` from `pyproject.toml` and `uv.lock` (including the `dev` dependency group). Pre-commit hooks are a local-only developer convenience; the CI pipeline runs the direct pinned `ruff check .` and `ty check` commands and does not execute or validate hooks. To reproduce the gates locally:
 
 ```bash
-uv sync
+uv sync --locked
 uv run pre-commit install
 uv run pre-commit run --all-files
 uv run ruff check .

@@ -162,33 +162,33 @@ The RDS variables below are injected automatically by AWS Elastic Beanstalk when
 
 A basic AWS deployment follows the same steps as local setup but using environment variables provided by the hosting service. Ensure the values from `.env.example` are configured in your instance or container.
 
-1. Install dependencies using the `production` extra:
+1. Install dependencies using the `production` extra in the locked, non-dev environment:
 
    ```bash
-   uv sync --locked --extra production
+   uv sync --locked --no-dev --extra production
    ```
 
 2. Run migrations:
 
    ```bash
-   uv run python manage.py migrate
+   uv run --locked --no-dev --extra production python manage.py migrate
    ```
 
 3. Collect static files:
 
    ```bash
-   uv run python manage.py collectstatic --noinput
+   uv run --locked --no-dev --extra production python manage.py collectstatic --noinput
    ```
 
 4. Start the application with `gunicorn`:
 
    ```bash
-   uv run gunicorn config.wsgi --bind 0.0.0.0:8000
+   uv run --locked --no-dev --extra production gunicorn config.wsgi --bind 0.0.0.0:8000
    ```
 
 ## Continuous Integration
 
-Automated checks run via GitHub Actions in `.github/workflows/deploy.yml` on pushes to `main` and pull requests. On Python 3.14, the lint job runs `ruff check .` and `cfn-lint` over the CloudFormation templates, the typecheck job runs `ty check`, and the test job runs the Django deploy checks, the missing-migration check (`makemigrations --check`), and the pytest suite.
+Automated checks run via GitHub Actions in `.github/workflows/deploy.yml` on pushes to `main` and pull requests. CI installs dependencies from `uv.lock` with locked `uv sync` and runs project commands through `uv run --locked`. On Python 3.14, the lint job runs `ruff check .` and `cfn-lint` over the CloudFormation templates, the typecheck job runs `ty check`, and the test job runs the Django deploy checks, the missing-migration check (`makemigrations --check`), and the pytest suite.
 
 ### Local pre-commit hooks
 
