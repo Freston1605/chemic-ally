@@ -11,6 +11,10 @@ ruff==0.17.8
 # Django model/request typing used by ty's built-in Django support.
 ty==1.5.0
 django-stubs==6.1.3
+# Local-only commit-stage hooks (optional convenience; CI runs the direct
+# pinned ruff/ty commands and ignores pre-commit). Pinned exactly so the
+# framework matches the developer environment.
+pre-commit==4.7.0
 # Needed so tests can import config.asgi (the Lambda handler seam).
 mangum>=0.19
 # S05-T06 settings matrix: booting config.settings.production in a subprocess

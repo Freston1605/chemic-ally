@@ -218,6 +218,16 @@ aws rds restore-db-instance-from-db-snapshot \
 2. GitHub Actions pipeline: Lint (ruff + cfn-lint) → Typecheck (ty) → Test → Security Scan → Docker build/push → SAM deploy
 3. Monitor: AWS Lambda console or CloudWatch
 
+**Local quality gates (optional):**
+Pre-commit hooks are a local-only developer convenience; the CI pipeline runs the direct pinned `ruff check .` and `ty check` commands and does not execute or validate hooks. To reproduce the gates locally:
+
+```bash
+pre-commit install
+pre-commit run --all-files
+ruff check .
+ty check
+```
+
 **Manual (fallback):**
 ```bash
 # Build and push Docker image
