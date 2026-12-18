@@ -415,6 +415,61 @@ def build_operation_config(data: Mapping[str, Any]):
     )
 
 
+def _browser_rules() -> dict[str, Any]:
+    """Return declarative browser validation rules and message templates."""
+    return {
+        'messages': dict(BROWSER_MESSAGE_TEMPLATES),
+        'ordering': {
+            'kind': 'compare',
+            'left_field': 'end_b',
+            'operator': '<',
+            'right_field': 'start_b',
+            'error_field': 'end_b',
+            'message_key': 'end_b_before_start_b',
+        },
+        'chemistry': {
+            'kind': 'chemistry',
+            'field': 'column_chemistry',
+            'operator': 'not_in',
+            'whitelist_key': 'chemistries',
+            'availability_key': 'available_columns',
+            'error_field': 'column_chemistry',
+            'unsupported_message_key': 'unsupported_chemistry',
+            'unavailable_message_key': 'unavailable_chemistry',
+            'message_values': {'chemistry': 'column_chemistry'},
+        },
+        'silica_ph': {
+            'kind': 'threshold',
+            'field': 'ph',
+            'operator': '>',
+            'threshold': SILICA_PH_MAX,
+            'guard_field': 'column_chemistry',
+            'guard_operator': 'in',
+            'guard_values': list(SILICA_COLUMN_CHEMISTRIES),
+            'error_field': 'ph',
+            'message_key': 'silica_ph_exceeded',
+            'message_values': {
+                'ph': 'ph',
+                'chemistry': 'column_chemistry',
+            },
+        },
+        'pressure_warning': {
+            'kind': 'pressure_warning',
+            'field': 'particle_size_um',
+            'operator': '<',
+            'threshold': PARTICLE_SIZE_WARNING_BELOW_UM,
+            'limit_field': 'max_pressure_bar',
+            'default_limit': 400,
+            'error_field': 'pressure_warning',
+            'message_key': 'pressure_warning',
+            'message_values': {
+                'pressure': 'pressure',
+                'limit': 'limit',
+            },
+        },
+    }
+
+
 def get_browser_contract() -> dict[str, Any]:
     """Return JSON-serializable parameter metadata for the browser."""
     return {
@@ -435,14 +490,5 @@ def get_browser_contract() -> dict[str, Any]:
             name: list(sizes)
             for name, sizes in STANDARD_COLUMN_SIZES.items()
         },
-        'rules': {
-            'silica_ph_max': SILICA_PH_MAX,
-            'silica_chemistries': list(SILICA_COLUMN_CHEMISTRIES),
-            'supported_chemistries': list(COLUMN_CHEMISTRIES),
-            'end_b_min_start_b': True,
-            'particle_size_warning_below_um': (
-                PARTICLE_SIZE_WARNING_BELOW_UM
-            ),
-            'messages': dict(BROWSER_MESSAGE_TEMPLATES),
-        },
+        'rules': _browser_rules(),
     }

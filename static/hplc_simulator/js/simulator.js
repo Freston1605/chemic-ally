@@ -104,7 +104,7 @@ function boundValidationSpecs(contract, dimensionFields, validationLabels = {}) 
 
 function buildContractParams(contract, availableColumns) {
     const defaults = contract.defaults;
-    const supportedColumns = contract.rules.supported_chemistries;
+    const supportedColumns = contract.chemistries;
     const usableColumns = filterSupportedColumns(
         availableColumns,
         supportedColumns,
@@ -144,6 +144,112 @@ function formatContractMessage(template, values) {
             ? String(values[key])
             : match
     ));
+}
+
+const CONTRACT_RULE_OPERATORS = {
+    '<': (left, right) => left < right,
+    '<=': (left, right) => left <= right,
+    '>': (left, right) => left > right,
+    '>=': (left, right) => left >= right,
+    'in': (left, right) => right.includes(left),
+    'not_in': (left, right) => !right.includes(left),
+};
+
+function matchesContractOperator(operator, left, right) {
+    const compare = CONTRACT_RULE_OPERATORS[operator];
+    if (!compare) {
+        throw new Error(`Unsupported contract rule operator: ${operator}`);
+    }
+    return compare(left, right);
+}
+
+function isFiniteNumber(value) {
+    return typeof value === 'number' && Number.isFinite(value);
+}
+
+function formatRuleMessage(rule, messageKey, params, messages, extras) {
+    const values = { ...params, ...(extras || {}) };
+    const formatted = {};
+    for (const [name, source] of Object.entries(rule.message_values || {})) {
+        formatted[name] = values[source];
+    }
+    return formatContractMessage(messages[messageKey], formatted);
+}
+
+function evaluateContractRule(rule, context) {
+    const { params, messages, lists } = context;
+    const error = (messageKey, extras) => ({
+        [rule.error_field]: formatRuleMessage(
+            rule, messageKey, params, messages, extras,
+        ),
+    });
+
+    if (rule.kind === 'compare') {
+        const left = params[rule.left_field];
+        const right = params[rule.right_field];
+        if (
+            isFiniteNumber(left)
+            && isFiniteNumber(right)
+            && matchesContractOperator(rule.operator, left, right)
+        ) {
+            return error(rule.message_key);
+        }
+        return {};
+    }
+
+    if (rule.kind === 'chemistry') {
+        const chemistry = params[rule.field];
+        if (
+            matchesContractOperator(
+                rule.operator, chemistry, lists[rule.whitelist_key],
+            )
+        ) {
+            return error(rule.unsupported_message_key);
+        }
+        if (
+            matchesContractOperator(
+                rule.operator, chemistry, lists[rule.availability_key],
+            )
+        ) {
+            return error(rule.unavailable_message_key);
+        }
+        return {};
+    }
+
+    if (rule.kind === 'threshold') {
+        const value = params[rule.field];
+        const guardValue = params[rule.guard_field];
+        if (
+            isFiniteNumber(value)
+            && matchesContractOperator(
+                rule.guard_operator, guardValue, rule.guard_values,
+            )
+            && matchesContractOperator(rule.operator, value, rule.threshold)
+        ) {
+            return error(rule.message_key);
+        }
+        return {};
+    }
+
+    if (rule.kind === 'pressure_warning') {
+        const value = params[rule.field];
+        if (
+            isFiniteNumber(value)
+            && matchesContractOperator(rule.operator, value, rule.threshold)
+        ) {
+            const pressure = context.estimatePressure();
+            const limit = context.pressureLimit(rule);
+            if (Number.isFinite(pressure) && pressure > limit) {
+                return error(rule.message_key, {
+                    pressure: pressure.toFixed(0),
+                    limit,
+                });
+            }
+        }
+        return {};
+    }
+
+    return {};
 }
 
 function hplcSimulator() {
@@ -191,8 +297,7 @@ function hplcSimulator() {
                 this.level = await response.json();
                 const levelColumns =
                     this.level.constraints.available_columns || [];
-                const supported =
-                    this.parameterContract.rules.supported_chemistries;
+                const supported = this.parameterContract.chemistries;
                 this.availableColumns = filterSupportedColumns(
                     levelColumns,
                     supported,
@@ -376,10 +481,7 @@ function hplcSimulator() {
             const validateBound = (key, group, boundKey, label) => {
                 const { min, max } = bounds[group][boundKey];
                 const value = p[key];
-                if (
-                    typeof value !== 'number' ||
-                    !Number.isFinite(value)
-                ) {
+                if (!isFiniteNumber(value)) {
                     errors[key] = messages.invalid_number;
                     return;
                 }
@@ -402,61 +504,26 @@ function hplcSimulator() {
                 validateBound(field, group, boundKey, label);
             }
 
-            const isFiniteNumber = (value) =>
-                typeof value === 'number' && Number.isFinite(value);
-
-            if (
-                rules.end_b_min_start_b &&
-                isFiniteNumber(p.start_b) &&
-                isFiniteNumber(p.end_b) &&
-                p.end_b < p.start_b
-            ) {
-                errors.end_b = messages.end_b_before_start_b;
-            }
-
-            if (!rules.supported_chemistries.includes(p.column_chemistry)) {
-                errors.column_chemistry = formatMessage(
-                    'unsupported_chemistry',
-                    { chemistry: p.column_chemistry },
-                );
-            } else if (
-                !this.availableColumns.includes(p.column_chemistry)
-            ) {
-                errors.column_chemistry = formatMessage(
-                    'unavailable_chemistry',
-                    { chemistry: p.column_chemistry },
-                );
-            }
-
-            if (
-                isFiniteNumber(p.ph) &&
-                rules.silica_chemistries.includes(p.column_chemistry) &&
-                p.ph > rules.silica_ph_max
-            ) {
-                errors.ph = formatMessage('silica_ph_exceeded', {
-                    ph: p.ph,
-                    chemistry: p.column_chemistry,
-                });
-            }
-
-            if (
-                isFiniteNumber(p.particle_size_um) &&
-                p.particle_size_um < rules.particle_size_warning_below_um
-            ) {
-                const estPressure = this.estimatePressure();
-                const limit = this.level.max_pressure_bar || 400;
-                if (
-                    Number.isFinite(estPressure) &&
-                    estPressure > limit
-                ) {
-                    errors.pressure_warning = formatMessage(
-                        'pressure_warning',
-                        {
-                            pressure: estPressure.toFixed(0),
-                            limit,
-                        },
-                    );
+            const ruleContext = {
+                params: p,
+                messages,
+                lists: {
+                    chemistries: contract.chemistries,
+                    available_columns: this.availableColumns,
+                },
+                estimatePressure: () => this.estimatePressure(),
+                pressureLimit: (rule) => (
+                    this.level[rule.limit_field] || rule.default_limit
+                ),
+            };
+            for (const rule of Object.values(rules)) {
+                if (!rule || typeof rule !== 'object' || !rule.kind) {
+                    continue;
                 }
+                Object.assign(
+                    errors,
+                    evaluateContractRule(rule, ruleContext),
+                );
             }
 
             return errors;

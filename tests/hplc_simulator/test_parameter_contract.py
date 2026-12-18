@@ -11,6 +11,7 @@ from pathlib import Path
 
 from django.test import SimpleTestCase
 
+from hplc_simulator import legacy_operation_messages as legacy
 from hplc_simulator import parameter_contract as contract
 
 
@@ -80,6 +81,11 @@ class TestContractConstants(SimpleTestCase):
 
     def test_contract_module_has_no_django_or_drf_imports(self):
         source = Path(contract.__file__).read_text(encoding='utf-8')
+        assert 'django' not in source
+        assert 'rest_framework' not in source
+
+    def test_legacy_message_module_has_no_django_or_drf_imports(self):
+        source = Path(legacy.__file__).read_text(encoding='utf-8')
         assert 'django' not in source
         assert 'rest_framework' not in source
 
@@ -586,10 +592,58 @@ class TestContractBrowserExport(SimpleTestCase):
         assert data['defaults']['operation'] == (
             contract.OPERATION_DEFAULTS
         )
-        assert data['rules']['silica_ph_max'] == 7.5
-        assert data['rules']['silica_chemistries'] == ['C18', 'C8', 'C4']
-        assert data['rules']['particle_size_warning_below_um'] == 2.0
-        assert data['rules']['messages'] == {
+        rules = data['rules']
+        assert 'chemistries' not in rules
+        assert 'supported_chemistries' not in rules
+        assert rules['ordering'] == {
+            'kind': 'compare',
+            'left_field': 'end_b',
+            'operator': '<',
+            'right_field': 'start_b',
+            'error_field': 'end_b',
+            'message_key': 'end_b_before_start_b',
+        }
+        assert rules['chemistry'] == {
+            'kind': 'chemistry',
+            'field': 'column_chemistry',
+            'operator': 'not_in',
+            'whitelist_key': 'chemistries',
+            'availability_key': 'available_columns',
+            'error_field': 'column_chemistry',
+            'unsupported_message_key': 'unsupported_chemistry',
+            'unavailable_message_key': 'unavailable_chemistry',
+            'message_values': {'chemistry': 'column_chemistry'},
+        }
+        assert rules['silica_ph'] == {
+            'kind': 'threshold',
+            'field': 'ph',
+            'operator': '>',
+            'threshold': 7.5,
+            'guard_field': 'column_chemistry',
+            'guard_operator': 'in',
+            'guard_values': ['C18', 'C8', 'C4'],
+            'error_field': 'ph',
+            'message_key': 'silica_ph_exceeded',
+            'message_values': {
+                'ph': 'ph',
+                'chemistry': 'column_chemistry',
+            },
+        }
+        assert rules['pressure_warning'] == {
+            'kind': 'pressure_warning',
+            'field': 'particle_size_um',
+            'operator': '<',
+            'threshold': 2.0,
+            'limit_field': 'max_pressure_bar',
+            'default_limit': 400,
+            'error_field': 'pressure_warning',
+            'message_key': 'pressure_warning',
+            'message_values': {
+                'pressure': 'pressure',
+                'limit': 'limit',
+            },
+        }
+        assert rules['messages'] == {
             'invalid_number': 'A valid number is required.',
             'bound_range': '{label} must be {min}-{max}',
             'end_b_before_start_b': 'End B% must be >= Start B%',
@@ -615,9 +669,13 @@ class TestContractBrowserExport(SimpleTestCase):
         assert json.loads(json.dumps(first)) == first
         first['chemistries'].append('NP')
         first['standard_column_sizes']['length_mm'].append(999)
+        first['rules']['silica_ph']['guard_values'].append('Phenyl')
         assert second['chemistries'] == ['C18', 'C8', 'C4', 'Phenyl']
         assert second['standard_column_sizes']['length_mm'] == [
             50, 100, 150, 250,
+        ]
+        assert second['rules']['silica_ph']['guard_values'] == [
+            'C18', 'C8', 'C4',
         ]
 
 

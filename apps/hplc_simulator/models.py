@@ -212,19 +212,17 @@ class UserScore(models.Model):
                 f'Pressure {self.max_pressure_bar:.0f} bar exceeds level limit '
                 f'{self.level.max_pressure_bar:.0f} bar; overpressure flag must be set'
             )
-        if self.level_id:
-            issues = contract.validate_stored_metadata(
-                self.mobile_phase,
-                self.column_config,
-                self.operation_config,
-                available_columns=self.level.available_columns,
-            )
-        else:
-            issues = contract.validate_stored_metadata(
-                self.mobile_phase,
-                self.column_config,
-                self.operation_config,
-            )
+        available_columns_kwargs = (
+            {'available_columns': self.level.available_columns}
+            if self.level_id
+            else {}
+        )
+        issues = contract.validate_stored_metadata(
+            self.mobile_phase,
+            self.column_config,
+            self.operation_config,
+            **available_columns_kwargs,
+        )
         errors.update(contract_errors.collapsed_errors_from_issues(issues))
         if errors:
             from django.core.exceptions import ValidationError

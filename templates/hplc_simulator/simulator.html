@@ -200,15 +200,15 @@
       <div class="ca-alert ca-alert-danger mt-3" x-show="errorMessage" x-text="errorMessage"></div>
 
       <!-- pH warning -->
-      <div class="ca-warning" x-show="params.ph > parameterContract.rules.silica_ph_max && parameterContract.rules.silica_chemistries.includes(params.column_chemistry)">
+      <div class="ca-warning" x-show="params[parameterContract.rules.silica_ph.field] > parameterContract.rules.silica_ph.threshold && parameterContract.rules.silica_ph.guard_values.includes(params[parameterContract.rules.silica_ph.guard_field])">
         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16" style="color:var(--ca-warning);flex-shrink:0;">
           <path d="M8.982 1.566a1.13 1.13 0 0 0-1.96 0L.165 13.233c-.457.778.091 1.767.98 1.767h13.713c.889 0 1.438-.99.98-1.767zM8 5c.535 0 .954.462.9.995l-.35 3.507a.552.552 0 0 1-1.1 0L7.1 5.995A.905.905 0 0 1 8 5m.002 6a1 1 0 1 1 0 2 1 1 0 0 1 0-2"/>
         </svg>
-        <span x-text="'pH over ' + parameterContract.rules.silica_ph_max + ' may degrade silica columns. Consider a hybrid or polymer column.'"></span>
+        <span x-text="'pH over ' + parameterContract.rules.silica_ph.threshold + ' may degrade silica columns. Consider a hybrid or polymer column.'"></span>
       </div>
 
       <!-- Sub-2um particle warning -->
-      <div class="ca-warning" x-show="params.particle_size_um < parameterContract.rules.particle_size_warning_below_um">
+      <div class="ca-warning" x-show="params[parameterContract.rules.pressure_warning.field] < parameterContract.rules.pressure_warning.threshold">
         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16" style="color:var(--ca-warning);flex-shrink:0;">
           <path d="M8.982 1.566a1.13 1.13 0 0 0-1.96 0L.165 13.233c-.457.778.091 1.767.98 1.767h13.713c.889 0 1.438-.99.98-1.767zM8 5c.535 0 .954.462.9.995l-.35 3.507a.552.552 0 0 1-1.1 0L7.1 5.995A.905.905 0 0 1 8 5m.002 6a1 1 0 1 1 0 2 1 1 0 0 1 0-2"/>
         </svg>

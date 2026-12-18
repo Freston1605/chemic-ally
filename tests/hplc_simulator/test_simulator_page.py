@@ -110,13 +110,58 @@ class TestSimulatorPageParameterContract(SimpleTestCase):
         assert contract['defaults']['mobile_phase']['start_b'] == 5
         assert contract['defaults']['mobile_phase']['end_b'] == 95
         assert contract['defaults']['operation']['flow_rate_ml_min'] == 1.0
-        assert contract['rules']['silica_ph_max'] == 7.5
-        assert contract['rules']['silica_chemistries'] == ['C18', 'C8', 'C4']
-        assert contract['rules']['supported_chemistries'] == [
-            'C18', 'C8', 'C4', 'Phenyl',
-        ]
-        assert contract['rules']['end_b_min_start_b'] is True
-        assert contract['rules']['messages'] == {
+        rules = contract['rules']
+        assert 'chemistries' not in rules
+        assert 'supported_chemistries' not in rules
+        assert rules['ordering'] == {
+            'kind': 'compare',
+            'left_field': 'end_b',
+            'operator': '<',
+            'right_field': 'start_b',
+            'error_field': 'end_b',
+            'message_key': 'end_b_before_start_b',
+        }
+        assert rules['chemistry'] == {
+            'kind': 'chemistry',
+            'field': 'column_chemistry',
+            'operator': 'not_in',
+            'whitelist_key': 'chemistries',
+            'availability_key': 'available_columns',
+            'error_field': 'column_chemistry',
+            'unsupported_message_key': 'unsupported_chemistry',
+            'unavailable_message_key': 'unavailable_chemistry',
+            'message_values': {'chemistry': 'column_chemistry'},
+        }
+        assert rules['silica_ph'] == {
+            'kind': 'threshold',
+            'field': 'ph',
+            'operator': '>',
+            'threshold': 7.5,
+            'guard_field': 'column_chemistry',
+            'guard_operator': 'in',
+            'guard_values': ['C18', 'C8', 'C4'],
+            'error_field': 'ph',
+            'message_key': 'silica_ph_exceeded',
+            'message_values': {
+                'ph': 'ph',
+                'chemistry': 'column_chemistry',
+            },
+        }
+        assert rules['pressure_warning'] == {
+            'kind': 'pressure_warning',
+            'field': 'particle_size_um',
+            'operator': '<',
+            'threshold': 2.0,
+            'limit_field': 'max_pressure_bar',
+            'default_limit': 400,
+            'error_field': 'pressure_warning',
+            'message_key': 'pressure_warning',
+            'message_values': {
+                'pressure': 'pressure',
+                'limit': 'limit',
+            },
+        }
+        assert rules['messages'] == {
             'invalid_number': 'A valid number is required.',
             'bound_range': '{label} must be {min}-{max}',
             'end_b_before_start_b': 'End B% must be >= Start B%',
