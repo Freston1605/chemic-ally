@@ -10,10 +10,8 @@ No fixture touches the database at import time: every DB-backed fixture
 declares ``db`` explicitly so collection of the whole suite stays cheap.
 """
 
-import time
 from unittest import mock
 
-import django.core.signing
 import pytest
 from django.core.cache import cache
 from django.conf import settings
@@ -23,6 +21,7 @@ from rest_framework.views import APIView
 from tests.hplc_simulator.factories import (
     create_level,
     create_simulate_level,
+    result_token_factory,
     score_payload,
     simulate_payload,
 )
@@ -191,37 +190,7 @@ def fresh_result_token(api_level):
     clock by the call counter, so each token is genuinely signed at a distinct
     second and still verifies against the real verifier.
     """
-    from hplc_simulator.tokens import sign_result_token
-
-    counter = {'n': 0}
-
-    def _make(**overrides):
-        payload = {
-            'level_id': api_level.id,
-            'total_run_time': 24.5,
-            'max_pressure_bar': 120.0,
-            'min_resolution': 1.8,
-            'critical_pair': ['Caffeine', 'Acetaminophen'],
-            'overpressure': False,
-        }
-        payload.update(overrides)
-        counter['n'] += 1
-        # Advance the clock that ``TimestampSigner.timestamp()`` reads. Django
-        # resolves ``time.time()`` from its own module global, so patching the
-        # signer instance would have no effect; the module attribute is the
-        # source of truth. The offset is small enough that every token still
-        # verifies inside ``SCORE_TOKEN_MAX_AGE_SECONDS``.
-        offset = counter['n']
-        real_time = time.time
-        django.core.signing.time.time = (  # ty: ignore[missing-attribute]
-            lambda: real_time() + offset
-        )
-        try:
-            return sign_result_token(payload)
-        finally:
-            django.core.signing.time.time = real_time  # ty: ignore[missing-attribute]
-
-    return _make
+    return result_token_factory(api_level.id)
 
 
 @pytest.fixture

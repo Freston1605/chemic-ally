@@ -36,8 +36,11 @@ from rest_framework.test import APIClient
 
 from hplc_simulator.models import LevelProgress, UserScore
 from hplc_simulator.simulation.scoring import evaluate_run
-from hplc_simulator.tokens import sign_result_token
-from tests.hplc_simulator.factories import create_level, score_payload
+from tests.hplc_simulator.factories import (
+    create_level,
+    result_token_factory,
+    score_payload,
+)
 
 
 def server_score(total_run_time, api_level, min_resolution=1.8,
@@ -101,23 +104,6 @@ def _with_token(payload, token):
 def _fresh_token(fresh_result_token, **overrides):
     """Mint a token whose signed metrics match ``valid_score_payload``."""
     return fresh_result_token(**overrides)
-
-
-def _result_token_factory(level_id):
-    """Return a factory minting valid result tokens for ``level_id``."""
-    def _make(**overrides):
-        payload = {
-            'level_id': level_id,
-            'total_run_time': 24.5,
-            'max_pressure_bar': 120.0,
-            'min_resolution': 1.8,
-            'critical_pair': ['Caffeine', 'Acetaminophen'],
-            'overpressure': False,
-        }
-        payload.update(overrides)
-        return sign_result_token(payload)
-
-    return _make
 
 
 class TestScoreSubmissionEndpoint:
@@ -352,7 +338,7 @@ class TestStoredMetadataScoreRecording(TestCase):
         self.client = APIClient()
         self.api_level = create_level()
         self.valid_score_payload: Any = score_payload(self.api_level.id)
-        self.fresh_result_token = _result_token_factory(self.api_level.id)
+        self.fresh_result_token = result_token_factory(self.api_level.id)
 
     def test_partial_legacy_metadata_is_accepted(self):
         payload = copy.deepcopy(self.valid_score_payload)

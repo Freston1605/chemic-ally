@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 COLUMN_CHEMISTRIES = ('C18', 'C8', 'C4', 'Phenyl')
 SILICA_COLUMN_CHEMISTRIES = ('C18', 'C8', 'C4')
@@ -91,60 +91,121 @@ _RULE_OPERATORS: dict[str, Callable[[Any, Any], bool]] = {
     'not_in': lambda left, right: left not in right,
 }
 
-# Single rule descriptors shared by Python validators and the browser export.
-# Keys starting with "_" are Python-only implementation details and are
-# stripped by the browser export.
-ORDERING_RULE: dict[str, Any] = {
-    'kind': 'compare',
-    'left_field': 'end_b',
-    'operator': '<',
-    'right_field': 'start_b',
-    'error_field': 'end_b',
-    'message_key': 'end_b_before_start_b',
-}
-CHEMISTRY_RULE: dict[str, Any] = {
-    'kind': 'chemistry',
-    'field': 'column_chemistry',
-    'operator': 'not_in',
-    'whitelist_key': 'chemistries',
-    'availability_key': 'available_columns',
-    'error_field': 'column_chemistry',
-    'unsupported_message_key': 'unsupported_chemistry',
-    'unavailable_message_key': 'unavailable_chemistry',
-    'message_values': {'chemistry': 'column_chemistry'},
-    '_issue_field': 'chemistry',
-    '_unknown_code': 'unknown_chemistry',
-}
-SILICA_PH_RULE: dict[str, Any] = {
-    'kind': 'threshold',
-    'field': 'ph',
-    'operator': '>',
-    'threshold': SILICA_PH_MAX,
-    'guard_field': 'column_chemistry',
-    'guard_operator': 'in',
-    'guard_values': SILICA_COLUMN_CHEMISTRIES,
-    'error_field': 'ph',
-    'message_key': 'silica_ph_exceeded',
-    'message_values': {
+@dataclass(frozen=True)
+class OrderingRule:
+    """Cross-field comparison rule for mobile-phase start/end ordering."""
+
+    kind: Literal['compare']
+    left_field: str
+    operator: Literal['<']
+    right_field: str
+    error_field: str
+    message_key: str
+
+
+@dataclass(frozen=True)
+class ChemistryRule:
+    """Chemistry whitelist and Level-availability rule descriptor."""
+
+    kind: Literal['chemistry']
+    field: str
+    operator: Literal['not_in']
+    whitelist_key: str
+    availability_key: str
+    error_field: str
+    unsupported_message_key: str
+    unavailable_message_key: str
+    message_values: dict[str, str]
+    issue_field: str
+    unknown_code: str
+
+
+@dataclass(frozen=True)
+class SilicaPhRule:
+    """Silica-column pH threshold rule with a chemistry guard."""
+
+    kind: Literal['threshold']
+    field: str
+    operator: Literal['>']
+    threshold: float
+    guard_field: str
+    guard_operator: Literal['in']
+    guard_values: tuple[str, ...]
+    error_field: str
+    message_key: str
+    message_values: dict[str, str]
+    guard_source_field: str
+
+
+@dataclass(frozen=True)
+class PressureWarningRule:
+    """Particle-size threshold for the estimated pressure warning."""
+
+    kind: Literal['pressure_warning']
+    field: str
+    operator: Literal['<']
+    threshold: float
+    limit_field: str
+    default_limit: int
+    error_field: str
+    message_key: str
+    message_values: dict[str, str]
+
+
+# Single typed rule descriptors shared by Python validators and the browser
+# export. Server-only fields (``issue_field``, ``unknown_code``,
+# ``guard_source_field``) are omitted by the explicit browser serialization.
+ORDERING_RULE = OrderingRule(
+    kind='compare',
+    left_field='end_b',
+    operator='<',
+    right_field='start_b',
+    error_field='end_b',
+    message_key='end_b_before_start_b',
+)
+CHEMISTRY_RULE = ChemistryRule(
+    kind='chemistry',
+    field='column_chemistry',
+    operator='not_in',
+    whitelist_key='chemistries',
+    availability_key='available_columns',
+    error_field='column_chemistry',
+    unsupported_message_key='unsupported_chemistry',
+    unavailable_message_key='unavailable_chemistry',
+    message_values={'chemistry': 'column_chemistry'},
+    issue_field='chemistry',
+    unknown_code='unknown_chemistry',
+)
+SILICA_PH_RULE = SilicaPhRule(
+    kind='threshold',
+    field='ph',
+    operator='>',
+    threshold=SILICA_PH_MAX,
+    guard_field='column_chemistry',
+    guard_operator='in',
+    guard_values=SILICA_COLUMN_CHEMISTRIES,
+    error_field='ph',
+    message_key='silica_ph_exceeded',
+    message_values={
         'ph': 'ph',
         'chemistry': 'column_chemistry',
     },
-    '_guard_source_field': 'chemistry',
-}
-PRESSURE_WARNING_RULE: dict[str, Any] = {
-    'kind': 'pressure_warning',
-    'field': 'particle_size_um',
-    'operator': '<',
-    'threshold': PARTICLE_SIZE_WARNING_BELOW_UM,
-    'limit_field': 'max_pressure_bar',
-    'default_limit': 400,
-    'error_field': 'pressure_warning',
-    'message_key': 'pressure_warning',
-    'message_values': {
+    guard_source_field='chemistry',
+)
+PRESSURE_WARNING_RULE = PressureWarningRule(
+    kind='pressure_warning',
+    field='particle_size_um',
+    operator='<',
+    threshold=PARTICLE_SIZE_WARNING_BELOW_UM,
+    limit_field='max_pressure_bar',
+    default_limit=400,
+    error_field='pressure_warning',
+    message_key='pressure_warning',
+    message_values={
         'pressure': 'pressure',
         'limit': 'limit',
     },
-}
+)
 
 
 @dataclass(frozen=True)
