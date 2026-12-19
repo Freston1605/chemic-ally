@@ -5,12 +5,13 @@ model presentation shapes. They live on the pure parameter contract module
 alongside the rules and validation that produce those issues.
 """
 
-from pathlib import Path
-
 from django.test import SimpleTestCase
 
 from hplc_simulator import parameter_contract as contract
 from hplc_simulator.parameter_contract import ValidationIssue
+from tests.hplc_simulator.contract_expectations import (
+    assert_contract_source_is_framework_free,
+)
 
 
 class TestContractErrorMapping(SimpleTestCase):
@@ -93,6 +94,4 @@ class TestContractErrorMapping(SimpleTestCase):
         }
 
     def test_module_has_no_django_or_drf_imports(self):
-        source = Path(contract.__file__).read_text(encoding='utf-8')
-        assert 'django' not in source
-        assert 'rest_framework' not in source
+        assert_contract_source_is_framework_free(self)

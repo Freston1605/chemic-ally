@@ -194,40 +194,6 @@ class TestSimulateEndpointValidationErrors:
         assert response.status_code != 500
         assert 'errors' in response.json()
 
-    def test_missing_level_id_returns_400_with_errors(
-        self, client, valid_simulate_payload
-    ):
-        payload = copy.deepcopy(valid_simulate_payload)
-        del payload['level_id']
-
-        response = client.post(_simulate_url(), payload, format='json')
-
-        assert response.status_code == 400
-        assert response.status_code != 429
-        assert response.status_code != 500
-        assert response.json()['errors'] == {
-            'level_id': ['This field is required.'],
-        }
-
-    def test_invalid_level_id_returns_400_with_errors(
-        self, client, valid_simulate_payload
-    ):
-        for level_id, message in (
-            ('not-an-integer', 'A valid integer is required.'),
-            (0, 'Ensure this value is greater than or equal to 1.'),
-        ):
-            payload = copy.deepcopy(valid_simulate_payload)
-            payload['level_id'] = level_id
-
-            response = client.post(
-                _simulate_url(), payload, format='json'
-            )
-
-            assert response.status_code == 400
-            assert response.json()['errors'] == {
-                'level_id': [message],
-            }
-
     def test_unsupported_chemistry_returns_400_with_errors(
         self, client, valid_simulate_payload
     ):
@@ -242,6 +208,47 @@ class TestSimulateEndpointValidationErrors:
         errors = response.json()['errors']
         # ColumnConfigSerializer rejects HILIC at the validate() level.
         assert 'column' in errors
+
+
+class TestSimulateEndpointLevelIdValidation(TestCase):
+    """Level id field validation returns explicit 400 field errors."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.valid_simulate_payload = simulate_payload(1)
+
+    def test_missing_level_id_returns_400_with_errors(self):
+        payload = copy.deepcopy(self.valid_simulate_payload)
+        del payload['level_id']
+
+        response = self.client.post(
+            _simulate_url(), payload, format='json'
+        )
+
+        assert response.status_code == 400
+        assert response.status_code != 429
+        assert response.status_code != 500
+        assert response.json()['errors'] == {
+            'level_id': ['This field is required.'],
+        }
+
+    def test_invalid_level_id_returns_400_with_errors(self):
+        for level_id, message in (
+            ('not-an-integer', 'A valid integer is required.'),
+            (0, 'Ensure this value is greater than or equal to 1.'),
+        ):
+            with self.subTest(level_id=level_id):
+                payload = copy.deepcopy(self.valid_simulate_payload)
+                payload['level_id'] = level_id
+
+                response = self.client.post(
+                    _simulate_url(), payload, format='json'
+                )
+
+                assert response.status_code == 400
+                assert response.json()['errors'] == {
+                    'level_id': [message],
+                }
 
 
 class TestSimulateEndpointLevelLookup:

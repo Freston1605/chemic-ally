@@ -7,7 +7,6 @@ builders, and browser contract export data.
 """
 
 import math
-from pathlib import Path
 
 from django.test import SimpleTestCase
 
@@ -19,6 +18,7 @@ from hplc_simulator.simulation.engine import (
 )
 from tests.hplc_simulator.contract_expectations import (
     LEGACY_OPERATION_MESSAGE_CASES,
+    assert_contract_source_is_framework_free,
     expected_browser_contract,
 )
 
@@ -88,9 +88,7 @@ class TestContractConstants(SimpleTestCase):
         }
 
     def test_contract_module_has_no_django_or_drf_imports(self):
-        source = Path(contract.__file__).read_text(encoding='utf-8')
-        assert 'django' not in source
-        assert 'rest_framework' not in source
+        assert_contract_source_is_framework_free(self)
 
     def test_contract_module_owns_error_adapters_and_legacy_helper(self):
         assert callable(contract.errors_from_issues)
@@ -620,15 +618,13 @@ class TestContractBrowserExport(SimpleTestCase):
         assert json.loads(json.dumps(first)) == first
         first['chemistries'].append('NP')
         first['standard_column_sizes']['length_mm'].append(999)
-        first['rules']['silica_ph']['conditions'][0]['right_value'].append(
-            'Phenyl'
-        )
+        first['rules']['silica_ph']['chemistries'].append('Phenyl')
         assert second['chemistries'] == ['C18', 'C8', 'C4', 'Phenyl']
         assert second['standard_column_sizes']['length_mm'] == [
             50, 100, 150, 250,
         ]
         assert (
-            second['rules']['silica_ph']['conditions'][0]['right_value']
+            second['rules']['silica_ph']['chemistries']
             == ['C18', 'C8', 'C4']
         )
 
