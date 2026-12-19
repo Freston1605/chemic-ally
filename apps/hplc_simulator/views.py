@@ -22,7 +22,6 @@ from .run_recording import (
     record_run,
 )
 from .serializers import (
-    LevelIdSerializer,
     LevelListSerializer,
     LevelDetailSerializer,
     SimulationRequestSerializer,
@@ -100,6 +99,11 @@ class LevelDetailView(APIView):
         return Response(serializer.data)
 
 
+def _resolve_active_level(level_id):
+    """Resolve an active Level for a simulate request, raising 404 if absent."""
+    return get_object_or_404(Level, id=level_id, is_active=True)
+
+
 class SimulateView(APIView):
     permission_classes = [AllowAny]
     # M006/S02 (R028): the simulation is the CPU-bound endpoint -- it runs the
@@ -109,23 +113,9 @@ class SimulateView(APIView):
     throttle_scope = 'simulate'
 
     def post(self, request):
-        level_id_serializer = LevelIdSerializer(data=request.data)
-        if not level_id_serializer.is_valid():
-            return Response(
-                {'errors': level_id_serializer.errors},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        level = get_object_or_404(
-            Level,
-            id=level_id_serializer.validated_data['level_id'],
-            is_active=True,
-        )
         serializer = SimulationRequestSerializer(
             data=request.data,
-            context={
-                'available_columns': level.available_columns,
-            },
+            context={'resolve_level': _resolve_active_level},
         )
         if not serializer.is_valid():
             return Response(
@@ -133,6 +123,7 @@ class SimulateView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        level = serializer.context['resolved_level']
         data = serializer.validated_data
 
         analytes = []

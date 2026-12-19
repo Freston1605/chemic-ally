@@ -630,6 +630,13 @@ class TestContractBrowserExport(SimpleTestCase):
         assert not hasattr(contract, 'PressureWarningRule')
         assert not hasattr(contract, 'PRESSURE_WARNING_RULE')
 
+    def test_browser_rules_do_not_export_operator_dispatch(self):
+        rules = contract.get_browser_contract()['rules']
+        assert 'operator' not in rules['ordering']
+        assert 'operator' not in rules['chemistry']
+        assert 'chemistry_operator' not in rules['silica_ph']
+        assert 'ph_operator' not in rules['silica_ph']
+
     def test_browser_field_names_cover_every_default_parameter(self):
         data = contract.get_browser_contract()
         assert set(data['field_names']) == set(data['defaults'])

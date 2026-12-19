@@ -141,20 +141,6 @@ function isFiniteNumber(value) {
     return typeof value === 'number' && Number.isFinite(value);
 }
 
-const CONTRACT_RULE_OPERATORS = {
-    gt: (left, right) => left > right,
-    gte: (left, right) => left >= right,
-    in: (value, allowed) => Array.isArray(allowed) && allowed.includes(value),
-};
-
-function applyRuleOperator(operator, left, right) {
-    const evaluate = CONTRACT_RULE_OPERATORS[operator];
-    if (!evaluate) {
-        throw new Error(`Unknown contract rule operator: ${operator}`);
-    }
-    return evaluate(left, right);
-}
-
 function ruleError(field, messages, messageKey, values = {}) {
     return {
         [field]: formatContractMessage(messages[messageKey], values),
@@ -167,7 +153,7 @@ function orderingRuleError(rule, params, messages) {
     if (
         !isFiniteNumber(start)
         || !isFiniteNumber(end)
-        || applyRuleOperator(rule.operator, end, start)
+        || end >= start
     ) {
         return {};
     }
@@ -176,7 +162,8 @@ function orderingRuleError(rule, params, messages) {
 
 function chemistryRuleError(rule, params, messages, supported, available) {
     const chemistry = params[rule.field];
-    if (!applyRuleOperator(rule.operator, chemistry, supported)) {
+    const isSupported = Array.isArray(supported) && supported.includes(chemistry);
+    if (!isSupported) {
         return ruleError(
             rule.field,
             messages,
@@ -184,7 +171,8 @@ function chemistryRuleError(rule, params, messages, supported, available) {
             { chemistry },
         );
     }
-    if (!applyRuleOperator(rule.operator, chemistry, available)) {
+    const isAvailable = Array.isArray(available) && available.includes(chemistry);
+    if (!isAvailable) {
         return ruleError(
             rule.field,
             messages,
@@ -199,9 +187,10 @@ function isSilicaPhAboveLimit(rule, params) {
     const chemistry = params[rule.chemistry_field];
     const ph = params[rule.ph_field];
     return (
-        applyRuleOperator(rule.chemistry_operator, chemistry, rule.chemistries)
+        Array.isArray(rule.chemistries)
+        && rule.chemistries.includes(chemistry)
         && isFiniteNumber(ph)
-        && applyRuleOperator(rule.ph_operator, ph, rule.ph_max)
+        && ph > rule.ph_max
     );
 }
 

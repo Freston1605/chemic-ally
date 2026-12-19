@@ -6,7 +6,7 @@ module therefore deliberately carries every contract responsibility, organized
 into labeled sections below:
 
 - Bounds, defaults, and shared message catalog.
-- Declarative cross-field rules and their canonical pieces.
+- Cross-field rules and their canonical pieces.
 - Canonical validation issues and request/stored-metadata validators.
 - Engine configuration builders (lazy imports keep this module framework-free).
 - Presentation adapters (DRF/model error shapes, legacy wording) and browser
@@ -19,7 +19,6 @@ It has no framework dependencies so it can be imported and tested on its own.
 from __future__ import annotations
 
 import math
-import operator as operator_module
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields
 from enum import StrEnum
@@ -187,44 +186,25 @@ def is_finite_number(value: Any) -> bool:
     )
 
 
-# --- Declarative cross-field rules ------------------------------------------
+# --- Cross-field rule metadata ----------------------------------------------
 
 ORDERING_RULE: Mapping[str, str] = MappingProxyType({
     'start_field': 'start_b',
     'end_field': 'end_b',
-    'operator': 'gte',
     'message_key': 'end_b_before_start_b',
 })
 CHEMISTRY_RULE: Mapping[str, str] = MappingProxyType({
     'field': 'column_chemistry',
-    'operator': 'in',
     'unsupported_message_key': 'unsupported_chemistry',
     'unavailable_message_key': 'unavailable_chemistry',
 })
 SILICA_PH_RULE: Mapping[str, Any] = MappingProxyType({
     'chemistry_field': 'column_chemistry',
     'ph_field': 'ph',
-    'chemistry_operator': 'in',
     'chemistries': SILICA_COLUMN_CHEMISTRIES,
-    'ph_operator': 'gt',
     'ph_max': SILICA_PH_MAX,
     'message_key': 'silica_ph_exceeded',
 })
-
-RULE_OPERATORS: dict[str, Callable[[Any, Any], bool]] = {
-    'gt': operator_module.gt,
-    'gte': operator_module.ge,
-    'in': lambda value, allowed: value in allowed,
-}
-
-
-def apply_rule_operator(
-    operator: str,
-    left: Any,
-    right: Any,
-) -> bool:
-    """Evaluate a declarative contract rule operator by its shared name."""
-    return RULE_OPERATORS[operator](left, right)
 
 
 # --- Canonical issues and validators ----------------------------------------
@@ -306,7 +286,7 @@ def validate_mobile_phase(
     if (
         is_finite_number(start_b)
         and is_finite_number(end_b)
-        and not apply_rule_operator(rule['operator'], end_b, start_b)
+        and end_b < start_b
     ):
         issues.append(ValidationIssue(
             prefix + (rule['end_field'],),
@@ -340,11 +320,7 @@ def validate_column_availability(
     chemistry is considered available for that Level.
     """
     rule = CHEMISTRY_RULE
-    if apply_rule_operator(
-        rule['operator'],
-        chemistry,
-        normalize_available_columns(available_columns),
-    ):
+    if chemistry in normalize_available_columns(available_columns):
         return []
     return [ValidationIssue(
         prefix + ('chemistry',),
@@ -379,11 +355,7 @@ def validate_column_chemistry(
             ),
             IssueCode.UNSUPPORTED_CHEMISTRY,
         )]
-    if not apply_rule_operator(
-        rule['operator'],
-        chemistry,
-        COLUMN_CHEMISTRIES,
-    ):
+    if chemistry not in COLUMN_CHEMISTRIES:
         return [ValidationIssue(
             path,
             format_message('unknown_chemistry', chemistry=chemistry),
@@ -435,13 +407,9 @@ def validate_silica_ph(
     chemistry = column.get('chemistry')
     ph = mobile_phase.get(rule['ph_field'])
     if (
-        not apply_rule_operator(
-            rule['chemistry_operator'],
-            chemistry,
-            rule['chemistries'],
-        )
+        chemistry not in rule['chemistries']
         or not is_finite_number(ph)
-        or not apply_rule_operator(rule['ph_operator'], ph, rule['ph_max'])
+        or ph <= rule['ph_max']
     ):
         return []
     return [ValidationIssue(
@@ -763,14 +731,12 @@ __all__ = [
     'OPERATION_DEFAULTS',
     'ORDERING_RULE',
     'PARAMETER_BOUNDS',
-    'RULE_OPERATORS',
     'SILICA_COLUMN_CHEMISTRIES',
     'SILICA_PH_MAX',
     'SILICA_PH_RULE',
     'STANDARD_COLUMN_SIZES',
     'UNSUPPORTED_COLUMN_CHEMISTRIES',
     'ValidationIssue',
-    'apply_rule_operator',
     'build_column_config',
     'build_mobile_phase_config',
     'build_operation_config',

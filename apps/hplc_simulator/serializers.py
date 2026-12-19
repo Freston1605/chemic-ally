@@ -111,9 +111,16 @@ class ContractSerializer(serializers.Serializer):
     contract_validator: Any
     contract_non_field_codes: frozenset[str] = frozenset()
 
+    def contract_validation_kwargs(self):
+        return {}
+
     def contract_validation(self, data):
         validator = type(self).contract_validator
-        return validator(data, prefix=())
+        validation_kwargs = {
+            'prefix': (),
+            **self.contract_validation_kwargs(),
+        }
+        return validator(data, **validation_kwargs)
 
     def validate(self, data):
         data = super().validate(data)
@@ -148,14 +155,10 @@ class ColumnConfigSerializer(ContractSerializer):
     id_mm = ContractFloatField()
     particle_size_um = ContractFloatField()
 
-    def contract_validation(self, data):
+    def contract_validation_kwargs(self):
         if 'available_columns' not in self.context:
-            return super().contract_validation(data)
-        return contract.validate_column(
-            data,
-            available_columns=self.context['available_columns'],
-            prefix=(),
-        )
+            return {}
+        return {'available_columns': self.context['available_columns']}
 
 
 class OperationConfigSerializer(ContractSerializer):
@@ -178,6 +181,14 @@ class SimulationRequestSerializer(LevelIdSerializer):
     mobile_phase = MobilePhaseSerializer()
     column = ColumnConfigSerializer()
     operation = OperationConfigSerializer()
+
+    def validate_level_id(self, value):
+        resolver = self.context.get('resolve_level')
+        if resolver is not None:
+            level = resolver(value)
+            self.context['resolved_level'] = level
+            self.context['available_columns'] = level.available_columns
+        return value
 
     def validate(self, data):
         data = super().validate(data)
