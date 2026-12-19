@@ -7,9 +7,14 @@ time.
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from typing import Any
 
+import django.core.signing
+
 from hplc_simulator.models import Analyte, Level
+from hplc_simulator.tokens import sign_result_token
 
 ANALYTE_DEFINITIONS: tuple[dict[str, Any], ...] = (
     {
@@ -147,3 +152,58 @@ def score_payload(level_id: int) -> dict[str, Any]:
             'injection_volume_ul': 10,
         },
     }
+
+
+def result_token_factory(level_id: int) -> Callable[..., str]:
+    """Return a factory minting valid result tokens for ``level_id``.
+
+    S05-T03 made ``POST /hplc/api/scores/`` accept only server-signed
+    numbers, so any score test now needs a token. Minting one here -- through
+    the same ``sign_result_token`` the simulate endpoint uses, never a
+    hand-rolled HMAC -- is what lets the pre-existing score tests be UPDATED
+    in place instead of deleted, keeping their status/score_id/progress
+    assertions as the regression evidence that the write path still works.
+
+    A factory (rather than a single token) is required by the tests that
+    submit more than once: a repeated identical token is now a replay 400, so
+    each submission needs its own token.
+
+    **Each call returns a token with a DISTINCT identity.**
+    ``TimestampSigner`` stamps to whole seconds, so two calls inside one second
+    would otherwise serialize with the same timestamp and signature and the
+    replay guard (S05-T03/T04) would refuse the second legitimate submission as
+    a replay. Rewriting the token text is not an option: the timestamp is
+    inside the signed region, so a hand-shifted token stops verifying. The
+    factory therefore advances the signer's own clock by the call counter, so
+    each token is genuinely signed at a distinct second and still verifies
+    against the real verifier.
+    """
+    counter = {'n': 0}
+
+    def _make(**overrides: Any) -> str:
+        payload = {
+            'level_id': level_id,
+            'total_run_time': 24.5,
+            'max_pressure_bar': 120.0,
+            'min_resolution': 1.8,
+            'critical_pair': ['Caffeine', 'Acetaminophen'],
+            'overpressure': False,
+        }
+        payload.update(overrides)
+        counter['n'] += 1
+        # Advance the clock that ``TimestampSigner.timestamp()`` reads. Django
+        # resolves ``time.time()`` from its own module global, so patching the
+        # signer instance would have no effect; the module attribute is the
+        # source of truth. The offset is small enough that every token still
+        # verifies inside ``SCORE_TOKEN_MAX_AGE_SECONDS``.
+        offset = counter['n']
+        real_time = time.time
+        django.core.signing.time.time = (  # ty: ignore[missing-attribute]
+            lambda: real_time() + offset
+        )
+        try:
+            return sign_result_token(payload)
+        finally:
+            django.core.signing.time.time = real_time  # ty: ignore[missing-attribute]
+
+    return _make
