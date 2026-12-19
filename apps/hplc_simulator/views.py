@@ -10,6 +10,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from . import parameter_contract as contract
 from .models import Level, UserScore, LevelProgress
 from .run_recording import (
     InvalidInput,
@@ -21,18 +22,17 @@ from .run_recording import (
     record_run,
 )
 from .serializers import (
+    SIMULATION_VALIDATION_CONTEXT_KEY,
     LevelListSerializer,
     LevelDetailSerializer,
     SimulationRequestSerializer,
     SimulationResponseSerializer,
+    SimulationValidationContext,
     UserScoreSerializer,
     LevelProgressSerializer,
 )
 from .simulation.engine import (
     AnalyteProperties,
-    ColumnConfig,
-    MobilePhaseConfig,
-    OperationConfig,
     generate_chromatogram,
 )
 from .simulation.scoring import evaluate_run
@@ -101,6 +101,11 @@ class LevelDetailView(APIView):
         return Response(serializer.data)
 
 
+def _resolve_active_level(level_id):
+    """Resolve an active Level for a simulate request, raising 404 if absent."""
+    return get_object_or_404(Level, id=level_id, is_active=True)
+
+
 class SimulateView(APIView):
     permission_classes = [AllowAny]
     # M006/S02 (R028): the simulation is the CPU-bound endpoint -- it runs the
@@ -110,16 +115,23 @@ class SimulateView(APIView):
     throttle_scope = 'simulate'
 
     def post(self, request):
-        serializer = SimulationRequestSerializer(data=request.data)
+        validation_context = SimulationValidationContext(
+            resolve_level=_resolve_active_level,
+        )
+        serializer = SimulationRequestSerializer(
+            data=request.data,
+            context={
+                SIMULATION_VALIDATION_CONTEXT_KEY: validation_context,
+            },
+        )
         if not serializer.is_valid():
             return Response(
                 {'errors': serializer.errors},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        level = validation_context.resolved_level
         data = serializer.validated_data
-        level_id = data['level_id']
-        level = get_object_or_404(Level, id=level_id, is_active=True)
 
         analytes = []
         for analyte in level.analytes.all():
@@ -133,27 +145,12 @@ class SimulateView(APIView):
                 extinction_coefficient=analyte.extinction_coefficient,
             ))
 
-        mobile_config = MobilePhaseConfig(
-            start_b=data['mobile_phase']['start_b'],
-            end_b=data['mobile_phase']['end_b'],
-            ramp_time=data['mobile_phase']['ramp_time'],
-            ph=data['mobile_phase']['ph'],
-            buffer_concentration_mm=data['mobile_phase']['buffer_concentration_mm'],
-            is_gradient=data['mobile_phase'].get('is_gradient', True),
+        mobile_config = contract.build_mobile_phase_config(
+            data['mobile_phase']
         )
-
-        column_config = ColumnConfig(
-            chemistry=data['column']['chemistry'],
-            length_mm=data['column']['length_mm'],
-            id_mm=data['column']['id_mm'],
-            particle_size_um=data['column']['particle_size_um'],
-        )
-
-        operation_config = OperationConfig(
-            flow_rate_ml_min=data['operation']['flow_rate_ml_min'],
-            temperature_c=data['operation']['temperature_c'],
-            injection_volume_ul=data['operation']['injection_volume_ul'],
-            dwell_time_min=data['operation'].get('dwell_time_min', 1.0),
+        column_config = contract.build_column_config(data['column'])
+        operation_config = contract.build_operation_config(
+            data['operation']
         )
 
         try:
@@ -316,4 +313,5 @@ class SimulatorDetailView(TemplateView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context['level_slug'] = kwargs.get('slug', '')
+        context['parameter_contract'] = contract.get_browser_contract()
         return context

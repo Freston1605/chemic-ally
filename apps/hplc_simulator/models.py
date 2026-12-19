@@ -1,5 +1,7 @@
 from django.db import models
 
+from . import parameter_contract as contract
+
 
 class Analyte(models.Model):
     """Chemical analyte with properties affecting chromatographic behavior."""
@@ -209,34 +211,21 @@ class UserScore(models.Model):
                 f'Pressure {self.max_pressure_bar:.0f} bar exceeds level limit '
                 f'{self.level.max_pressure_bar:.0f} bar; overpressure flag must be set'
             )
-        self._validate_operation_config(errors)
-        self._validate_column_config(errors)
+        available_columns_kwargs = (
+            {'available_columns': self.level.available_columns}
+            if self.level_id
+            else {}
+        )
+        issues = contract.validate_stored_metadata(
+            self.mobile_phase,
+            self.column_config,
+            self.operation_config,
+            **available_columns_kwargs,
+        )
+        errors.update(contract.collapsed_errors_from_issues(issues))
         if errors:
             from django.core.exceptions import ValidationError
             raise ValidationError(errors)
-
-    def _validate_operation_config(self, errors):
-        op = self.operation_config or {}
-        flow = op.get('flow_rate_ml_min')
-        if flow is not None and flow <= 0:
-            errors['operation_config'] = 'Flow rate must be strictly positive'
-        temp = op.get('temperature_c')
-        if temp is not None and (temp < 20 or temp > 80):
-            errors.setdefault('operation_config', '')
-            errors['operation_config'] += ' Temperature must be 20-80 C'
-        inj = op.get('injection_volume_ul')
-        if inj is not None and (inj < 1 or inj > 100):
-            errors.setdefault('operation_config', '')
-            errors['operation_config'] += ' Injection volume must be 1-100 uL'
-
-    def _validate_column_config(self, errors):
-        col = self.column_config or {}
-        chemistry = col.get('chemistry', '')
-        if chemistry in ('HILIC', 'NP'):
-            errors['column_config'] = (
-                f'{chemistry} retention model is not implemented. '
-                'Only reversed-phase (C18, C8, C4, Phenyl) is supported.'
-            )
 
 
 class LevelProgress(models.Model):
