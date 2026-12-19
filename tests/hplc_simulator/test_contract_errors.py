@@ -9,7 +9,7 @@ from django.test import SimpleTestCase
 
 from hplc_simulator import parameter_contract as contract
 from hplc_simulator.parameter_contract import ValidationIssue
-from tests.hplc_simulator.contract_expectations import (
+from tests.hplc_simulator.contract_helpers import (
     assert_contract_source_is_framework_free,
 )
 

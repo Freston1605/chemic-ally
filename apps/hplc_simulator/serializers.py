@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 from typing import Any
 
 from rest_framework import serializers
@@ -19,18 +20,19 @@ class ContractFloatField(serializers.FloatField):
 
 
 def serializer_errors(
-    issues,
+    issues: Iterable[contract.ValidationIssue],
     *,
-    non_field_codes=(),
-    single_leaf_message=False,
-):
+    non_field_codes: Iterable[contract.IssueCode | str] = (),
+    single_leaf_message: bool = False,
+) -> dict[str, Any]:
     """Translate contract issues into DRF field/non-field errors."""
+    issue_list = list(issues)
     diverted_codes = set(non_field_codes)
     non_field_messages = [
-        issue.message for issue in issues if issue.code in diverted_codes
+        issue.message for issue in issue_list if issue.code in diverted_codes
     ]
     field_issues = [
-        issue for issue in issues if issue.code not in diverted_codes
+        issue for issue in issue_list if issue.code not in diverted_codes
     ]
     errors = contract.errors_from_issues(
         field_issues,
@@ -45,8 +47,8 @@ def validate_with_contract(
     data,
     validator,
     *,
-    non_field_codes=(),
-    single_leaf_message=False,
+    non_field_codes: Iterable[contract.IssueCode | str] = (),
+    single_leaf_message: bool = False,
 ):
     """Run a contract validator and raise DRF errors for any issues."""
     issues = validator(data)
@@ -109,7 +111,7 @@ class ContractSerializer(serializers.Serializer):
     """Serializer that runs a prefix-less parameter-contract validator."""
 
     contract_validator: Any
-    contract_non_field_codes: frozenset[str] = frozenset()
+    contract_non_field_codes: frozenset[contract.IssueCode] = frozenset()
 
     def contract_validation_kwargs(self):
         return {}
@@ -133,7 +135,9 @@ class ContractSerializer(serializers.Serializer):
 
 class MobilePhaseSerializer(ContractSerializer):
     contract_validator = contract.validate_mobile_phase
-    contract_non_field_codes = frozenset({'end_b_before_start_b'})
+    contract_non_field_codes: frozenset[contract.IssueCode] = frozenset({
+        contract.ORDERING_RULE.issue_code,
+    })
 
     start_b = ContractFloatField()
     end_b = ContractFloatField()
@@ -148,7 +152,9 @@ class MobilePhaseSerializer(ContractSerializer):
 
 class ColumnConfigSerializer(ContractSerializer):
     contract_validator = contract.validate_column
-    contract_non_field_codes = frozenset({'unsupported_chemistry'})
+    contract_non_field_codes: frozenset[contract.IssueCode] = frozenset({
+        contract.CHEMISTRY_RULE.unsupported_issue_code,
+    })
 
     chemistry = serializers.CharField()
     length_mm = ContractFloatField()
