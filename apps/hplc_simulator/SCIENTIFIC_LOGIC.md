@@ -10,7 +10,7 @@
 
 - **Water (H₂O) in the aqueous mobile phase is in constant excess and is NEVER a limiting reagent.** The simulator models a binary solvent system (Solvent A = aqueous, Solvent B = organic). Solvent A is always available in sufficient quantity.
 - **Solvent B (organic modifier, e.g., acetonitrile or methanol)** is modeled as a volume fraction `phi` (φ) ranging from 0.0 to 1.0. The LSS model operates on this fraction.
-- **pH range:** Real silica-based C18/C8 columns degrade below pH ~2 and above pH ~8. The simulator enforces `2.0 <= pH <= 8.0`. Hybrid columns may extend to pH 12, but this simulator does not model those.
+- **pH range:** Real silica-based C18/C8 columns degrade below pH ~2 and above pH ~8. The simulator enforces `2.0 <= pH <= 8.0`. Hybrid columns may extend to pH 12, but this simulator does not model those. In addition, the silica alkyl columns `C18`/`C8`/`C4` enforce a tighter safety sub-limit of `pH <= 7.5` (`SILICA_PH_MAX = 7.5`); `Phenyl` is exempt from that tighter check while still subject to the general `2.0 <= pH <= 8.0` bound.
 - **Buffer concentration:** Typical range 5–50 mM. Values outside 1–100 mM are physically unrealistic for HPLC. Note: buffer concentration is stored for display purposes only and is NOT used in retention or pressure calculations.
 
 ### 1.2 Column (Stationary Phase)
