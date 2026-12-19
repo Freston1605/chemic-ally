@@ -192,14 +192,14 @@ def result_token_factory(level_id: int) -> Callable[..., str]:
     assertions as the regression evidence that the write path still works.
 
     A factory (rather than a single token) is required by the tests that
-    submit more than once: a repeated identical token is now a replay 400, so
-    each submission needs its own token.
+    record more than one Run: a repeated identical token is now a replay 400,
+    so each Run needs its own token.
 
     **Each call returns a token with a DISTINCT identity.**
     ``TimestampSigner`` stamps to whole seconds, so two calls inside one second
     would otherwise serialize with the same timestamp and signature and the
-    replay guard (S05-T03/T04) would refuse the second legitimate submission as
-    a replay. Rewriting the token text is not an option: the timestamp is
+    replay guard (S05-T03/T04) would refuse the second legitimate Run recording
+    as a replay. Rewriting the token text is not an option: the timestamp is
     inside the signed region, so a hand-shifted token stops verifying. The
     factory therefore advances the signer's own clock by the call counter, so
     each token is genuinely signed at a distinct second and still verifies

@@ -22,10 +22,12 @@ from .run_recording import (
     record_run,
 )
 from .serializers import (
+    SIMULATION_VALIDATION_CONTEXT_KEY,
     LevelListSerializer,
     LevelDetailSerializer,
     SimulationRequestSerializer,
     SimulationResponseSerializer,
+    SimulationValidationContext,
     UserScoreSerializer,
     LevelProgressSerializer,
 )
@@ -113,9 +115,14 @@ class SimulateView(APIView):
     throttle_scope = 'simulate'
 
     def post(self, request):
+        validation_context = SimulationValidationContext(
+            resolve_level=_resolve_active_level,
+        )
         serializer = SimulationRequestSerializer(
             data=request.data,
-            context={'resolve_level': _resolve_active_level},
+            context={
+                SIMULATION_VALIDATION_CONTEXT_KEY: validation_context,
+            },
         )
         if not serializer.is_valid():
             return Response(
@@ -123,7 +130,7 @@ class SimulateView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        level = serializer.context['resolved_level']
+        level = validation_context.resolved_level
         data = serializer.validated_data
 
         analytes = []
