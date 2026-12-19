@@ -332,18 +332,26 @@ function hplcSimulator() {
             };
         },
 
+        setDimensionSlider(field, controls, value, clamp = false) {
+            if (
+                !controls.slider ||
+                typeof value !== 'number' ||
+                !Number.isFinite(value)
+            ) {
+                return;
+            }
+            const nextValue = clamp
+                ? this.clampToColumnBounds(field, value)
+                : value;
+            controls.slider.value = String(nextValue);
+            this.updateSliderFill(controls.slider);
+        },
+
         applyDimensionValue(field, value) {
             const controls = this.getDimensionElements(field);
             if (!controls) return;
             this.params[field] = value;
-            if (
-                controls.slider &&
-                typeof value === 'number' &&
-                Number.isFinite(value)
-            ) {
-                controls.slider.value = String(value);
-                this.updateSliderFill(controls.slider);
-            }
+            this.setDimensionSlider(field, controls, value);
             if (controls.number && value !== undefined) {
                 controls.number.value =
                     typeof value === 'number' ? String(value) : value;
@@ -378,9 +386,7 @@ function hplcSimulator() {
                 event && event.target ? event.target.value : this.params[field];
             const numeric = parseFiniteNumber(raw);
             if (numeric === null) return;
-            const clamped = this.clampToColumnBounds(field, numeric);
-            controls.slider.value = String(clamped);
-            this.updateSliderFill(controls.slider);
+            this.setDimensionSlider(field, controls, numeric, true);
         },
 
         onDimensionNumberCommit(field, event) {

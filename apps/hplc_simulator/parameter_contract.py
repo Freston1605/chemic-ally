@@ -383,8 +383,13 @@ class _AvailableColumnsNotProvided:
 
 
 _AVAILABLE_COLUMNS_NOT_PROVIDED = _AvailableColumnsNotProvided()
-# Any JSON/model value, or the sentinel above when the argument is omitted.
-type AvailableColumnsInput = object
+type AvailableColumnsInput = (
+    Sequence[str]
+    | set[str]
+    | frozenset[str]
+    | None
+    | _AvailableColumnsNotProvided
+)
 
 
 def coerce_available_columns(
@@ -681,12 +686,11 @@ def collapsed_errors_from_issues(
 
 
 def _build_engine_config(
+    config_class: type[Any],
     data: Mapping[str, Any],
-    *,
     defaults: Mapping[str, Any],
     validator: Callable[[Mapping[str, Any]], list[ValidationIssue]],
     label: str,
-    config_class: type[Any],
 ) -> Any:
     """Merge defaults, validate, and construct one engine config dataclass."""
     values = {**defaults, **data}
@@ -704,64 +708,33 @@ def _build_engine_config(
     })
 
 
-class _EngineConfigSpec(NamedTuple):
-    """Table entry describing one contract-built engine config."""
-
-    defaults: Mapping[str, Any]
-    validator: Callable[[Mapping[str, Any]], list[ValidationIssue]]
-    label: str
-    config_class_name: str
-
-
-_ENGINE_CONFIG_SPECS: dict[str, _EngineConfigSpec] = {
-    'mobile_phase': _EngineConfigSpec(
-        defaults=MOBILE_PHASE_DEFAULTS,
-        validator=validate_mobile_phase,
-        label='mobile phase',
-        config_class_name='MobilePhaseConfig',
-    ),
-    'column': _EngineConfigSpec(
-        defaults=COLUMN_DEFAULTS,
-        validator=validate_column,
-        label='column',
-        config_class_name='ColumnConfig',
-    ),
-    'operation': _EngineConfigSpec(
-        defaults=OPERATION_DEFAULTS,
-        validator=validate_operation,
-        label='operation',
-        config_class_name='OperationConfig',
-    ),
-}
-
-
-def _build_named_engine_config(kind: str, data: Mapping[str, Any]) -> Any:
-    """Build an engine config lazily to avoid importing the engine on import."""
-    from .simulation import engine
-
-    spec = _ENGINE_CONFIG_SPECS[kind]
-    return _build_engine_config(
-        data,
-        defaults=spec.defaults,
-        validator=spec.validator,
-        label=spec.label,
-        config_class=getattr(engine, spec.config_class_name),
-    )
-
-
 def build_mobile_phase_config(data: Mapping[str, Any]):
     """Build an engine MobilePhaseConfig using contract defaults."""
-    return _build_named_engine_config('mobile_phase', data)
+    from .simulation.engine import MobilePhaseConfig
+
+    return _build_engine_config(
+        MobilePhaseConfig, data, MOBILE_PHASE_DEFAULTS,
+        validate_mobile_phase, 'mobile phase',
+    )
 
 
 def build_column_config(data: Mapping[str, Any]):
     """Build an engine ColumnConfig using contract defaults."""
-    return _build_named_engine_config('column', data)
+    from .simulation.engine import ColumnConfig
+
+    return _build_engine_config(
+        ColumnConfig, data, COLUMN_DEFAULTS, validate_column, 'column',
+    )
 
 
 def build_operation_config(data: Mapping[str, Any]):
     """Build an engine OperationConfig using contract defaults."""
-    return _build_named_engine_config('operation', data)
+    from .simulation.engine import OperationConfig
+
+    return _build_engine_config(
+        OperationConfig, data, OPERATION_DEFAULTS, validate_operation,
+        'operation',
+    )
 
 
 # --- Browser contract export ------------------------------------------------

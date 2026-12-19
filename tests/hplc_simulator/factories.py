@@ -155,19 +155,29 @@ def score_payload(level_id: int) -> dict[str, Any]:
         # accepted-and-ignored). ``result_token`` is the only trusted field and
         # is attached per-test by ``_with_token``; the placeholder comment
         # keeps the dict shape honest.
-        'mobile_phase': {
-            'start_b': 5,
-            'end_b': 95,
-            'ramp_time': 20,
-            'ph': 3.0,
-            'is_gradient': True,
-        },
+        # Stored score metadata predates buffer concentration and dwell time;
+        # derive from the request helpers and drop fields the legacy stored
+        # shape never recorded.
+        'mobile_phase': _without_fields(
+            mobile_phase_payload(is_gradient=True),
+            'buffer_concentration_mm',
+        ),
         'column_config': column_config_payload(),
-        'operation_config': {
-            'flow_rate_ml_min': 1.0,
-            'temperature_c': 30,
-            'injection_volume_ul': 10,
-        },
+        'operation_config': _without_fields(
+            operation_config_payload(),
+            'dwell_time_min',
+        ),
+    }
+
+
+def _without_fields(
+    payload: dict[str, Any],
+    *excluded: str,
+) -> dict[str, Any]:
+    return {
+        key: value
+        for key, value in payload.items()
+        if key not in excluded
     }
 
 
