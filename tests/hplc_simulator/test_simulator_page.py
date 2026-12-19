@@ -3,6 +3,7 @@
 import json
 import re
 from html.parser import HTMLParser
+from pathlib import Path
 
 from django.test import Client, SimpleTestCase
 from django.urls import reverse
@@ -55,6 +56,13 @@ def _page_elements(response):
 
 def _simulator_url(slug='api-level'):
     return reverse('hplc_simulator:simulator', kwargs={'slug': slug})
+
+
+def _simulator_js():
+    return (
+        Path(__file__).resolve().parents[2]
+        / 'static' / 'hplc_simulator' / 'js' / 'simulator.js'
+    ).read_text(encoding='utf-8')
 
 
 def _rendered_contract(response):
@@ -188,3 +196,43 @@ class TestSimulatorPageParameterContract(SimpleTestCase):
             with self.subTest(control_id=control_id):
                 assert page.labels.get(control_id) == label
                 assert page.label_fields.get(control_id) == field
+
+
+class TestSimulatorPageScriptLockstep(SimpleTestCase):
+    """Lightweight checks that browser JS stays aligned with the contract."""
+
+    def test_particle_size_warning_threshold_is_defined_once(self):
+        js = _simulator_js()
+        match = re.search(
+            r'\bconst\s+([A-Z0-9_]*PARTICLE[A-Z0-9_]*)\s*=\s*2\.0\s*;',
+            js,
+        )
+        assert match is not None
+        threshold_name = match.group(1)
+        assert not re.search(r'particle_size_um\s*<\s*2\.0\b', js)
+        assert len(re.findall(
+            rf'particle_size_um\s*<\s*{threshold_name}\b',
+            js,
+        )) == 2
+
+    def test_js_rule_evaluator_reads_only_exported_contract_metadata(self):
+        response = Client().get(_simulator_url())
+        assert response.status_code == 200
+        contract = _rendered_contract(response)
+        js = _simulator_js()
+
+        exported_rule_keys = {
+            key
+            for name, rule in contract['rules'].items()
+            if name != 'messages'
+            for key in rule
+        }
+        referenced_rule_keys = set(re.findall(r'\brule\.([a-z_]+)', js))
+        assert referenced_rule_keys
+        assert referenced_rule_keys <= exported_rule_keys
+
+        referenced_message_keys = set(
+            re.findall(r'\bmessages\.([a-z]+_[a-z_]+)', js)
+        )
+        assert referenced_message_keys
+        assert referenced_message_keys <= set(contract['rules']['messages'])

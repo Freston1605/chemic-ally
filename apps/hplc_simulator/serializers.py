@@ -8,7 +8,6 @@ from . import parameter_contract as contract
 from .models import Analyte, Level, LevelProgress, UserScore
 
 SIMULATION_VALIDATION_CONTEXT_KEY = 'simulation_validation_context'
-_AVAILABLE_COLUMNS_UNSET = object()
 
 
 class ContractFloatField(serializers.FloatField):
@@ -75,9 +74,11 @@ class SimulationValidationContext:
     mutating DRF's raw context dictionary.
     """
 
-    resolve_level: Callable[[int], Any] | None = None
-    resolved_level: Any = None
-    available_columns: Any = _AVAILABLE_COLUMNS_UNSET
+    resolve_level: Callable[[int], Level] | None = None
+    resolved_level: Level | None = None
+    available_columns: contract.AvailableColumnsInput = (
+        contract.AVAILABLE_COLUMNS_NOT_PROVIDED
+    )
 
     @classmethod
     def from_context(
@@ -100,9 +101,14 @@ class SimulationValidationContext:
         self.resolved_level = level
         self.available_columns = level.available_columns
 
-    def validation_kwargs(self) -> dict[str, Any]:
+    def validation_kwargs(
+        self,
+    ) -> dict[str, contract.AvailableColumnsInput]:
         """Return contract validation keyword arguments for column checks."""
-        if self.available_columns is _AVAILABLE_COLUMNS_UNSET:
+        if (
+            self.available_columns
+            is contract.AVAILABLE_COLUMNS_NOT_PROVIDED
+        ):
             return {}
         return {'available_columns': self.available_columns}
 

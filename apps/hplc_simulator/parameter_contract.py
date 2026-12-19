@@ -93,40 +93,62 @@ STANDARD_COLUMN_SIZES = {
     'particle_size_um': (1.8, 3.0, 5.0),
 }
 
+# Typed keys keep catalog lookups, rule records, and legacy mappings aligned
+# with MESSAGE_TEMPLATES so a missing key fails type checking and tests.
+class MessageKey(StrEnum):
+    """String-compatible keys into the shared message catalog."""
+
+    INVALID_NUMBER = 'invalid_number'
+    MIN_VALUE = 'min_value'
+    MAX_VALUE = 'max_value'
+    BOUND_RANGE = 'bound_range'
+    END_B_BEFORE_START_B = 'end_b_before_start_b'
+    UNSUPPORTED_CHEMISTRY = 'unsupported_chemistry'
+    UNKNOWN_CHEMISTRY = 'unknown_chemistry'
+    UNAVAILABLE_CHEMISTRY = 'unavailable_chemistry'
+    SILICA_PH_EXCEEDED = 'silica_ph_exceeded'
+    SILICA_PH_WARNING = 'silica_ph_warning'
+    LEGACY_FLOW_RATE_POSITIVE = 'legacy_flow_rate_positive'
+    LEGACY_TEMPERATURE_RANGE = 'legacy_temperature_range'
+    LEGACY_INJECTION_VOLUME_RANGE = 'legacy_injection_volume_range'
+    INVALID_METADATA_OBJECT = 'invalid_metadata_object'
+    INVALID_ENGINE_CONFIG = 'invalid_engine_config'
+
+
 # One catalog owns every server and browser message wording. Surfaces only
 # export the variants they use.
-MESSAGE_TEMPLATES: dict[str, dict[str, str]] = {
-    'invalid_number': {
+MESSAGE_TEMPLATES: dict[MessageKey, dict[str, str]] = {
+    MessageKey.INVALID_NUMBER: {
         'server': 'A valid number is required.',
         'browser': 'A valid number is required.',
     },
-    'min_value': {
+    MessageKey.MIN_VALUE: {
         'server': 'Ensure this value is greater than or equal to {min}.',
     },
-    'max_value': {
+    MessageKey.MAX_VALUE: {
         'server': 'Ensure this value is less than or equal to {max}.',
     },
-    'bound_range': {
+    MessageKey.BOUND_RANGE: {
         'browser': '{label} must be {min}-{max}',
     },
-    'end_b_before_start_b': {
+    MessageKey.END_B_BEFORE_START_B: {
         'server': 'end_b must be greater than or equal to start_b',
         'browser': 'End B% must be >= Start B%',
     },
-    'unsupported_chemistry': {
+    MessageKey.UNSUPPORTED_CHEMISTRY: {
         'server': (
             '{chemistry} retention model is not implemented. '
             'Only reversed-phase (C18, C8, C4, Phenyl) is supported.'
         ),
         'browser': 'Unsupported column chemistry {chemistry}',
     },
-    'unknown_chemistry': {
+    MessageKey.UNKNOWN_CHEMISTRY: {
         'server': (
             'Unsupported column chemistry {chemistry!r}. '
             'Choose from C18, C8, C4, Phenyl.'
         ),
     },
-    'unavailable_chemistry': {
+    MessageKey.UNAVAILABLE_CHEMISTRY: {
         'server': (
             'Column chemistry {chemistry} is not available for this level'
         ),
@@ -134,45 +156,45 @@ MESSAGE_TEMPLATES: dict[str, dict[str, str]] = {
             'Column chemistry {chemistry} is not available for this level'
         ),
     },
-    'silica_ph_exceeded': {
+    MessageKey.SILICA_PH_EXCEEDED: {
         'server': (
             'pH {ph} exceeds safe range for {chemistry} '
             'silica columns (max ~{threshold})'
         ),
         'browser': 'pH {ph} may damage {chemistry} silica columns',
     },
-    'silica_ph_warning': {
+    MessageKey.SILICA_PH_WARNING: {
         'browser': (
             'pH over {threshold} may degrade silica columns. '
             'Consider a hybrid or polymer column.'
         ),
     },
-    'legacy_flow_rate_positive': {
+    MessageKey.LEGACY_FLOW_RATE_POSITIVE: {
         'server': 'Flow rate must be strictly positive',
     },
-    'legacy_temperature_range': {
+    MessageKey.LEGACY_TEMPERATURE_RANGE: {
         'server': 'Temperature must be {min}-{max} C',
     },
-    'legacy_injection_volume_range': {
+    MessageKey.LEGACY_INJECTION_VOLUME_RANGE: {
         'server': 'Injection volume must be {min}-{max} uL',
     },
-    'invalid_metadata_object': {
+    MessageKey.INVALID_METADATA_OBJECT: {
         'server': 'Must be a JSON object',
     },
-    'invalid_engine_config': {
+    MessageKey.INVALID_ENGINE_CONFIG: {
         'server': 'Invalid {label} configuration: {details}',
     },
 }
 
 BROWSER_MESSAGE_TEMPLATES: dict[str, str] = {
-    key: variants['browser']
+    key.value: variants['browser']
     for key, variants in MESSAGE_TEMPLATES.items()
     if 'browser' in variants
 }
-INVALID_NUMBER_MESSAGE = MESSAGE_TEMPLATES['invalid_number']['server']
+INVALID_NUMBER_MESSAGE = MESSAGE_TEMPLATES[MessageKey.INVALID_NUMBER]['server']
 
 
-def format_message(key: str, **values: Any) -> str:
+def format_message(key: MessageKey, **values: Any) -> str:
     """Format a server-side message from the shared catalog."""
     return MESSAGE_TEMPLATES[key]['server'].format(**values)
 
@@ -221,9 +243,12 @@ class RuleRecord:
             if not rule_field.metadata.get('browser', True):
                 continue
             value = getattr(self, rule_field.name)
-            browser_rule[rule_field.name] = (
-                list(value) if isinstance(value, tuple) else value
-            )
+            if isinstance(value, tuple):
+                browser_rule[rule_field.name] = list(value)
+            elif isinstance(value, StrEnum):
+                browser_rule[rule_field.name] = value.value
+            else:
+                browser_rule[rule_field.name] = value
         return browser_rule
 
 
@@ -233,7 +258,7 @@ class OrderingRule(RuleRecord):
 
     start_field: str
     end_field: str
-    message_key: str
+    message_key: MessageKey
     issue_code: IssueCode = field(metadata=_SERVER_ONLY_METADATA)
 
 
@@ -243,8 +268,8 @@ class ChemistryRule(RuleRecord):
 
     field: str
     server_field: str = field(metadata=_SERVER_ONLY_METADATA)
-    unsupported_message_key: str
-    unavailable_message_key: str
+    unsupported_message_key: MessageKey
+    unavailable_message_key: MessageKey
     unsupported_issue_code: IssueCode = field(metadata=_SERVER_ONLY_METADATA)
     unavailable_issue_code: IssueCode = field(metadata=_SERVER_ONLY_METADATA)
 
@@ -258,21 +283,21 @@ class SilicaPhRule(RuleRecord):
     ph_field: str
     chemistries: tuple[str, ...]
     ph_max: float
-    message_key: str
+    message_key: MessageKey
     issue_code: IssueCode = field(metadata=_SERVER_ONLY_METADATA)
 
 
 ORDERING_RULE = OrderingRule(
     start_field='start_b',
     end_field='end_b',
-    message_key='end_b_before_start_b',
+    message_key=MessageKey.END_B_BEFORE_START_B,
     issue_code=IssueCode.END_B_BEFORE_START_B,
 )
 CHEMISTRY_RULE = ChemistryRule(
     field='column_chemistry',
     server_field='chemistry',
-    unsupported_message_key='unsupported_chemistry',
-    unavailable_message_key='unavailable_chemistry',
+    unsupported_message_key=MessageKey.UNSUPPORTED_CHEMISTRY,
+    unavailable_message_key=MessageKey.UNAVAILABLE_CHEMISTRY,
     unsupported_issue_code=IssueCode.UNSUPPORTED_CHEMISTRY,
     unavailable_issue_code=IssueCode.UNAVAILABLE_CHEMISTRY,
 )
@@ -282,7 +307,7 @@ SILICA_PH_RULE = SilicaPhRule(
     ph_field='ph',
     chemistries=SILICA_COLUMN_CHEMISTRIES,
     ph_max=SILICA_PH_MAX,
-    message_key='silica_ph_exceeded',
+    message_key=MessageKey.SILICA_PH_EXCEEDED,
     issue_code=IssueCode.SILICA_PH_EXCEEDED,
 )
 
@@ -307,19 +332,19 @@ def _bound_issue(
     if not is_finite_number(value):
         return ValidationIssue(
             path,
-            format_message('invalid_number'),
+            format_message(MessageKey.INVALID_NUMBER),
             IssueCode.INVALID_NUMBER,
         )
     if value < bounds.minimum:
         return ValidationIssue(
             path,
-            format_message('min_value', min=bounds.minimum),
+            format_message(MessageKey.MIN_VALUE, min=bounds.minimum),
             IssueCode.MIN_VALUE,
         )
     if value > bounds.maximum:
         return ValidationIssue(
             path,
-            format_message('max_value', max=bounds.maximum),
+            format_message(MessageKey.MAX_VALUE, max=bounds.maximum),
             IssueCode.MAX_VALUE,
         )
     return None
@@ -363,7 +388,7 @@ def validate_mobile_phase(
     return issues
 
 
-class _AvailableColumnsNotProvided:
+class AvailableColumnsNotProvided:
     """Sentinel type for an omitted ``available_columns`` argument.
 
     ``None`` is a meaningful explicit value (a Level whose available columns
@@ -376,13 +401,13 @@ class _AvailableColumnsNotProvided:
         return 'AVAILABLE_COLUMNS_NOT_PROVIDED'
 
 
-_AVAILABLE_COLUMNS_NOT_PROVIDED = _AvailableColumnsNotProvided()
+AVAILABLE_COLUMNS_NOT_PROVIDED = AvailableColumnsNotProvided()
 type AvailableColumnsInput = (
     Sequence[str]
     | set[str]
     | frozenset[str]
     | None
-    | _AvailableColumnsNotProvided
+    | AvailableColumnsNotProvided
 )
 
 
@@ -405,7 +430,7 @@ def coerce_available_columns(
 def validate_column_availability(
     chemistry: Any,
     *,
-    available_columns: Any = None,
+    available_columns: AvailableColumnsInput = None,
     prefix: FieldPath = ('column',),
 ) -> list[ValidationIssue]:
     """Validate chemistry availability against a Level's available columns.
@@ -429,7 +454,9 @@ def validate_column_availability(
 def validate_column_chemistry(
     chemistry: Any,
     *,
-    available_columns: AvailableColumnsInput = _AVAILABLE_COLUMNS_NOT_PROVIDED,
+    available_columns: AvailableColumnsInput = (
+        AVAILABLE_COLUMNS_NOT_PROVIDED
+    ),
     prefix: FieldPath = ('column',),
 ) -> list[ValidationIssue]:
     """Validate the chemistry whitelist and optional Level availability.
@@ -452,10 +479,12 @@ def validate_column_chemistry(
     if chemistry not in COLUMN_CHEMISTRIES:
         return [ValidationIssue(
             path,
-            format_message('unknown_chemistry', chemistry=chemistry),
+            format_message(
+                MessageKey.UNKNOWN_CHEMISTRY, chemistry=chemistry
+            ),
             IssueCode.UNKNOWN_CHEMISTRY,
         )]
-    if not isinstance(available_columns, _AvailableColumnsNotProvided):
+    if not isinstance(available_columns, AvailableColumnsNotProvided):
         return validate_column_availability(
             chemistry,
             available_columns=available_columns,
@@ -467,7 +496,9 @@ def validate_column_chemistry(
 def validate_column(
     data: Mapping[str, Any],
     *,
-    available_columns: AvailableColumnsInput = _AVAILABLE_COLUMNS_NOT_PROVIDED,
+    available_columns: AvailableColumnsInput = (
+        AVAILABLE_COLUMNS_NOT_PROVIDED
+    ),
     prefix: FieldPath = ('column',),
 ) -> list[ValidationIssue]:
     """Validate present column fields, chemistry, and dimensions."""
@@ -520,9 +551,9 @@ def validate_silica_ph(
 
 FLOW_RATE_FIELD = 'flow_rate_ml_min'
 FLOW_RATE_POSITIVE_LIMIT = 0
-LEGACY_OPERATION_MESSAGE_KEYS: dict[str, str] = {
-    'temperature_c': 'legacy_temperature_range',
-    'injection_volume_ul': 'legacy_injection_volume_range',
+LEGACY_OPERATION_MESSAGE_KEYS: dict[str, MessageKey] = {
+    'temperature_c': MessageKey.LEGACY_TEMPERATURE_RANGE,
+    'injection_volume_ul': MessageKey.LEGACY_INJECTION_VOLUME_RANGE,
 }
 _BOUND_ISSUE_CODES = (IssueCode.MIN_VALUE, IssueCode.MAX_VALUE)
 
@@ -549,7 +580,7 @@ def legacy_operation_message(
         and is_finite_number(value)
         and value <= FLOW_RATE_POSITIVE_LIMIT
     ):
-        return format_message('legacy_flow_rate_positive')
+        return format_message(MessageKey.LEGACY_FLOW_RATE_POSITIVE)
     return None
 
 
@@ -584,7 +615,7 @@ def _stored_group_mapping(
     if not isinstance(value, Mapping):
         issues.append(ValidationIssue(
             (field,),
-            format_message('invalid_metadata_object'),
+            format_message(MessageKey.INVALID_METADATA_OBJECT),
             IssueCode.INVALID_METADATA,
         ))
         return None
@@ -596,7 +627,9 @@ def validate_stored_metadata(
     column_config: Mapping[str, Any] | None = None,
     operation_config: Mapping[str, Any] | None = None,
     *,
-    available_columns: AvailableColumnsInput = _AVAILABLE_COLUMNS_NOT_PROVIDED,
+    available_columns: AvailableColumnsInput = (
+        AVAILABLE_COLUMNS_NOT_PROVIDED
+    ),
 ) -> list[ValidationIssue]:
     """Validate present fields of stored run metadata.
 
@@ -692,7 +725,7 @@ def _build_engine_config(
     if issues:
         details = ' '.join(issue.message for issue in issues)
         raise ValueError(format_message(
-            'invalid_engine_config',
+            MessageKey.INVALID_ENGINE_CONFIG,
             label=label,
             details=details,
         ))
@@ -794,6 +827,9 @@ def get_browser_contract() -> dict[str, Any]:
 
 
 __all__ = [
+    'AVAILABLE_COLUMNS_NOT_PROVIDED',
+    'AvailableColumnsInput',
+    'AvailableColumnsNotProvided',
     'BROWSER_FIELD_NAMES',
     'BROWSER_MESSAGE_TEMPLATES',
     'Bounds',
@@ -805,9 +841,11 @@ __all__ = [
     'FieldPath',
     'INVALID_NUMBER_MESSAGE',
     'IssueCode',
+    'LEGACY_OPERATION_MESSAGE_KEYS',
     'MESSAGE_TEMPLATES',
     'MOBILE_PHASE_BOUNDS',
     'MOBILE_PHASE_DEFAULTS',
+    'MessageKey',
     'OPERATION_BOUNDS',
     'OPERATION_DEFAULTS',
     'ORDERING_RULE',
