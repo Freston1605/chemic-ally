@@ -91,30 +91,52 @@ def create_simulate_level() -> Level:
     return level
 
 
+def column_config_payload(**overrides: Any) -> dict[str, Any]:
+    """Complete standard column payload; override fields per test case."""
+    payload = {
+        'chemistry': 'C18',
+        'length_mm': 150,
+        'id_mm': 4.6,
+        'particle_size_um': 5.0,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def mobile_phase_payload(**overrides: Any) -> dict[str, Any]:
+    """Complete request mobile-phase payload; optional fields via overrides."""
+    payload = {
+        'start_b': 5,
+        'end_b': 95,
+        'ramp_time': 20,
+        'ph': 3.0,
+        'buffer_concentration_mm': 10,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def operation_config_payload(**overrides: Any) -> dict[str, Any]:
+    """Complete required operation payload; optional fields via overrides."""
+    payload = {
+        'flow_rate_ml_min': 1.0,
+        'temperature_c': 30,
+        'injection_volume_ul': 10,
+    }
+    payload.update(overrides)
+    return payload
+
+
 def simulate_payload(level_id: int) -> dict[str, Any]:
     """Exact ``SimulationRequestSerializer`` shape the browser client sends."""
     return {
         'level_id': level_id,
-        'mobile_phase': {
-            'start_b': 5,
-            'end_b': 95,
-            'ramp_time': 20,
-            'ph': 3.0,
-            'buffer_concentration_mm': 25,
-            'is_gradient': True,
-        },
-        'column': {
-            'chemistry': 'C18',
-            'length_mm': 150,
-            'id_mm': 4.6,
-            'particle_size_um': 5.0,
-        },
-        'operation': {
-            'flow_rate_ml_min': 1.0,
-            'temperature_c': 30,
-            'injection_volume_ul': 10,
-            'dwell_time_min': 1.0,
-        },
+        'mobile_phase': mobile_phase_payload(
+            buffer_concentration_mm=25,
+            is_gradient=True,
+        ),
+        'column': column_config_payload(),
+        'operation': operation_config_payload(dwell_time_min=1.0),
     }
 
 
@@ -140,12 +162,7 @@ def score_payload(level_id: int) -> dict[str, Any]:
             'ph': 3.0,
             'is_gradient': True,
         },
-        'column_config': {
-            'chemistry': 'C18',
-            'length_mm': 150,
-            'id_mm': 4.6,
-            'particle_size_um': 5.0,
-        },
+        'column_config': column_config_payload(),
         'operation_config': {
             'flow_rate_ml_min': 1.0,
             'temperature_c': 30,

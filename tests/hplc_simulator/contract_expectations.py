@@ -65,6 +65,28 @@ def expected_browser_contract() -> dict[str, Any]:
                 'dwell_time_min': 1.0,
             },
         },
+        'field_names': {
+            'mobile_phase': {
+                'start_b': 'start_b',
+                'end_b': 'end_b',
+                'ramp_time': 'ramp_time',
+                'ph': 'ph',
+                'buffer_concentration_mm': 'buffer_concentration_mm',
+                'is_gradient': 'is_gradient',
+            },
+            'column': {
+                'chemistry': 'column_chemistry',
+                'length_mm': 'column_length_mm',
+                'id_mm': 'column_id_mm',
+                'particle_size_um': 'particle_size_um',
+            },
+            'operation': {
+                'flow_rate_ml_min': 'flow_rate_ml_min',
+                'temperature_c': 'temperature_c',
+                'injection_volume_ul': 'injection_volume_ul',
+                'dwell_time_min': 'dwell_time_min',
+            },
+        },
         'standard_column_sizes': {
             'length_mm': [50, 100, 150, 250],
             'id_mm': [2.1, 3.0, 4.6],
@@ -93,17 +115,21 @@ def expected_browser_contract() -> dict[str, Any]:
             'ordering': {
                 'start_field': 'start_b',
                 'end_field': 'end_b',
+                'operator': 'gte',
                 'message_key': 'end_b_before_start_b',
             },
             'chemistry': {
                 'field': 'column_chemistry',
+                'operator': 'in',
                 'unsupported_message_key': 'unsupported_chemistry',
                 'unavailable_message_key': 'unavailable_chemistry',
             },
             'silica_ph': {
                 'chemistry_field': 'column_chemistry',
                 'ph_field': 'ph',
+                'chemistry_operator': 'in',
                 'chemistries': ['C18', 'C8', 'C4'],
+                'ph_operator': 'gt',
                 'ph_max': 7.5,
                 'message_key': 'silica_ph_exceeded',
             },
