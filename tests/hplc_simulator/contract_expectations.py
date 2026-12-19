@@ -75,12 +75,21 @@ def expected_browser_contract() -> dict[str, Any]:
                 'silica_ph_exceeded': (
                     'pH {ph} may damage {chemistry} silica columns'
                 ),
+                'silica_ph_warning': (
+                    'pH over {threshold} may degrade silica columns. '
+                    'Consider a hybrid or polymer column.'
+                ),
             },
             'ordering': {
-                'kind': 'compare',
-                'left_field': 'end_b',
-                'operator': '<',
-                'right_field': 'start_b',
+                'kind': 'condition',
+                'conditions': [
+                    {
+                        'left_field': 'end_b',
+                        'operator': '<',
+                        'right_field': 'start_b',
+                        'numeric': True,
+                    },
+                ],
                 'error_field': 'end_b',
                 'message_key': 'end_b_before_start_b',
             },
@@ -96,13 +105,21 @@ def expected_browser_contract() -> dict[str, Any]:
                 'message_values': {'chemistry': 'column_chemistry'},
             },
             'silica_ph': {
-                'kind': 'threshold',
-                'field': 'ph',
-                'operator': '>',
-                'threshold': 7.5,
-                'guard_field': 'column_chemistry',
-                'guard_operator': 'in',
-                'guard_values': ['C18', 'C8', 'C4'],
+                'kind': 'condition',
+                'conditions': [
+                    {
+                        'left_field': 'column_chemistry',
+                        'operator': 'in',
+                        'right_value': ['C18', 'C8', 'C4'],
+                        'numeric': False,
+                    },
+                    {
+                        'left_field': 'ph',
+                        'operator': '>',
+                        'right_value': 7.5,
+                        'numeric': True,
+                    },
+                ],
                 'error_field': 'ph',
                 'message_key': 'silica_ph_exceeded',
                 'message_values': {
