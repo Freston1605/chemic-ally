@@ -8,6 +8,7 @@ from hplc_simulator.serializers import (
     MobilePhaseSerializer,
     OperationConfigSerializer,
     SimulationRequestSerializer,
+    SimulationValidationContext,
     serializer_errors,
 )
 from tests.hplc_simulator import factories
@@ -84,6 +85,18 @@ class TestColumnConfigSerializer(SimpleTestCase):
             'chemistry': [
                 'Column chemistry C8 is not available for this level',
             ],
+        }
+
+    def test_validation_context_omission_uses_contract_sentinel(self):
+        omitted = SimulationValidationContext()
+        assert omitted.available_columns is (
+            contract.AVAILABLE_COLUMNS_NOT_PROVIDED
+        )
+        assert omitted.validation_kwargs() == {}
+
+        explicit_none = SimulationValidationContext(available_columns=None)
+        assert explicit_none.validation_kwargs() == {
+            'available_columns': None,
         }
 
 

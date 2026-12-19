@@ -97,7 +97,7 @@ def _fresh_token(fresh_result_token, **overrides):
     return fresh_result_token(**overrides)
 
 
-class TestScoreSubmissionEndpoint(ScoreEndpointTestCase):
+class TestRunRecordingEndpoint(ScoreEndpointTestCase):
     """``POST /hplc/api/scores/`` records a score and upserts progress."""
 
     def test_valid_payload_records_score_and_progress(self):
@@ -144,9 +144,9 @@ class TestScoreSubmissionEndpoint(ScoreEndpointTestCase):
     def test_repeat_payload_upserts_same_progress_row(self):
         """Covers the ``if not created`` branch of the progress upsert.
 
-        Each submission carries its OWN fresh token: replaying one token is a
-        400 by design (S05-T05 owns that assertion), while two legitimate
-        submissions of the same metrics are two attempts on ONE progress row.
+        Each recorded Run carries its OWN fresh token: replaying one token is
+        a 400 by design (S05-T05 owns that assertion), while two legitimate
+        Runs with the same metrics count as two attempts on ONE progress row.
         """
         session_key = _prime_session(self.client)
 
@@ -519,7 +519,7 @@ class TestLevelProgressEndpoint(ScoreEndpointTestCase):
         assert item['level_name'] == self.api_level.name
         assert item['difficulty'] == self.api_level.difficulty
 
-    def test_score_submission_creates_visible_progress_row(self):
+    def test_run_recording_creates_visible_progress_row(self):
         """A single successful score POST alone must make progress non-empty."""
         response = self.client.post(
             _scores_url(),

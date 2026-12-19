@@ -1,3 +1,5 @@
+const PARTICLE_SIZE_WARNING_THRESHOLD_UM = 2.0;
+
 function levelIndex() {
     return {
         levels: [],
@@ -482,7 +484,7 @@ function hplcSimulator() {
                 silicaPhRuleError(rules.silica_ph, p, messages),
             );
 
-            if (p.particle_size_um < 2.0) {
+            if (p.particle_size_um < PARTICLE_SIZE_WARNING_THRESHOLD_UM) {
                 const estPressure = this.estimatePressure();
                 const limit = this.level.max_pressure_bar || 400;
                 if (estPressure > limit) {
@@ -737,7 +739,8 @@ function hplcSimulator() {
         },
 
         particleSizeWarningVisible() {
-            return this.params.particle_size_um < 2.0;
+            return this.params.particle_size_um
+                < PARTICLE_SIZE_WARNING_THRESHOLD_UM;
         },
 
         pressureBarClass() {

@@ -110,6 +110,84 @@ class TestContractConstants(SimpleTestCase):
         assert hints['code'] is contract.IssueCode
 
 
+class TestContractMessageCatalog(SimpleTestCase):
+    """Message catalog and rule records use typed, string-compatible keys."""
+
+    def test_message_keys_are_typed_and_string_compatible(self):
+        assert isinstance(contract.MessageKey.INVALID_NUMBER, str)
+        assert contract.MessageKey.INVALID_NUMBER == 'invalid_number'
+        assert all(
+            isinstance(key, contract.MessageKey)
+            for key in contract.MESSAGE_TEMPLATES
+        )
+        assert contract.format_message(
+            contract.MessageKey.MIN_VALUE, min=50
+        ) == 'Ensure this value is greater than or equal to 50.'
+
+    def test_rule_records_use_typed_message_keys(self):
+        assert contract.ORDERING_RULE.message_key is (
+            contract.MessageKey.END_B_BEFORE_START_B
+        )
+        assert contract.CHEMISTRY_RULE.unsupported_message_key is (
+            contract.MessageKey.UNSUPPORTED_CHEMISTRY
+        )
+        assert contract.CHEMISTRY_RULE.unavailable_message_key is (
+            contract.MessageKey.UNAVAILABLE_CHEMISTRY
+        )
+        assert contract.SILICA_PH_RULE.message_key is (
+            contract.MessageKey.SILICA_PH_EXCEEDED
+        )
+        assert set(contract.LEGACY_OPERATION_MESSAGE_KEYS.values()) == {
+            contract.MessageKey.LEGACY_TEMPERATURE_RANGE,
+            contract.MessageKey.LEGACY_INJECTION_VOLUME_RANGE,
+        }
+
+    def test_rule_message_key_annotations_are_message_key(self):
+        for rule_class, field_name in (
+            (contract.OrderingRule, 'message_key'),
+            (contract.ChemistryRule, 'unsupported_message_key'),
+            (contract.ChemistryRule, 'unavailable_message_key'),
+            (contract.SilicaPhRule, 'message_key'),
+        ):
+            with self.subTest(
+                rule_class=rule_class.__name__, field_name=field_name
+            ):
+                hints = get_type_hints(rule_class)
+                assert hints[field_name] is contract.MessageKey
+
+    def test_all_browser_message_templates_are_part_of_catalog(self):
+        assert set(contract.BROWSER_MESSAGE_TEMPLATES) == {
+            'invalid_number',
+            'bound_range',
+            'end_b_before_start_b',
+            'unsupported_chemistry',
+            'unavailable_chemistry',
+            'silica_ph_exceeded',
+            'silica_ph_warning',
+        }
+
+
+class TestContractAvailableColumnsSentinel(SimpleTestCase):
+    """Omission uses one public named sentinel distinct from explicit None."""
+
+    def test_public_sentinel_and_type_are_exported(self):
+        sentinel = contract.AVAILABLE_COLUMNS_NOT_PROVIDED
+        assert isinstance(sentinel, contract.AvailableColumnsNotProvided)
+        assert repr(sentinel) == 'AVAILABLE_COLUMNS_NOT_PROVIDED'
+        assert sentinel is not None
+        assert 'AVAILABLE_COLUMNS_NOT_PROVIDED' in contract.__all__
+        assert 'AvailableColumnsInput' in contract.__all__
+
+    def test_omission_and_explicit_none_have_distinct_validation(self):
+        assert contract.validate_column_chemistry('C18') == []
+        issues = contract.validate_column_chemistry(
+            'C18', available_columns=None
+        )
+        assert [issue.code for issue in issues] == [
+            contract.IssueCode.UNAVAILABLE_CHEMISTRY,
+        ]
+
+
 class TestEngineDefaultsMatchContract(SimpleTestCase):
     """Engine configuration dataclass defaults derive from the contract."""
 
