@@ -147,6 +147,8 @@ function ruleError(field, messages, messageKey, values = {}) {
     };
 }
 
+// Browser rule evaluation mirrors the server rules in
+// apps/hplc_simulator/parameter_contract.py; keep both sides in lockstep.
 function orderingRuleError(rule, params, messages) {
     const start = params[rule.start_field];
     const end = params[rule.end_field];

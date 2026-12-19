@@ -97,7 +97,7 @@ class LevelDetailSerializer(serializers.ModelSerializer):
     def get_constraints(self, obj):
         return {
             'available_columns': list(
-                contract.normalize_available_columns(obj.available_columns)
+                contract.coerce_available_columns(obj.available_columns)
             ),
             'max_pressure_bar': obj.max_pressure_bar,
             'solvent_a': obj.solvent_a,

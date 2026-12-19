@@ -294,16 +294,16 @@ class TestContractChemistry(SimpleTestCase):
                 assert issues[0].path == ('column', 'chemistry')
                 assert issues[0].code == 'unavailable_chemistry'
 
-    def test_normalize_available_columns(self):
-        assert contract.normalize_available_columns(
+    def test_coerce_available_columns(self):
+        assert contract.coerce_available_columns(
             ['C18', 'C8']
         ) == ('C18', 'C8')
-        assert contract.normalize_available_columns(('C18',)) == ('C18',)
-        assert contract.normalize_available_columns({'C18'}) == ('C18',)
-        assert contract.normalize_available_columns('C18') == ()
-        assert contract.normalize_available_columns({'C18': True}) == ()
-        assert contract.normalize_available_columns(None) == ()
-        assert contract.normalize_available_columns([1, 'C18', None]) == (
+        assert contract.coerce_available_columns(('C18',)) == ('C18',)
+        assert contract.coerce_available_columns({'C18'}) == ('C18',)
+        assert contract.coerce_available_columns('C18') == ()
+        assert contract.coerce_available_columns({'C18': True}) == ()
+        assert contract.coerce_available_columns(None) == ()
+        assert contract.coerce_available_columns([1, 'C18', None]) == (
             'C18',
         )
 

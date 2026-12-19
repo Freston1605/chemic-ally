@@ -5,9 +5,10 @@ Route under test:
 
 All requests go through ``rest_framework.test.APIClient`` and
 ``django.urls.reverse`` -- no hardcoded URL strings -- so the tests track the
-frozen URLconf instead of a copied path. Fixtures come from the shared
-``tests/hplc_simulator/conftest.py`` (S03/T01) so the request shape stays
-identical to what ``static/hplc_simulator/js/simulator.js`` sends.
+frozen URLconf instead of a copied path. Each Django ``TestCase`` builds its
+level, analytes, and payload in ``setUp`` through the shared factories so the
+request shape stays identical to what
+``static/hplc_simulator/js/simulator.js`` sends.
 
 The happy path exercises the real LSS engine end to end
 (``SimulateView.post`` -> ``generate_chromatogram`` -> ``evaluate_run`` ->
@@ -26,6 +27,7 @@ from rest_framework.test import APIClient
 from hplc_simulator.simulation.scoring import evaluate_run
 from hplc_simulator.tokens import verify_result_token
 from tests.hplc_simulator.factories import (
+    create_level,
     create_simulate_level,
     simulate_payload,
 )
@@ -43,11 +45,6 @@ RESPONSE_KEYS = [
 ]
 
 
-@pytest.fixture
-def client():
-    return APIClient()
-
-
 def _simulate_url():
     return reverse('hplc_simulator:api-simulate')
 
@@ -62,14 +59,19 @@ def _expected_score_result(metrics, level):
     )
 
 
-class TestSimulateEndpointHappyPath:
+class TestSimulateEndpointHappyPath(TestCase):
     """The full real-engine response-build branch (views.py:116-161)."""
 
-    def test_valid_payload_returns_full_simulated_response(
-        self, client, valid_simulate_payload, api_level_with_analytes
-    ):
-        response = client.post(
-            _simulate_url(), valid_simulate_payload, format='json'
+    def setUp(self):
+        self.client = APIClient()
+        self.api_level_with_analytes = create_simulate_level()
+        self.valid_simulate_payload = simulate_payload(
+            self.api_level_with_analytes.id
+        )
+
+    def test_valid_payload_returns_full_simulated_response(self):
+        response = self.client.post(
+            _simulate_url(), self.valid_simulate_payload, format='json'
         )
 
         assert response.status_code == 200
@@ -123,7 +125,7 @@ class TestSimulateEndpointHappyPath:
         # score/success/overpressure/message come from the single Scoring
         # interface for this run and level.
         expected = _expected_score_result(
-            metrics, api_level_with_analytes
+            metrics, self.api_level_with_analytes
         )
         assert body['score'] == pytest.approx(expected.score)
         assert body['success'] is expected.is_successful
@@ -137,27 +139,32 @@ class TestSimulateEndpointHappyPath:
         assert body['message']
 
 
-class TestSimulateEndpointOverpressure:
+class TestSimulateEndpointOverpressure(TestCase):
     """Overpressure outcome comes from Scoring, not the engine."""
 
-    def test_over_limit_pressure_is_scored_as_overpressure(
-        self, client, valid_simulate_payload, api_level_with_analytes,
-    ):
-        payload = copy.deepcopy(valid_simulate_payload)
+    def setUp(self):
+        self.client = APIClient()
+        self.api_level_with_analytes = create_simulate_level()
+        self.valid_simulate_payload = simulate_payload(
+            self.api_level_with_analytes.id
+        )
+
+    def test_over_limit_pressure_is_scored_as_overpressure(self):
+        payload = copy.deepcopy(self.valid_simulate_payload)
         # 5 mL/min on the shared 150 x 4.6 mm, 5 um column produces ~600 bar,
         # above the level's 400 bar limit.
         payload['operation']['flow_rate_ml_min'] = 5.0
 
-        response = client.post(_simulate_url(), payload, format='json')
+        response = self.client.post(_simulate_url(), payload, format='json')
 
         assert response.status_code == 200
         body = response.json()
         metrics = body['metrics']
-        limit = api_level_with_analytes.max_pressure_bar
+        limit = self.api_level_with_analytes.max_pressure_bar
         assert metrics['max_pressure_bar'] > limit
 
         expected = _expected_score_result(
-            metrics, api_level_with_analytes
+            metrics, self.api_level_with_analytes
         )
         assert expected.overpressure is True
         assert expected.score == 0.0
@@ -178,29 +185,32 @@ class TestSimulateEndpointOverpressure:
         assert list(body) == RESPONSE_KEYS
 
 
-class TestSimulateEndpointValidationErrors:
+class TestSimulateEndpointValidationErrors(TestCase):
     """Serializer and level-lookup failure paths return explicit codes."""
 
-    def test_missing_column_key_returns_400_with_errors(
-        self, client, valid_simulate_payload
-    ):
-        payload = copy.deepcopy(valid_simulate_payload)
+    def setUp(self):
+        self.client = APIClient()
+        self.api_level_with_analytes = create_simulate_level()
+        self.valid_simulate_payload = simulate_payload(
+            self.api_level_with_analytes.id
+        )
+
+    def test_missing_column_key_returns_400_with_errors(self):
+        payload = copy.deepcopy(self.valid_simulate_payload)
         del payload['column']
 
-        response = client.post(_simulate_url(), payload, format='json')
+        response = self.client.post(_simulate_url(), payload, format='json')
 
         assert response.status_code == 400
         assert response.status_code != 429
         assert response.status_code != 500
         assert 'errors' in response.json()
 
-    def test_unsupported_chemistry_returns_400_with_errors(
-        self, client, valid_simulate_payload
-    ):
-        payload = copy.deepcopy(valid_simulate_payload)
+    def test_unsupported_chemistry_returns_400_with_errors(self):
+        payload = copy.deepcopy(self.valid_simulate_payload)
         payload['column']['chemistry'] = 'HILIC'
 
-        response = client.post(_simulate_url(), payload, format='json')
+        response = self.client.post(_simulate_url(), payload, format='json')
 
         assert response.status_code == 400
         assert response.status_code != 429
@@ -251,39 +261,46 @@ class TestSimulateEndpointLevelIdValidation(TestCase):
                 }
 
 
-class TestSimulateEndpointLevelLookup:
+class TestSimulateEndpointLevelLookup(TestCase):
     """The ``is_active=True`` filter and unknown ids both surface as 404."""
 
-    def test_unknown_level_id_returns_404(
-        self, client, valid_simulate_payload
-    ):
-        payload = copy.deepcopy(valid_simulate_payload)
+    def setUp(self):
+        self.client = APIClient()
+        self.api_level_with_analytes = create_simulate_level()
+        self.valid_simulate_payload = simulate_payload(
+            self.api_level_with_analytes.id
+        )
+        self.api_inactive_level = create_level(
+            name='API Inactive Level',
+            slug='api-inactive-level',
+            description='Inactive level used by API endpoint tests',
+            is_active=False,
+        )
+
+    def test_unknown_level_id_returns_404(self):
+        payload = copy.deepcopy(self.valid_simulate_payload)
         payload['level_id'] = 999999
 
-        response = client.post(_simulate_url(), payload, format='json')
+        response = self.client.post(_simulate_url(), payload, format='json')
 
         assert response.status_code == 404
         assert response.status_code != 429
 
-    def test_inactive_level_returns_404(
-        self, client, valid_simulate_payload, api_inactive_level
-    ):
-        payload = copy.deepcopy(valid_simulate_payload)
-        payload['level_id'] = api_inactive_level.id
+    def test_inactive_level_returns_404(self):
+        payload = copy.deepcopy(self.valid_simulate_payload)
+        payload['level_id'] = self.api_inactive_level.id
 
-        response = client.post(_simulate_url(), payload, format='json')
+        response = self.client.post(_simulate_url(), payload, format='json')
 
         assert response.status_code == 404
         assert response.status_code != 429
 
-    def test_unknown_level_still_404_before_invalid_payload_fields(
-        self, client, valid_simulate_payload
-    ):
-        payload = copy.deepcopy(valid_simulate_payload)
+    def test_unknown_level_still_404_before_invalid_payload_fields(self):
+        payload = copy.deepcopy(self.valid_simulate_payload)
         payload['level_id'] = 999999
         payload['column']['length_mm'] = 49
 
-        response = client.post(_simulate_url(), payload, format='json')
+        response = self.client.post(_simulate_url(), payload, format='json')
 
         assert response.status_code == 404
         assert response.status_code != 429
