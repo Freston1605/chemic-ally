@@ -343,18 +343,20 @@ class TestStoredMetadataScoreRecording(TestCase):
         self.valid_score_payload: Any = score_payload(self.api_level.id)
         self.fresh_result_token = result_token_factory(self.api_level.id)
 
-    def test_partial_legacy_metadata_is_accepted(self):
+    def _post_stored_metadata(self, **overrides):
         payload = copy.deepcopy(self.valid_score_payload)
-        payload['mobile_phase'] = {'start_b': 5, 'end_b': 95}
-        payload['column_config'] = {'chemistry': 'C18'}
-        payload['operation_config'] = {'flow_rate_ml_min': 1.0}
-
-        response = self.client.post(
+        payload.update(overrides)
+        return self.client.post(
             _scores_url(),
-            _with_token(
-                payload, _fresh_token(self.fresh_result_token)
-            ),
+            _with_token(payload, _fresh_token(self.fresh_result_token)),
             format='json',
+        )
+
+    def test_partial_legacy_metadata_is_accepted(self):
+        response = self._post_stored_metadata(
+            mobile_phase={'start_b': 5, 'end_b': 95},
+            column_config={'chemistry': 'C18'},
+            operation_config={'flow_rate_ml_min': 1.0},
         )
 
         assert response.status_code == 201, response.content
@@ -365,22 +367,13 @@ class TestStoredMetadataScoreRecording(TestCase):
         assert record.operation_config == {'flow_rate_ml_min': 1.0}
 
     def test_arbitrary_in_bounds_column_dimensions_are_accepted(self):
-        payload = copy.deepcopy(self.valid_score_payload)
         column_config = {
             'chemistry': 'C18',
             'length_mm': 137.5,
             'id_mm': 2.7,
             'particle_size_um': 3.4,
         }
-        payload['column_config'] = column_config
-
-        response = self.client.post(
-            _scores_url(),
-            _with_token(
-                payload, _fresh_token(self.fresh_result_token)
-            ),
-            format='json',
-        )
+        response = self._post_stored_metadata(column_config=column_config)
 
         assert response.status_code == 201, response.content
         assert response.status_code != 429
@@ -394,15 +387,8 @@ class TestStoredMetadataScoreRecording(TestCase):
         ]
         for column_config in cases:
             with self.subTest(column_config=column_config):
-                payload = copy.deepcopy(self.valid_score_payload)
-                payload['column_config'] = column_config
-
-                response = self.client.post(
-                    _scores_url(),
-                    _with_token(
-                        payload, _fresh_token(self.fresh_result_token)
-                    ),
-                    format='json',
+                response = self._post_stored_metadata(
+                    column_config=column_config
                 )
 
                 assert response.status_code == 400
@@ -417,15 +403,8 @@ class TestStoredMetadataScoreRecording(TestCase):
             LEGACY_OPERATION_MESSAGE_CASES
         ):
             with self.subTest(operation_config=operation_config):
-                payload = copy.deepcopy(self.valid_score_payload)
-                payload['operation_config'] = operation_config
-
-                response = self.client.post(
-                    _scores_url(),
-                    _with_token(
-                        payload, _fresh_token(self.fresh_result_token)
-                    ),
-                    format='json',
+                response = self._post_stored_metadata(
+                    operation_config=operation_config
                 )
 
                 assert response.status_code == 400
@@ -441,16 +420,7 @@ class TestStoredMetadataScoreRecording(TestCase):
         ]
         for field, config in cases:
             with self.subTest(field=field):
-                payload = copy.deepcopy(self.valid_score_payload)
-                payload[field] = config
-
-                response = self.client.post(
-                    _scores_url(),
-                    _with_token(
-                        payload, _fresh_token(self.fresh_result_token)
-                    ),
-                    format='json',
-                )
+                response = self._post_stored_metadata(**{field: config})
 
                 assert response.status_code == 400
                 body = response.json()

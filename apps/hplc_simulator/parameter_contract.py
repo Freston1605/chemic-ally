@@ -1,10 +1,18 @@
 """Pure Simulation parameter contract for the HPLC simulator.
 
-This single framework-neutral module owns bounds, defaults, allowed column
-chemistries, standard column sizes, declarative cross-field rules, canonical
-validation issues, stored-metadata validation, engine configuration
-construction, browser contract export, and presentation error adapters. It has
-no framework dependencies so it can be imported and tested on its own.
+Spec #113 mandates that this single pure, framework-neutral module own the
+entire parameter contract instead of splitting it into sibling modules. The
+module therefore deliberately carries every contract responsibility, organized
+into labeled sections below:
+
+- Bounds, defaults, and shared message catalog.
+- Declarative cross-field rules and their canonical pieces.
+- Canonical validation issues and request/stored-metadata validators.
+- Engine configuration builders (lazy imports keep this module framework-free).
+- Presentation adapters (DRF/model error shapes, legacy wording) and browser
+  contract export; these translate contract data but never own rule logic.
+
+It has no framework dependencies so it can be imported and tested on its own.
 """
 
 from __future__ import annotations
@@ -13,6 +21,8 @@ import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields
 from typing import Any
+
+# --- Bounds, defaults, and shared message catalog ---------------------------
 
 COLUMN_CHEMISTRIES = ('C18', 'C8', 'C4', 'Phenyl')
 SILICA_COLUMN_CHEMISTRIES = ('C18', 'C8', 'C4')
@@ -163,6 +173,9 @@ def is_finite_number(value: Any) -> bool:
     )
 
 
+# --- Declarative cross-field rules ------------------------------------------
+
+
 @dataclass(frozen=True)
 class OrderingRule:
     """Mobile-phase rule: end B must be at least start B."""
@@ -218,6 +231,9 @@ class SilicaPhRule:
 ORDERING_RULE = OrderingRule()
 CHEMISTRY_RULE = ChemistryRule()
 SILICA_PH_RULE = SilicaPhRule()
+
+
+# --- Canonical issues and validators ----------------------------------------
 
 
 @dataclass(frozen=True)
@@ -436,16 +452,18 @@ def legacy_operation_message(
     code: str,
     value: Any,
     *,
-    operation_bounds: Mapping[str, tuple[float, float]],
+    operation_bounds: Mapping[str, tuple[float, float]] | None = None,
 ) -> str | None:
     """Return the historical stored-metadata message when a rule applies.
 
-    Bound-based messages are derived from the contract's own bounds passed in
-    by the caller so the historical wording cannot drift from the contract.
+    Bound-based messages derive their wording from ``OPERATION_BOUNDS`` by
+    default so the historical wording cannot drift from the contract while
+    still allowing tests to supply alternative bounds.
     """
     message_key = LEGACY_OPERATION_MESSAGE_KEYS.get(field)
     if message_key is not None and code in _BOUND_ISSUE_CODES:
-        minimum, maximum = operation_bounds[field]
+        bounds = OPERATION_BOUNDS if operation_bounds is None else operation_bounds
+        minimum, maximum = bounds[field]
         return format_message(message_key, min=minimum, max=maximum)
     if (
         field == FLOW_RATE_FIELD
@@ -455,6 +473,9 @@ def legacy_operation_message(
     ):
         return format_message('legacy_flow_rate_positive')
     return None
+
+
+# --- Stored metadata validation ---------------------------------------------
 
 
 def _validate_stored_operation(
@@ -469,7 +490,6 @@ def _validate_stored_operation(
             field,
             issue.code,
             data.get(field),
-            operation_bounds=OPERATION_BOUNDS,
         )
         message = legacy_message if legacy_message is not None else issue.message
         translated_issues.append(ValidationIssue(issue.path, message, issue.code))
@@ -533,6 +553,9 @@ def validate_stored_metadata(
     return issues
 
 
+# --- Presentation adapters (DRF/model error shapes) -------------------------
+
+
 def errors_from_issues(
     issues: Sequence[ValidationIssue],
     *,
@@ -573,6 +596,9 @@ def collapsed_errors_from_issues(
         field: ' '.join(messages)
         for field, messages in grouped.items()
     }
+
+
+# --- Engine configuration builders ------------------------------------------
 
 
 def _build_engine_config(
@@ -636,6 +662,9 @@ def build_operation_config(data: Mapping[str, Any]):
         label='operation',
         config_class=OperationConfig,
     )
+
+
+# --- Browser contract export ------------------------------------------------
 
 
 def get_browser_contract() -> dict[str, Any]:

@@ -448,6 +448,14 @@ class TestContractStoredMetadata(SimpleTestCase):
             'injection_volume_ul', 'max_value', 21, operation_bounds=bounds
         ) == 'Injection volume must be 2-20 uL'
 
+    def test_legacy_bound_messages_default_to_contract_bounds(self):
+        assert contract.legacy_operation_message(
+            'temperature_c', 'min_value', 10
+        ) == 'Temperature must be 20-80 C'
+        assert contract.legacy_operation_message(
+            'injection_volume_ul', 'max_value', 101
+        ) == 'Injection volume must be 1-100 uL'
+
     def test_new_operation_bound_checks_retained(self):
         cases = [
             ({'flow_rate_ml_min': 0.05}, 'flow_rate_ml_min',
