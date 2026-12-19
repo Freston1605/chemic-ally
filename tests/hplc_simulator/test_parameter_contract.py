@@ -20,8 +20,10 @@ from hplc_simulator.simulation.engine import (
 from tests.hplc_simulator import factories
 from tests.hplc_simulator.contract_expectations import (
     LEGACY_OPERATION_MESSAGE_CASES,
-    assert_contract_source_is_framework_free,
     expected_browser_contract,
+)
+from tests.hplc_simulator.contract_helpers import (
+    assert_contract_source_is_framework_free,
 )
 
 

@@ -141,14 +141,19 @@ function isFiniteNumber(value) {
     return typeof value === 'number' && Number.isFinite(value);
 }
 
-function ruleError(field, messages, messageKey, values = {}) {
+function ruleError(rule, messages, fieldKey, messageKeyField, values = {}) {
     return {
-        [field]: formatContractMessage(messages[messageKey], values),
+        [rule[fieldKey]]: formatContractMessage(
+            messages[rule[messageKeyField]],
+            values,
+        ),
     };
 }
 
 // Browser rule evaluation mirrors the server rules in
 // apps/hplc_simulator/parameter_contract.py; keep both sides in lockstep.
+// Field names and message keys are resolved from the exported rule metadata
+// so browser errors stay aligned with the server contract.
 function orderingRuleError(rule, params, messages) {
     const start = params[rule.start_field];
     const end = params[rule.end_field];
@@ -159,7 +164,7 @@ function orderingRuleError(rule, params, messages) {
     ) {
         return {};
     }
-    return ruleError(rule.end_field, messages, rule.message_key);
+    return ruleError(rule, messages, 'end_field', 'message_key');
 }
 
 function chemistryRuleError(rule, params, messages, supported, available) {
@@ -167,18 +172,20 @@ function chemistryRuleError(rule, params, messages, supported, available) {
     const isSupported = Array.isArray(supported) && supported.includes(chemistry);
     if (!isSupported) {
         return ruleError(
-            rule.field,
+            rule,
             messages,
-            rule.unsupported_message_key,
+            'field',
+            'unsupported_message_key',
             { chemistry },
         );
     }
     const isAvailable = Array.isArray(available) && available.includes(chemistry);
     if (!isAvailable) {
         return ruleError(
-            rule.field,
+            rule,
             messages,
-            rule.unavailable_message_key,
+            'field',
+            'unavailable_message_key',
             { chemistry },
         );
     }
@@ -200,7 +207,7 @@ function silicaPhRuleError(rule, params, messages) {
     if (!isSilicaPhAboveLimit(rule, params)) {
         return {};
     }
-    return ruleError(rule.ph_field, messages, rule.message_key, {
+    return ruleError(rule, messages, 'ph_field', 'message_key', {
         ph: params[rule.ph_field],
         chemistry: params[rule.chemistry_field],
     });
@@ -208,12 +215,19 @@ function silicaPhRuleError(rule, params, messages) {
 
 function hplcSimulator() {
     const parameterContract = loadBrowserContract();
+    const dimensionFields = loadDimensionFields();
+    const validationLabels = loadValidationLabels();
     return {
         parameterContract,
         level: {},
         availableColumns: parameterContract.chemistries.slice(),
         snapToStandard: true,
-        dimensionFields: loadDimensionFields(),
+        dimensionFields,
+        boundValidationSpecs: boundValidationSpecs(
+            parameterContract,
+            dimensionFields,
+            validationLabels,
+        ),
         openSections: {
             column: true,
             mobilePhase: false,
@@ -450,11 +464,7 @@ function hplcSimulator() {
             };
 
             for (const { field, group, boundKey, label } of (
-                boundValidationSpecs(
-                    contract,
-                    this.dimensionFields,
-                    loadValidationLabels(),
-                )
+                this.boundValidationSpecs
             )) {
                 validateBound(field, group, boundKey, label);
             }
