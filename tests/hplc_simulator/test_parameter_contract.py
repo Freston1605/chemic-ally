@@ -7,7 +7,7 @@ builders, and browser contract export data.
 """
 
 import math
-from typing import get_type_hints
+from typing import Any, get_type_hints
 
 from django.test import SimpleTestCase
 
@@ -285,7 +285,8 @@ class TestContractChemistry(SimpleTestCase):
                 )
 
     def test_malformed_or_empty_available_columns_rejects_chemistry(self):
-        for available_columns in ['C18', {'C18': True}, 123, []]:
+        malformed_columns: Any = ['C18', {'C18': True}, 123, []]
+        for available_columns in malformed_columns:
             with self.subTest(available_columns=available_columns):
                 issues = contract.validate_column_chemistry(
                     'C18', available_columns=available_columns
@@ -300,10 +301,12 @@ class TestContractChemistry(SimpleTestCase):
         ) == ('C18', 'C8')
         assert contract.coerce_available_columns(('C18',)) == ('C18',)
         assert contract.coerce_available_columns({'C18'}) == ('C18',)
+        mapping_value: Any = {'C18': True}
+        mixed_values: Any = [1, 'C18', None]
         assert contract.coerce_available_columns('C18') == ()
-        assert contract.coerce_available_columns({'C18': True}) == ()
+        assert contract.coerce_available_columns(mapping_value) == ()
         assert contract.coerce_available_columns(None) == ()
-        assert contract.coerce_available_columns([1, 'C18', None]) == (
+        assert contract.coerce_available_columns(mixed_values) == (
             'C18',
         )
 
