@@ -4,9 +4,6 @@ ChemicAlly provides chemistry calculators and a server-rendered HPLC chromatogra
 
 ## Language
 
-**Column configuration**:
-The column properties that affect a simulated separation: chemistry, length, internal diameter, and particle size.
-
 **Run**:
 A single chromatographic simulation of one level, with its parameters and results.
 _Avoid_: Attempt, score, submission

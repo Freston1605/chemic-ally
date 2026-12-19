@@ -11,6 +11,9 @@ from hplc_simulator.serializers import (
     serializer_errors,
 )
 from tests.hplc_simulator import factories
+from tests.hplc_simulator.contract_expectations import (
+    LEGACY_OPERATION_MESSAGE_CASES,
+)
 
 
 class TestColumnConfigSerializer(SimpleTestCase):
@@ -108,6 +111,24 @@ class TestColumnConfigSerializer(SimpleTestCase):
                     assert serializer.errors[field] == [
                         'A valid number is required.',
                     ]
+
+    def test_context_available_columns_checks_chemistry_availability(self):
+        data = {
+            'chemistry': 'C8',
+            'length_mm': 150,
+            'id_mm': 4.6,
+            'particle_size_um': 5.0,
+        }
+        serializer = ColumnConfigSerializer(
+            data=data,
+            context={'available_columns': ['C18']},
+        )
+        assert not serializer.is_valid()
+        assert serializer.errors == {
+            'chemistry': [
+                'Column chemistry C8 is not available for this level',
+            ],
+        }
 
 
 class TestNonFiniteRequestParameters(SimpleTestCase):
@@ -344,6 +365,61 @@ class TestSimulationRequestSerializer(SimpleTestCase):
         assert not serializer.is_valid()
         assert 'column' in serializer.errors
 
+    def test_available_columns_context_propagates_to_column_serializer(self):
+        data = self._valid_payload(
+            column={'chemistry': 'C8', 'length_mm': 150,
+                    'id_mm': 4.6, 'particle_size_um': 5.0},
+        )
+        serializer = SimulationRequestSerializer(
+            data=data,
+            context={'available_columns': ['C18']},
+        )
+        assert not serializer.is_valid()
+        assert serializer.errors == {
+            'column': {
+                'chemistry': [
+                    'Column chemistry C8 is not available for this level',
+                ],
+            },
+        }
+
+    def test_available_columns_context_allows_listed_chemistry(self):
+        data = self._valid_payload(
+            column={'chemistry': 'C8', 'length_mm': 150,
+                    'id_mm': 4.6, 'particle_size_um': 5.0},
+        )
+        serializer = SimulationRequestSerializer(
+            data=data,
+            context={'available_columns': ['C18', 'C8']},
+        )
+        assert serializer.is_valid(), serializer.errors
+
+    def test_absent_available_columns_context_skips_availability(self):
+        data = self._valid_payload(
+            column={'chemistry': 'C8', 'length_mm': 150,
+                    'id_mm': 4.6, 'particle_size_um': 5.0},
+        )
+        serializer = SimulationRequestSerializer(data=data)
+        assert serializer.is_valid(), serializer.errors
+
+    def test_malformed_available_columns_context_rejects_chemistry(self):
+        for available_columns in (None, 'C18', {'C18': True}, 123, []):
+            with self.subTest(available_columns=available_columns):
+                data = self._valid_payload()
+                serializer = SimulationRequestSerializer(
+                    data=data,
+                    context={'available_columns': available_columns},
+                )
+                assert not serializer.is_valid()
+                assert serializer.errors == {
+                    'column': {
+                        'chemistry': [
+                            'Column chemistry C18 is not available for '
+                            'this level',
+                        ],
+                    },
+                }
+
 
 class TestUserScoreClean(TestCase):
     """Test UserScore.clean() cross-field validation."""
@@ -543,19 +619,9 @@ class TestUserScoreClean(TestCase):
                 assert 'column_config' in exc_info.exception.message_dict
 
     def test_legacy_operation_messages_preserved(self):
-        cases = [
-            ({'flow_rate_ml_min': 0.0},
-             'Flow rate must be strictly positive'),
-            ({'flow_rate_ml_min': -0.5},
-             'Flow rate must be strictly positive'),
-            ({'temperature_c': 10}, 'Temperature must be 20-80 C'),
-            ({'temperature_c': 100}, 'Temperature must be 20-80 C'),
-            ({'injection_volume_ul': 0.5},
-             'Injection volume must be 1-100 uL'),
-            ({'injection_volume_ul': 101},
-             'Injection volume must be 1-100 uL'),
-        ]
-        for operation_config, message in cases:
+        for operation_config, _field, message in (
+            LEGACY_OPERATION_MESSAGE_CASES
+        ):
             with self.subTest(
                 operation_config=operation_config, message=message
             ):

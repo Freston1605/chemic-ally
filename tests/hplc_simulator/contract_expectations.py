@@ -75,10 +75,6 @@ def expected_browser_contract() -> dict[str, Any]:
                 'silica_ph_exceeded': (
                     'pH {ph} may damage {chemistry} silica columns'
                 ),
-                'pressure_warning': (
-                    'Estimated pressure {pressure} bar exceeds {limit} bar '
-                    'limit'
-                ),
             },
             'ordering': {
                 'kind': 'compare',
@@ -114,19 +110,41 @@ def expected_browser_contract() -> dict[str, Any]:
                     'chemistry': 'column_chemistry',
                 },
             },
-            'pressure_warning': {
-                'kind': 'pressure_warning',
-                'field': 'particle_size_um',
-                'operator': '<',
-                'threshold': 2.0,
-                'limit_field': 'max_pressure_bar',
-                'default_limit': 400,
-                'error_field': 'pressure_warning',
-                'message_key': 'pressure_warning',
-                'message_values': {
-                    'pressure': 'pressure',
-                    'limit': 'limit',
-                },
-            },
         },
     }
+
+
+LEGACY_OPERATION_MESSAGE_CASES: tuple[
+    tuple[dict[str, Any], str, str], ...
+] = (
+    (
+        {'flow_rate_ml_min': 0.0},
+        'flow_rate_ml_min',
+        'Flow rate must be strictly positive',
+    ),
+    (
+        {'flow_rate_ml_min': -0.5},
+        'flow_rate_ml_min',
+        'Flow rate must be strictly positive',
+    ),
+    (
+        {'temperature_c': 10},
+        'temperature_c',
+        'Temperature must be 20-80 C',
+    ),
+    (
+        {'temperature_c': 100},
+        'temperature_c',
+        'Temperature must be 20-80 C',
+    ),
+    (
+        {'injection_volume_ul': 0.5},
+        'injection_volume_ul',
+        'Injection volume must be 1-100 uL',
+    ),
+    (
+        {'injection_volume_ul': 101},
+        'injection_volume_ul',
+        'Injection volume must be 1-100 uL',
+    ),
+)

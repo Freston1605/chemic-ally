@@ -28,7 +28,7 @@
 
 ### 1.4 Operational Parameters
 
-- **Flow rate:** `0.1 <= F <= 5.0` mL/min. Zero or negative flow rates are physically impossible and would cause division-by-zero in dead time calculations.
+- **Flow rate:** `0.1 < F <= 5.0` mL/min. Zero or negative flow rates are physically impossible and would cause division-by-zero in dead time calculations.
 - **Temperature:** `20 <= T <= 80` °C. Most HPLC columns are rated to 60 °C; some to 90 °C. Below 20 °C, viscosity increases dramatically and the model becomes less accurate.
 - **Injection volume:** `1 <= V_inj <= 100` µL. Overloading (>100 µL) causes peak distortion not modeled here.
 - **Dwell time:** `0.1 <= t_dwell <= 10.0` min. Typical systems range 0.5–5 min. Default is 1.0 min.

@@ -10,7 +10,6 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from . import contract_errors
 from . import parameter_contract as contract
 from .models import Level, UserScore, LevelProgress
 from .run_recording import (
@@ -23,6 +22,7 @@ from .run_recording import (
     record_run,
 )
 from .serializers import (
+    LevelIdSerializer,
     LevelListSerializer,
     LevelDetailSerializer,
     SimulationRequestSerializer,
@@ -109,7 +109,26 @@ class SimulateView(APIView):
     throttle_scope = 'simulate'
 
     def post(self, request):
-        serializer = SimulationRequestSerializer(data=request.data)
+        level_id_serializer = LevelIdSerializer(data=request.data)
+        if not level_id_serializer.is_valid():
+            return Response(
+                {'errors': level_id_serializer.errors},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        level = get_object_or_404(
+            Level,
+            id=level_id_serializer.validated_data['level_id'],
+            is_active=True,
+        )
+        serializer = SimulationRequestSerializer(
+            data=request.data,
+            context={
+                'available_columns': getattr(
+                    level, 'available_columns', None
+                ),
+            },
+        )
         if not serializer.is_valid():
             return Response(
                 {'errors': serializer.errors},
@@ -117,18 +136,6 @@ class SimulateView(APIView):
             )
 
         data = serializer.validated_data
-        level_id = data['level_id']
-        level = get_object_or_404(Level, id=level_id, is_active=True)
-
-        issues = contract.validate_column_availability(
-            data['column']['chemistry'],
-            available_columns=level.available_columns,
-        )
-        if issues:
-            return Response(
-                {'errors': contract_errors.errors_from_issues(issues)},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
 
         analytes = []
         for analyte in level.analytes.all():

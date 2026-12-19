@@ -1,6 +1,5 @@
 from django.db import models
 
-from . import contract_errors
 from . import parameter_contract as contract
 
 
@@ -223,7 +222,7 @@ class UserScore(models.Model):
             self.operation_config,
             **available_columns_kwargs,
         )
-        errors.update(contract_errors.collapsed_errors_from_issues(issues))
+        errors.update(contract.collapsed_errors_from_issues(issues))
         if errors:
             from django.core.exceptions import ValidationError
             raise ValidationError(errors)

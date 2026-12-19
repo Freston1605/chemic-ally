@@ -194,6 +194,40 @@ class TestSimulateEndpointValidationErrors:
         assert response.status_code != 500
         assert 'errors' in response.json()
 
+    def test_missing_level_id_returns_400_with_errors(
+        self, client, valid_simulate_payload
+    ):
+        payload = copy.deepcopy(valid_simulate_payload)
+        del payload['level_id']
+
+        response = client.post(_simulate_url(), payload, format='json')
+
+        assert response.status_code == 400
+        assert response.status_code != 429
+        assert response.status_code != 500
+        assert response.json()['errors'] == {
+            'level_id': ['This field is required.'],
+        }
+
+    def test_invalid_level_id_returns_400_with_errors(
+        self, client, valid_simulate_payload
+    ):
+        for level_id, message in (
+            ('not-an-integer', 'A valid integer is required.'),
+            (0, 'Ensure this value is greater than or equal to 1.'),
+        ):
+            payload = copy.deepcopy(valid_simulate_payload)
+            payload['level_id'] = level_id
+
+            response = client.post(
+                _simulate_url(), payload, format='json'
+            )
+
+            assert response.status_code == 400
+            assert response.json()['errors'] == {
+                'level_id': [message],
+            }
+
     def test_unsupported_chemistry_returns_400_with_errors(
         self, client, valid_simulate_payload
     ):

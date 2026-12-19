@@ -2,7 +2,6 @@ from typing import Any
 
 from rest_framework import serializers
 
-from . import contract_errors
 from . import parameter_contract as contract
 from .models import Analyte, Level, LevelProgress, UserScore
 
@@ -33,7 +32,7 @@ def serializer_errors(
     field_issues = [
         issue for issue in issues if issue.code not in diverted_codes
     ]
-    errors = contract_errors.errors_from_issues(
+    errors = contract.errors_from_issues(
         field_issues,
         single_leaf_message=single_leaf_message,
     )
@@ -112,12 +111,15 @@ class ContractSerializer(serializers.Serializer):
     contract_validator: Any
     contract_non_field_codes: frozenset[str] = frozenset()
 
+    def contract_validation(self, data):
+        validator = type(self).contract_validator
+        return validator(data, prefix=())
+
     def validate(self, data):
         data = super().validate(data)
-        validator = type(self).contract_validator
         return validate_with_contract(
             data,
-            lambda values: validator(values, prefix=()),
+            self.contract_validation,
             non_field_codes=self.contract_non_field_codes,
         )
 
@@ -146,6 +148,15 @@ class ColumnConfigSerializer(ContractSerializer):
     id_mm = ContractFloatField()
     particle_size_um = ContractFloatField()
 
+    def contract_validation(self, data):
+        if 'available_columns' not in self.context:
+            return super().contract_validation(data)
+        return contract.validate_column(
+            data,
+            available_columns=self.context['available_columns'],
+            prefix=(),
+        )
+
 
 class OperationConfigSerializer(ContractSerializer):
     contract_validator = contract.validate_operation
@@ -159,8 +170,11 @@ class OperationConfigSerializer(ContractSerializer):
     )
 
 
-class SimulationRequestSerializer(serializers.Serializer):
+class LevelIdSerializer(serializers.Serializer):
     level_id = serializers.IntegerField(min_value=1)
+
+
+class SimulationRequestSerializer(LevelIdSerializer):
     mobile_phase = MobilePhaseSerializer()
     column = ColumnConfigSerializer()
     operation = OperationConfigSerializer()
