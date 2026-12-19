@@ -454,32 +454,14 @@ class TestUserScoreClean(TestCase):
 
     def test_overpressure_flag_required_when_exceeded(self):
         """If pressure exceeds level limit, overpressure flag must be set."""
-        score = UserScore(
-            level=self.sample_level,
-            session_key='test-clean-1',
-            mobile_phase={'start_b': 5, 'end_b': 95},
-            column_config={'chemistry': 'C18'},
-            operation_config={'flow_rate_ml_min': 1.0},
-            total_run_time=25.0,
-            max_pressure_bar=500.0,
-            min_resolution=1.5,
-            score=300.0,
-            is_successful=True,
-            overpressure=False,
-        )
+        score = self._make_score(max_pressure_bar=500.0)
         with self.assertRaises(ValidationError) as exc_info:
             score.full_clean()
         assert 'overpressure' in exc_info.exception.message_dict
 
     def test_overpressure_accepted_when_flagged(self):
         """Overpressure is valid when flag is set."""
-        score = UserScore(
-            level=self.sample_level,
-            session_key='test-clean-2',
-            mobile_phase={'start_b': 5, 'end_b': 95},
-            column_config={'chemistry': 'C18'},
-            operation_config={'flow_rate_ml_min': 1.0},
-            total_run_time=25.0,
+        score = self._make_score(
             max_pressure_bar=500.0,
             min_resolution=0.0,
             score=0.0,
@@ -489,55 +471,28 @@ class TestUserScoreClean(TestCase):
         score.full_clean()
 
     def test_hilic_column_config_rejected(self):
-        score = UserScore(
-            level=self.sample_level,
-            session_key='test-clean-3',
-            mobile_phase={'start_b': 5, 'end_b': 95},
+        score = self._make_score(
             column_config={'chemistry': 'HILIC'},
-            operation_config={'flow_rate_ml_min': 1.0},
-            total_run_time=25.0,
-            max_pressure_bar=120.0,
-            min_resolution=1.5,
-            score=300.0,
-            is_successful=True,
-            overpressure=False,
         )
         with self.assertRaises(ValidationError) as exc_info:
             score.full_clean()
         assert 'column_config' in exc_info.exception.message_dict
 
     def test_zero_flow_rate_rejected(self):
-        score = UserScore(
-            level=self.sample_level,
-            session_key='test-clean-4',
-            mobile_phase={'start_b': 5, 'end_b': 95},
-            column_config={'chemistry': 'C18'},
+        score = self._make_score(
             operation_config={'flow_rate_ml_min': 0.0},
-            total_run_time=25.0,
-            max_pressure_bar=120.0,
-            min_resolution=1.5,
-            score=300.0,
-            is_successful=True,
-            overpressure=False,
         )
         with self.assertRaises(ValidationError) as exc_info:
             score.full_clean()
         assert 'operation_config' in exc_info.exception.message_dict
 
     def test_valid_score_passes_clean(self):
-        score = UserScore(
-            level=self.sample_level,
-            session_key='test-clean-5',
-            mobile_phase={'start_b': 5, 'end_b': 95},
-            column_config={'chemistry': 'C18'},
-            operation_config={'flow_rate_ml_min': 1.0, 'temperature_c': 30,
-                              'injection_volume_ul': 10},
-            total_run_time=25.0,
-            max_pressure_bar=120.0,
-            min_resolution=1.5,
-            score=300.0,
-            is_successful=True,
-            overpressure=False,
+        score = self._make_score(
+            operation_config={
+                'flow_rate_ml_min': 1.0,
+                'temperature_c': 30,
+                'injection_volume_ul': 10,
+            },
         )
         score.full_clean()
 

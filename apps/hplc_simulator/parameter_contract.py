@@ -11,6 +11,7 @@ into labeled sections below:
 - Engine configuration builders (lazy imports keep this module framework-free).
 - Presentation adapters (DRF/model error shapes, legacy wording) and browser
   contract export; these translate contract data but never own rule logic.
+  They remain here because spec #113 mandates one contract module.
 
 It has no framework dependencies so it can be imported and tested on its own.
 """
@@ -20,32 +21,44 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields
-from typing import Any
+from enum import StrEnum
+from types import MappingProxyType
+from typing import Any, NamedTuple
 
 # --- Bounds, defaults, and shared message catalog ---------------------------
+
+type FieldPath = tuple[str, ...]
+
+
+class Bounds(NamedTuple):
+    """Inclusive numeric bounds for one parameter."""
+
+    minimum: float
+    maximum: float
+
 
 COLUMN_CHEMISTRIES = ('C18', 'C8', 'C4', 'Phenyl')
 SILICA_COLUMN_CHEMISTRIES = ('C18', 'C8', 'C4')
 UNSUPPORTED_COLUMN_CHEMISTRIES = ('HILIC', 'NP')
 SILICA_PH_MAX = 7.5
 
-MOBILE_PHASE_BOUNDS: dict[str, tuple[float, float]] = {
-    'start_b': (0, 100),
-    'end_b': (0, 100),
-    'ramp_time': (0.5, 60),
-    'ph': (2.0, 8.0),
-    'buffer_concentration_mm': (1, 100),
+MOBILE_PHASE_BOUNDS: dict[str, Bounds] = {
+    'start_b': Bounds(0, 100),
+    'end_b': Bounds(0, 100),
+    'ramp_time': Bounds(0.5, 60),
+    'ph': Bounds(2.0, 8.0),
+    'buffer_concentration_mm': Bounds(1, 100),
 }
-COLUMN_BOUNDS: dict[str, tuple[float, float]] = {
-    'length_mm': (50, 250),
-    'id_mm': (2.1, 4.6),
-    'particle_size_um': (1.8, 5.0),
+COLUMN_BOUNDS: dict[str, Bounds] = {
+    'length_mm': Bounds(50, 250),
+    'id_mm': Bounds(2.1, 4.6),
+    'particle_size_um': Bounds(1.8, 5.0),
 }
-OPERATION_BOUNDS: dict[str, tuple[float, float]] = {
-    'flow_rate_ml_min': (0.1, 5.0),
-    'temperature_c': (20, 80),
-    'injection_volume_ul': (1, 100),
-    'dwell_time_min': (0.1, 10.0),
+OPERATION_BOUNDS: dict[str, Bounds] = {
+    'flow_rate_ml_min': Bounds(0.1, 5.0),
+    'temperature_c': Bounds(20, 80),
+    'injection_volume_ul': Bounds(1, 100),
+    'dwell_time_min': Bounds(0.1, 10.0),
 }
 PARAMETER_BOUNDS = {
     'mobile_phase': MOBILE_PHASE_BOUNDS,
@@ -175,113 +188,86 @@ def is_finite_number(value: Any) -> bool:
 
 # --- Declarative cross-field rules ------------------------------------------
 
-
-@dataclass(frozen=True)
-class OrderingRule:
-    """Mobile-phase rule: end B must be at least start B."""
-
-    start_field: str = 'start_b'
-    end_field: str = 'end_b'
-    message_key: str = 'end_b_before_start_b'
-
-    def to_browser_json(self) -> dict[str, str]:
-        return {
-            'start_field': self.start_field,
-            'end_field': self.end_field,
-            'message_key': self.message_key,
-        }
-
-
-@dataclass(frozen=True)
-class ChemistryRule:
-    """Supported chemistry whitelist and Level availability rule."""
-
-    browser_field: str = 'column_chemistry'
-    unsupported_message_key: str = 'unsupported_chemistry'
-    unavailable_message_key: str = 'unavailable_chemistry'
-
-    def to_browser_json(self) -> dict[str, str]:
-        return {
-            'field': self.browser_field,
-            'unsupported_message_key': self.unsupported_message_key,
-            'unavailable_message_key': self.unavailable_message_key,
-        }
-
-
-@dataclass(frozen=True)
-class SilicaPhRule:
-    """Silica columns reject mobile-phase pH above the safety limit."""
-
-    chemistry_field: str = 'column_chemistry'
-    ph_field: str = 'ph'
-    chemistries: tuple[str, ...] = SILICA_COLUMN_CHEMISTRIES
-    ph_max: float = SILICA_PH_MAX
-    message_key: str = 'silica_ph_exceeded'
-
-    def to_browser_json(self) -> dict[str, Any]:
-        return {
-            'chemistry_field': self.chemistry_field,
-            'ph_field': self.ph_field,
-            'chemistries': list(self.chemistries),
-            'ph_max': self.ph_max,
-            'message_key': self.message_key,
-        }
-
-
-ORDERING_RULE = OrderingRule()
-CHEMISTRY_RULE = ChemistryRule()
-SILICA_PH_RULE = SilicaPhRule()
+ORDERING_RULE: Mapping[str, str] = MappingProxyType({
+    'start_field': 'start_b',
+    'end_field': 'end_b',
+    'message_key': 'end_b_before_start_b',
+})
+CHEMISTRY_RULE: Mapping[str, str] = MappingProxyType({
+    'field': 'column_chemistry',
+    'unsupported_message_key': 'unsupported_chemistry',
+    'unavailable_message_key': 'unavailable_chemistry',
+})
+SILICA_PH_RULE: Mapping[str, Any] = MappingProxyType({
+    'chemistry_field': 'column_chemistry',
+    'ph_field': 'ph',
+    'chemistries': SILICA_COLUMN_CHEMISTRIES,
+    'ph_max': SILICA_PH_MAX,
+    'message_key': 'silica_ph_exceeded',
+})
 
 
 # --- Canonical issues and validators ----------------------------------------
+
+class IssueCode(StrEnum):
+    """String-compatible codes emitted on canonical validation issues."""
+
+    INVALID_NUMBER = 'invalid_number'
+    MIN_VALUE = 'min_value'
+    MAX_VALUE = 'max_value'
+    END_B_BEFORE_START_B = 'end_b_before_start_b'
+    UNSUPPORTED_CHEMISTRY = 'unsupported_chemistry'
+    UNKNOWN_CHEMISTRY = 'unknown_chemistry'
+    UNAVAILABLE_CHEMISTRY = 'unavailable_chemistry'
+    SILICA_PH_EXCEEDED = 'silica_ph_exceeded'
+    INVALID_METADATA = 'invalid_metadata'
 
 
 @dataclass(frozen=True)
 class ValidationIssue:
     """One canonical validation failure addressed by field path."""
 
-    path: tuple[str, ...]
+    path: FieldPath
     message: str
-    code: str
+    code: IssueCode | str
 
 
 def _bound_issue(
-    path: tuple[str, ...],
+    path: FieldPath,
     value: Any,
-    bounds: tuple[float, float],
+    bounds: Bounds,
 ) -> ValidationIssue | None:
-    minimum, maximum = bounds
     if not is_finite_number(value):
         return ValidationIssue(
             path,
             format_message('invalid_number'),
-            'invalid_number',
+            IssueCode.INVALID_NUMBER,
         )
-    if value < minimum:
+    if value < bounds.minimum:
         return ValidationIssue(
             path,
-            format_message('min_value', min=minimum),
-            'min_value',
+            format_message('min_value', min=bounds.minimum),
+            IssueCode.MIN_VALUE,
         )
-    if value > maximum:
+    if value > bounds.maximum:
         return ValidationIssue(
             path,
-            format_message('max_value', max=maximum),
-            'max_value',
+            format_message('max_value', max=bounds.maximum),
+            IssueCode.MAX_VALUE,
         )
     return None
 
 
 def _validate_numeric_group(
     data: Mapping[str, Any],
-    bounds: Mapping[str, tuple[float, float]],
-    prefix: tuple[str, ...],
+    bounds: Mapping[str, Bounds],
+    prefix: FieldPath,
 ) -> list[ValidationIssue]:
     issues: list[ValidationIssue] = []
-    for name, (minimum, maximum) in bounds.items():
+    for name, field_bounds in bounds.items():
         if name not in data:
             continue
-        issue = _bound_issue(prefix + (name,), data[name], (minimum, maximum))
+        issue = _bound_issue(prefix + (name,), data[name], field_bounds)
         if issue is not None:
             issues.append(issue)
     return issues
@@ -290,22 +276,22 @@ def _validate_numeric_group(
 def validate_mobile_phase(
     data: Mapping[str, Any],
     *,
-    prefix: tuple[str, ...] = ('mobile_phase',),
+    prefix: FieldPath = ('mobile_phase',),
 ) -> list[ValidationIssue]:
     """Validate present mobile-phase fields and cross-field ordering."""
     issues = _validate_numeric_group(data, MOBILE_PHASE_BOUNDS, prefix)
     rule = ORDERING_RULE
-    start_b = data.get(rule.start_field)
-    end_b = data.get(rule.end_field)
+    start_b = data.get(rule['start_field'])
+    end_b = data.get(rule['end_field'])
     if (
         is_finite_number(start_b)
         and is_finite_number(end_b)
         and end_b < start_b
     ):
         issues.append(ValidationIssue(
-            prefix + (rule.end_field,),
-            format_message(rule.message_key),
-            rule.message_key,
+            prefix + (rule['end_field'],),
+            format_message(rule['message_key']),
+            IssueCode.END_B_BEFORE_START_B,
         ))
     return issues
 
@@ -326,7 +312,7 @@ def validate_column_availability(
     chemistry: Any,
     *,
     available_columns: Any = None,
-    prefix: tuple[str, ...] = ('column',),
+    prefix: FieldPath = ('column',),
 ) -> list[ValidationIssue]:
     """Validate chemistry availability against a Level's available columns.
 
@@ -339,10 +325,10 @@ def validate_column_availability(
     return [ValidationIssue(
         prefix + ('chemistry',),
         format_message(
-            rule.unavailable_message_key,
+            rule['unavailable_message_key'],
             chemistry=chemistry,
         ),
-        rule.unavailable_message_key,
+        IssueCode.UNAVAILABLE_CHEMISTRY,
     )]
 
 
@@ -350,7 +336,7 @@ def validate_column_chemistry(
     chemistry: Any,
     *,
     available_columns: Any = _AVAILABLE_COLUMNS_NOT_PROVIDED,
-    prefix: tuple[str, ...] = ('column',),
+    prefix: FieldPath = ('column',),
 ) -> list[ValidationIssue]:
     """Validate the chemistry whitelist and optional Level availability.
 
@@ -364,16 +350,16 @@ def validate_column_chemistry(
         return [ValidationIssue(
             path,
             format_message(
-                rule.unsupported_message_key,
+                rule['unsupported_message_key'],
                 chemistry=chemistry,
             ),
-            rule.unsupported_message_key,
+            IssueCode.UNSUPPORTED_CHEMISTRY,
         )]
     if chemistry not in COLUMN_CHEMISTRIES:
         return [ValidationIssue(
             path,
             format_message('unknown_chemistry', chemistry=chemistry),
-            'unknown_chemistry',
+            IssueCode.UNKNOWN_CHEMISTRY,
         )]
     if available_columns is not _AVAILABLE_COLUMNS_NOT_PROVIDED:
         return validate_column_availability(
@@ -388,7 +374,7 @@ def validate_column(
     data: Mapping[str, Any],
     *,
     available_columns: Any = _AVAILABLE_COLUMNS_NOT_PROVIDED,
-    prefix: tuple[str, ...] = ('column',),
+    prefix: FieldPath = ('column',),
 ) -> list[ValidationIssue]:
     """Validate present column fields, chemistry, and dimensions."""
     issues = _validate_numeric_group(data, COLUMN_BOUNDS, prefix)
@@ -404,7 +390,7 @@ def validate_column(
 def validate_operation(
     data: Mapping[str, Any],
     *,
-    prefix: tuple[str, ...] = ('operation',),
+    prefix: FieldPath = ('operation',),
 ) -> list[ValidationIssue]:
     """Validate present operation fields."""
     return _validate_numeric_group(data, OPERATION_BOUNDS, prefix)
@@ -414,27 +400,27 @@ def validate_silica_ph(
     mobile_phase: Mapping[str, Any],
     column: Mapping[str, Any],
     *,
-    mobile_prefix: tuple[str, ...] = ('mobile_phase',),
+    mobile_prefix: FieldPath = ('mobile_phase',),
 ) -> list[ValidationIssue]:
     """Apply the silica pH safety rule when both inputs are present."""
     rule = SILICA_PH_RULE
     chemistry = column.get('chemistry')
-    ph = mobile_phase.get(rule.ph_field)
+    ph = mobile_phase.get(rule['ph_field'])
     if (
-        chemistry not in rule.chemistries
+        chemistry not in rule['chemistries']
         or not is_finite_number(ph)
-        or ph <= rule.ph_max
+        or ph <= rule['ph_max']
     ):
         return []
     return [ValidationIssue(
-        mobile_prefix + (rule.ph_field,),
+        mobile_prefix + (rule['ph_field'],),
         format_message(
-            rule.message_key,
+            rule['message_key'],
             ph=ph,
             chemistry=chemistry,
-            threshold=rule.ph_max,
+            threshold=rule['ph_max'],
         ),
-        rule.message_key,
+        IssueCode.SILICA_PH_EXCEEDED,
     )]
 
 
@@ -444,12 +430,12 @@ LEGACY_OPERATION_MESSAGE_KEYS: dict[str, str] = {
     'temperature_c': 'legacy_temperature_range',
     'injection_volume_ul': 'legacy_injection_volume_range',
 }
-_BOUND_ISSUE_CODES = ('min_value', 'max_value')
+_BOUND_ISSUE_CODES = (IssueCode.MIN_VALUE, IssueCode.MAX_VALUE)
 
 
 def legacy_operation_message(
     field: str,
-    code: str,
+    code: IssueCode | str,
     value: Any,
 ) -> str | None:
     """Return the historical stored-metadata message when a rule applies.
@@ -459,11 +445,13 @@ def legacy_operation_message(
     """
     message_key = LEGACY_OPERATION_MESSAGE_KEYS.get(field)
     if message_key is not None and code in _BOUND_ISSUE_CODES:
-        minimum, maximum = OPERATION_BOUNDS[field]
-        return format_message(message_key, min=minimum, max=maximum)
+        bounds = OPERATION_BOUNDS[field]
+        return format_message(
+            message_key, min=bounds.minimum, max=bounds.maximum
+        )
     if (
         field == FLOW_RATE_FIELD
-        and code == 'min_value'
+        and code == IssueCode.MIN_VALUE
         and is_finite_number(value)
         and value <= FLOW_RATE_POSITIVE_LIMIT
     ):
@@ -477,7 +465,7 @@ def legacy_operation_message(
 def _validate_stored_operation(
     data: Mapping[str, Any],
     *,
-    prefix: tuple[str, ...],
+    prefix: FieldPath,
 ) -> list[ValidationIssue]:
     translated_issues: list[ValidationIssue] = []
     for issue in validate_operation(data, prefix=prefix):
@@ -503,7 +491,7 @@ def _stored_group_mapping(
         issues.append(ValidationIssue(
             (field,),
             format_message('invalid_metadata_object'),
-            'invalid_metadata',
+            IssueCode.INVALID_METADATA,
         ))
         return None
     return value
@@ -597,53 +585,24 @@ def collapsed_errors_from_issues(
 # --- Engine configuration builders ------------------------------------------
 
 
-@dataclass(frozen=True)
-class _EngineConfigSpec:
-    """Inputs needed to merge, validate, and construct one engine config."""
-
-    defaults: Mapping[str, Any]
-    validator: Callable[[Mapping[str, Any]], list[ValidationIssue]]
-    label: str
-    engine_class_name: str
-
-
-_ENGINE_CONFIG_SPECS: dict[str, _EngineConfigSpec] = {
-    'mobile_phase': _EngineConfigSpec(
-        defaults=MOBILE_PHASE_DEFAULTS,
-        validator=validate_mobile_phase,
-        label='mobile phase',
-        engine_class_name='MobilePhaseConfig',
-    ),
-    'column': _EngineConfigSpec(
-        defaults=COLUMN_DEFAULTS,
-        validator=validate_column,
-        label='column',
-        engine_class_name='ColumnConfig',
-    ),
-    'operation': _EngineConfigSpec(
-        defaults=OPERATION_DEFAULTS,
-        validator=validate_operation,
-        label='operation',
-        engine_class_name='OperationConfig',
-    ),
-}
-
-
-def _build_engine_config(data: Mapping[str, Any], spec_name: str) -> Any:
-    """Merge defaults, validate, and construct an engine config dataclass."""
-    from .simulation import engine
-
-    spec = _ENGINE_CONFIG_SPECS[spec_name]
-    values = {**spec.defaults, **data}
-    issues = spec.validator(values)
+def _build_engine_config(
+    data: Mapping[str, Any],
+    *,
+    defaults: Mapping[str, Any],
+    validator: Callable[[Mapping[str, Any]], list[ValidationIssue]],
+    label: str,
+    config_class: type[Any],
+) -> Any:
+    """Merge defaults, validate, and construct one engine config dataclass."""
+    values = {**defaults, **data}
+    issues = validator(values)
     if issues:
         details = ' '.join(issue.message for issue in issues)
         raise ValueError(format_message(
             'invalid_engine_config',
-            label=spec.label,
+            label=label,
             details=details,
         ))
-    config_class = getattr(engine, spec.engine_class_name)
     return config_class(**{
         config_field.name: values[config_field.name]
         for config_field in fields(config_class)
@@ -652,17 +611,41 @@ def _build_engine_config(data: Mapping[str, Any], spec_name: str) -> Any:
 
 def build_mobile_phase_config(data: Mapping[str, Any]):
     """Build an engine MobilePhaseConfig using contract defaults."""
-    return _build_engine_config(data, 'mobile_phase')
+    from .simulation.engine import MobilePhaseConfig
+
+    return _build_engine_config(
+        data,
+        defaults=MOBILE_PHASE_DEFAULTS,
+        validator=validate_mobile_phase,
+        label='mobile phase',
+        config_class=MobilePhaseConfig,
+    )
 
 
 def build_column_config(data: Mapping[str, Any]):
     """Build an engine ColumnConfig using contract defaults."""
-    return _build_engine_config(data, 'column')
+    from .simulation.engine import ColumnConfig
+
+    return _build_engine_config(
+        data,
+        defaults=COLUMN_DEFAULTS,
+        validator=validate_column,
+        label='column',
+        config_class=ColumnConfig,
+    )
 
 
 def build_operation_config(data: Mapping[str, Any]):
     """Build an engine OperationConfig using contract defaults."""
-    return _build_engine_config(data, 'operation')
+    from .simulation.engine import OperationConfig
+
+    return _build_engine_config(
+        data,
+        defaults=OPERATION_DEFAULTS,
+        validator=validate_operation,
+        label='operation',
+        config_class=OperationConfig,
+    )
 
 
 # --- Browser contract export ------------------------------------------------
@@ -674,8 +657,8 @@ def get_browser_contract() -> dict[str, Any]:
         'chemistries': list(COLUMN_CHEMISTRIES),
         'bounds': {
             group: {
-                name: {'min': minimum, 'max': maximum}
-                for name, (minimum, maximum) in bounds.items()
+                name: {'min': bounds.minimum, 'max': bounds.maximum}
+                for name, bounds in bounds.items()
             }
             for group, bounds in PARAMETER_BOUNDS.items()
         },
@@ -690,34 +673,37 @@ def get_browser_contract() -> dict[str, Any]:
         },
         'rules': {
             'messages': dict(BROWSER_MESSAGE_TEMPLATES),
-            'ordering': ORDERING_RULE.to_browser_json(),
-            'chemistry': CHEMISTRY_RULE.to_browser_json(),
-            'silica_ph': SILICA_PH_RULE.to_browser_json(),
+            'ordering': dict(ORDERING_RULE),
+            'chemistry': dict(CHEMISTRY_RULE),
+            'silica_ph': {
+                **SILICA_PH_RULE,
+                'chemistries': list(SILICA_PH_RULE['chemistries']),
+            },
         },
     }
 
 
 __all__ = [
     'BROWSER_MESSAGE_TEMPLATES',
+    'Bounds',
     'CHEMISTRY_RULE',
     'COLUMN_BOUNDS',
     'COLUMN_CHEMISTRIES',
     'COLUMN_DEFAULTS',
-    'ChemistryRule',
+    'FieldPath',
     'INVALID_NUMBER_MESSAGE',
+    'IssueCode',
     'MESSAGE_TEMPLATES',
     'MOBILE_PHASE_BOUNDS',
     'MOBILE_PHASE_DEFAULTS',
     'OPERATION_BOUNDS',
     'OPERATION_DEFAULTS',
     'ORDERING_RULE',
-    'OrderingRule',
     'PARAMETER_BOUNDS',
     'SILICA_COLUMN_CHEMISTRIES',
     'SILICA_PH_MAX',
     'SILICA_PH_RULE',
     'STANDARD_COLUMN_SIZES',
-    'SilicaPhRule',
     'UNSUPPORTED_COLUMN_CHEMISTRIES',
     'ValidationIssue',
     'build_column_config',
