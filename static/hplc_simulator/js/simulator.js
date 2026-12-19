@@ -135,7 +135,7 @@ function buildContractParams(contract, availableColumns) {
 function parseFiniteNumber(rawValue) {
     if (rawValue === '') return null;
     const numeric = Number(rawValue);
-    return Number.isFinite(numeric) ? numeric : null;
+    return isFiniteNumber(numeric) ? numeric : null;
 }
 
 function formatContractMessage(template, values) {
@@ -334,7 +334,6 @@ function hplcSimulator() {
             const mapping = this.dimensionFields[field];
             if (!mapping) return null;
             return {
-                mapping,
                 slider: document.getElementById(mapping.sliderId),
                 number: document.getElementById(mapping.numberId),
             };
