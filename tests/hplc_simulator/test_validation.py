@@ -2,7 +2,7 @@ from django.core.exceptions import ValidationError
 from django.test import SimpleTestCase, TestCase
 
 from hplc_simulator import parameter_contract as contract
-from hplc_simulator.models import Level, UserScore
+from hplc_simulator.models import UserScore
 from hplc_simulator.serializers import (
     ColumnConfigSerializer,
     MobilePhaseSerializer,
@@ -10,6 +10,7 @@ from hplc_simulator.serializers import (
     SimulationRequestSerializer,
     serializer_errors,
 )
+from tests.hplc_simulator import factories
 
 
 class TestColumnConfigSerializer(SimpleTestCase):
@@ -348,12 +349,12 @@ class TestUserScoreClean(TestCase):
     """Test UserScore.clean() cross-field validation."""
 
     def setUp(self):
-        self.sample_level = Level.objects.create(
+        self.sample_level = factories.create_level(
             name='Test Level',
             slug='test-level-django',
             description='Test',
             difficulty='beginner',
-            available_columns=['C18'],
+            available_columns=('C18',),
             max_pressure_bar=400.0,
             base_points=10000.0,
         )
