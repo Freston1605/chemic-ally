@@ -772,7 +772,7 @@ function hplcSimulator() {
                 + 'Consider a hybrid or polymer column.';
         },
 
-        pressureWarningVisible() {
+        particleSizeWarningVisible() {
             const rule = this.parameterContract.rules.pressure_warning;
             return matchesContractOperator(
                 rule.operator,

@@ -13,6 +13,11 @@ from django.test import SimpleTestCase
 
 from hplc_simulator import legacy_operation_messages as legacy
 from hplc_simulator import parameter_contract as contract
+from hplc_simulator.simulation.engine import (
+    ColumnConfig,
+    MobilePhaseConfig,
+    OperationConfig,
+)
 from tests.hplc_simulator.contract_expectations import (
     expected_browser_contract,
 )
@@ -91,6 +96,45 @@ class TestContractConstants(SimpleTestCase):
         source = Path(legacy.__file__).read_text(encoding='utf-8')
         assert 'django' not in source
         assert 'rest_framework' not in source
+
+    def test_supporting_contract_modules_have_no_django_or_drf_imports(self):
+        import importlib
+
+        module_names = (
+            'contract_definitions',
+            'contract_validation',
+            'contract_stored_metadata',
+            'contract_engine_config',
+            'contract_browser',
+        )
+        for name in module_names:
+            with self.subTest(module=name):
+                module = importlib.import_module(f'hplc_simulator.{name}')
+                source = Path(module.__file__).read_text(encoding='utf-8')
+                assert 'django' not in source
+                assert 'rest_framework' not in source
+
+
+class TestEngineDefaultsMatchContract(SimpleTestCase):
+    """Engine configuration dataclass defaults derive from the contract."""
+
+    def test_mobile_phase_config_defaults_match_contract(self):
+        config = MobilePhaseConfig()
+        for field, expected in contract.MOBILE_PHASE_DEFAULTS.items():
+            with self.subTest(field=field):
+                assert getattr(config, field) == expected
+
+    def test_column_config_defaults_match_contract(self):
+        config = ColumnConfig()
+        for field, expected in contract.COLUMN_DEFAULTS.items():
+            with self.subTest(field=field):
+                assert getattr(config, field) == expected
+
+    def test_operation_config_defaults_match_contract(self):
+        config = OperationConfig()
+        for field, expected in contract.OPERATION_DEFAULTS.items():
+            with self.subTest(field=field):
+                assert getattr(config, field) == expected
 
 
 class TestContractNumericChecks(SimpleTestCase):

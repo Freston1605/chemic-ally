@@ -10,10 +10,17 @@ References:
 """
 
 import math
-import numpy as np
-from scipy.special import erf
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
+
+import numpy as np
+from scipy.special import erf
+
+from ..parameter_contract import (
+    COLUMN_DEFAULTS,
+    MOBILE_PHASE_DEFAULTS,
+    OPERATION_DEFAULTS,
+)
 
 
 @dataclass
@@ -31,30 +38,32 @@ class AnalyteProperties:
 @dataclass
 class ColumnConfig:
     """Column (stationary phase) configuration."""
-    chemistry: str
-    length_mm: float
-    id_mm: float
-    particle_size_um: float
+    chemistry: str = COLUMN_DEFAULTS['chemistry']
+    length_mm: float = COLUMN_DEFAULTS['length_mm']
+    id_mm: float = COLUMN_DEFAULTS['id_mm']
+    particle_size_um: float = COLUMN_DEFAULTS['particle_size_um']
 
 
 @dataclass
 class MobilePhaseConfig:
     """Mobile phase configuration."""
-    start_b: float = 5.0
-    end_b: float = 95.0
-    ramp_time: float = 20.0
-    ph: float = 3.0
-    buffer_concentration_mm: float = 10.0
-    is_gradient: bool = True
+    start_b: float = MOBILE_PHASE_DEFAULTS['start_b']
+    end_b: float = MOBILE_PHASE_DEFAULTS['end_b']
+    ramp_time: float = MOBILE_PHASE_DEFAULTS['ramp_time']
+    ph: float = MOBILE_PHASE_DEFAULTS['ph']
+    buffer_concentration_mm: float = MOBILE_PHASE_DEFAULTS[
+        'buffer_concentration_mm'
+    ]
+    is_gradient: bool = MOBILE_PHASE_DEFAULTS['is_gradient']
 
 
 @dataclass
 class OperationConfig:
     """Operational settings."""
-    flow_rate_ml_min: float = 1.0
-    temperature_c: float = 30.0
-    injection_volume_ul: float = 10.0
-    dwell_time_min: float = 1.0
+    flow_rate_ml_min: float = OPERATION_DEFAULTS['flow_rate_ml_min']
+    temperature_c: float = OPERATION_DEFAULTS['temperature_c']
+    injection_volume_ul: float = OPERATION_DEFAULTS['injection_volume_ul']
+    dwell_time_min: float = OPERATION_DEFAULTS['dwell_time_min']
 
 
 @dataclass
