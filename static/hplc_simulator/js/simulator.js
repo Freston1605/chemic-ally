@@ -161,20 +161,19 @@ function isFiniteNumber(value) {
     return typeof value === 'number' && Number.isFinite(value);
 }
 
-function formatRuleMessage(rule, messageKey, params, messages, extras) {
-    const values = { ...params, ...(extras || {}) };
+function formatRuleMessage(rule, messageKey, params, messages) {
     const formatted = {};
     for (const [name, source] of Object.entries(rule.message_values || {})) {
-        formatted[name] = values[source];
+        formatted[name] = params[source];
     }
     return formatContractMessage(messages[messageKey], formatted);
 }
 
 function evaluateContractRule(rule, context) {
     const { params, messages, lists } = context;
-    const error = (messageKey, extras) => ({
+    const error = (messageKey) => ({
         [rule.error_field]: formatRuleMessage(
-            rule, messageKey, params, messages, extras,
+            rule, messageKey, params, messages,
         ),
     });
 
@@ -221,24 +220,6 @@ function evaluateContractRule(rule, context) {
             && matchesContractOperator(rule.operator, value, rule.threshold)
         ) {
             return error(rule.message_key);
-        }
-        return {};
-    }
-
-    if (rule.kind === 'pressure_warning') {
-        const value = params[rule.field];
-        if (
-            isFiniteNumber(value)
-            && matchesContractOperator(rule.operator, value, rule.threshold)
-        ) {
-            const pressure = context.estimatePressure();
-            const limit = context.pressureLimit(rule);
-            if (Number.isFinite(pressure) && pressure > limit) {
-                return error(rule.message_key, {
-                    pressure: pressure.toFixed(0),
-                    limit,
-                });
-            }
         }
         return {};
     }
@@ -505,10 +486,6 @@ function hplcSimulator() {
                     chemistries: contract.chemistries,
                     available_columns: this.availableColumns,
                 },
-                estimatePressure: () => this.estimatePressure(),
-                pressureLimit: (rule) => (
-                    this.level[rule.limit_field] || rule.default_limit
-                ),
             };
             for (const rule of Object.values(rules)) {
                 if (!rule || typeof rule !== 'object' || !rule.kind) {
@@ -518,6 +495,16 @@ function hplcSimulator() {
                     errors,
                     evaluateContractRule(rule, ruleContext),
                 );
+            }
+
+            if (p.particle_size_um < 2.0) {
+                const estPressure = this.estimatePressure();
+                const limit = this.level.max_pressure_bar || 400;
+                if (estPressure > limit) {
+                    errors.pressure_warning = 'Estimated pressure '
+                        + estPressure.toFixed(0) + ' bar exceeds '
+                        + limit + ' bar limit';
+                }
             }
 
             return errors;
@@ -773,12 +760,7 @@ function hplcSimulator() {
         },
 
         particleSizeWarningVisible() {
-            const rule = this.parameterContract.rules.pressure_warning;
-            return matchesContractOperator(
-                rule.operator,
-                this.params[rule.field],
-                rule.threshold,
-            );
+            return this.params.particle_size_um < 2.0;
         },
 
         pressureBarClass() {

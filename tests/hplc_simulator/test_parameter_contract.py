@@ -11,7 +11,6 @@ from pathlib import Path
 
 from django.test import SimpleTestCase
 
-from hplc_simulator import legacy_operation_messages as legacy
 from hplc_simulator import parameter_contract as contract
 from hplc_simulator.simulation.engine import (
     ColumnConfig,
@@ -19,6 +18,7 @@ from hplc_simulator.simulation.engine import (
     OperationConfig,
 )
 from tests.hplc_simulator.contract_expectations import (
+    LEGACY_OPERATION_MESSAGE_CASES,
     expected_browser_contract,
 )
 
@@ -92,27 +92,10 @@ class TestContractConstants(SimpleTestCase):
         assert 'django' not in source
         assert 'rest_framework' not in source
 
-    def test_legacy_message_module_has_no_django_or_drf_imports(self):
-        source = Path(legacy.__file__).read_text(encoding='utf-8')
-        assert 'django' not in source
-        assert 'rest_framework' not in source
-
-    def test_supporting_contract_modules_have_no_django_or_drf_imports(self):
-        import importlib
-
-        module_names = (
-            'contract_definitions',
-            'contract_validation',
-            'contract_stored_metadata',
-            'contract_engine_config',
-            'contract_browser',
-        )
-        for name in module_names:
-            with self.subTest(module=name):
-                module = importlib.import_module(f'hplc_simulator.{name}')
-                source = Path(module.__file__).read_text(encoding='utf-8')
-                assert 'django' not in source
-                assert 'rest_framework' not in source
+    def test_contract_module_owns_error_adapters_and_legacy_helper(self):
+        assert callable(contract.errors_from_issues)
+        assert callable(contract.collapsed_errors_from_issues)
+        assert callable(contract.legacy_operation_message)
 
 
 class TestEngineDefaultsMatchContract(SimpleTestCase):
@@ -436,21 +419,9 @@ class TestContractStoredMetadata(SimpleTestCase):
         ]
 
     def test_legacy_operation_messages_preserved(self):
-        cases = [
-            ({'flow_rate_ml_min': 0.0}, 'flow_rate_ml_min',
-             'Flow rate must be strictly positive'),
-            ({'flow_rate_ml_min': -0.5}, 'flow_rate_ml_min',
-             'Flow rate must be strictly positive'),
-            ({'temperature_c': 10}, 'temperature_c',
-             'Temperature must be 20-80 C'),
-            ({'temperature_c': 100}, 'temperature_c',
-             'Temperature must be 20-80 C'),
-            ({'injection_volume_ul': 0.5}, 'injection_volume_ul',
-             'Injection volume must be 1-100 uL'),
-            ({'injection_volume_ul': 101}, 'injection_volume_ul',
-             'Injection volume must be 1-100 uL'),
-        ]
-        for operation_config, field, message in cases:
+        for operation_config, field, message in (
+            LEGACY_OPERATION_MESSAGE_CASES
+        ):
             with self.subTest(
                 operation_config=operation_config, field=field
             ):
@@ -466,16 +437,16 @@ class TestContractStoredMetadata(SimpleTestCase):
             'temperature_c': (25, 85),
             'injection_volume_ul': (2, 20),
         }
-        assert legacy.legacy_operation_message(
+        assert contract.legacy_operation_message(
             'temperature_c', 'min_value', 10, operation_bounds=bounds
         ) == 'Temperature must be 25-85 C'
-        assert legacy.legacy_operation_message(
+        assert contract.legacy_operation_message(
             'temperature_c', 'max_value', 90, operation_bounds=bounds
         ) == 'Temperature must be 25-85 C'
-        assert legacy.legacy_operation_message(
+        assert contract.legacy_operation_message(
             'injection_volume_ul', 'min_value', 1, operation_bounds=bounds
         ) == 'Injection volume must be 2-20 uL'
-        assert legacy.legacy_operation_message(
+        assert contract.legacy_operation_message(
             'injection_volume_ul', 'max_value', 21, operation_bounds=bounds
         ) == 'Injection volume must be 2-20 uL'
 
@@ -633,6 +604,13 @@ class TestContractBrowserExport(SimpleTestCase):
         assert data == expected_browser_contract()
         assert 'chemistries' not in data['rules']
         assert 'supported_chemistries' not in data['rules']
+
+    def test_browser_contract_excludes_pressure_warning_rule(self):
+        rules = contract.get_browser_contract()['rules']
+        assert 'pressure_warning' not in rules
+        assert 'pressure_warning' not in rules['messages']
+        assert not hasattr(contract, 'PressureWarningRule')
+        assert not hasattr(contract, 'PRESSURE_WARNING_RULE')
 
     def test_browser_contract_is_json_serializable_and_isolated(self):
         import json

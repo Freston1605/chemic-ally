@@ -36,6 +36,9 @@ from rest_framework.test import APIClient
 
 from hplc_simulator.models import LevelProgress, UserScore
 from hplc_simulator.simulation.scoring import evaluate_run
+from tests.hplc_simulator.contract_expectations import (
+    LEGACY_OPERATION_MESSAGE_CASES,
+)
 from tests.hplc_simulator.factories import (
     create_level,
     result_token_factory,
@@ -410,14 +413,9 @@ class TestStoredMetadataScoreRecording(TestCase):
                 assert UserScore.objects.count() == 0
 
     def test_invalid_stored_operation_metadata_keeps_legacy_message(self):
-        cases = [
-            ({'flow_rate_ml_min': 0.0},
-             'Flow rate must be strictly positive'),
-            ({'temperature_c': 100}, 'Temperature must be 20-80 C'),
-            ({'injection_volume_ul': 0},
-             'Injection volume must be 1-100 uL'),
-        ]
-        for operation_config, message in cases:
+        for operation_config, _field, message in (
+            LEGACY_OPERATION_MESSAGE_CASES
+        ):
             with self.subTest(operation_config=operation_config):
                 payload = copy.deepcopy(self.valid_score_payload)
                 payload['operation_config'] = operation_config
