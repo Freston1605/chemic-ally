@@ -115,21 +115,17 @@ def expected_browser_contract() -> dict[str, Any]:
             'ordering': {
                 'start_field': 'start_b',
                 'end_field': 'end_b',
-                'operator': 'gte',
                 'message_key': 'end_b_before_start_b',
             },
             'chemistry': {
                 'field': 'column_chemistry',
-                'operator': 'in',
                 'unsupported_message_key': 'unsupported_chemistry',
                 'unavailable_message_key': 'unavailable_chemistry',
             },
             'silica_ph': {
                 'chemistry_field': 'column_chemistry',
                 'ph_field': 'ph',
-                'chemistry_operator': 'in',
                 'chemistries': ['C18', 'C8', 'C4'],
-                'ph_operator': 'gt',
                 'ph_max': 7.5,
                 'message_key': 'silica_ph_exceeded',
             },

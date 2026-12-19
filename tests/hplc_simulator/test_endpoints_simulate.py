@@ -276,6 +276,18 @@ class TestSimulateEndpointLevelLookup:
         assert response.status_code == 404
         assert response.status_code != 429
 
+    def test_unknown_level_still_404_before_invalid_payload_fields(
+        self, client, valid_simulate_payload
+    ):
+        payload = copy.deepcopy(valid_simulate_payload)
+        payload['level_id'] = 999999
+        payload['column']['length_mm'] = 49
+
+        response = client.post(_simulate_url(), payload, format='json')
+
+        assert response.status_code == 404
+        assert response.status_code != 429
+
 
 class TestSimulateEndpointParameterContract(TestCase):
     """Ticket #114: bounded arbitrary dimensions and contract-owned rules."""
