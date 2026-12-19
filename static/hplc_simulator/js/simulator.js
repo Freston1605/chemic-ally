@@ -154,77 +154,94 @@ const CONTRACT_RULE_OPERATORS = {
 };
 
 function matchesContractOperator(operator, left, right) {
-    return CONTRACT_RULE_OPERATORS[operator](left, right);
+    const matcher = CONTRACT_RULE_OPERATORS[operator];
+    return matcher ? matcher(left, right) : false;
 }
 
 function isFiniteNumber(value) {
     return typeof value === 'number' && Number.isFinite(value);
 }
 
-function formatRuleMessage(rule, messageKey, params, messages) {
+function matchesContractCondition(condition, params) {
+    const left = params[condition.left_field];
+    if (condition.numeric && !isFiniteNumber(left)) {
+        return false;
+    }
+    let right;
+    if (condition.right_field !== undefined && condition.right_field !== null) {
+        right = params[condition.right_field];
+        if (condition.numeric && !isFiniteNumber(right)) {
+            return false;
+        }
+    } else {
+        right = condition.right_value;
+    }
+    return matchesContractOperator(condition.operator, left, right);
+}
+
+function contractRuleMatches(rule, params) {
+    return (rule.conditions || []).every((condition) => (
+        matchesContractCondition(condition, params)
+    ));
+}
+
+function ruleErrorMessage(rule, messageKey, context) {
+    const { params, messages } = context;
     const formatted = {};
     for (const [name, source] of Object.entries(rule.message_values || {})) {
         formatted[name] = params[source];
     }
-    return formatContractMessage(messages[messageKey], formatted);
+    return {
+        [rule.error_field]: formatContractMessage(
+            messages[messageKey], formatted,
+        ),
+    };
 }
 
-function evaluateContractRule(rule, context) {
-    const { params, messages, lists } = context;
-    const error = (messageKey) => ({
-        [rule.error_field]: formatRuleMessage(
-            rule, messageKey, params, messages,
-        ),
-    });
+function conditionRuleError(rule, context) {
+    if (!contractRuleMatches(rule, context.params)) return {};
+    return ruleErrorMessage(rule, rule.message_key, context);
+}
 
-    if (rule.kind === 'compare') {
-        const left = params[rule.left_field];
-        const right = params[rule.right_field];
-        if (
-            isFiniteNumber(left)
-            && isFiniteNumber(right)
-            && matchesContractOperator(rule.operator, left, right)
-        ) {
-            return error(rule.message_key);
-        }
-        return {};
+function chemistryRuleError(rule, context) {
+    const { params, lists } = context;
+    const chemistry = params[rule.field];
+    if (
+        matchesContractOperator(
+            rule.operator, chemistry, lists[rule.whitelist_key],
+        )
+    ) {
+        return ruleErrorMessage(
+            rule, rule.unsupported_message_key, context,
+        );
     }
-
-    if (rule.kind === 'chemistry') {
-        const chemistry = params[rule.field];
-        if (
-            matchesContractOperator(
-                rule.operator, chemistry, lists[rule.whitelist_key],
-            )
-        ) {
-            return error(rule.unsupported_message_key);
-        }
-        if (
-            matchesContractOperator(
-                rule.operator, chemistry, lists[rule.availability_key],
-            )
-        ) {
-            return error(rule.unavailable_message_key);
-        }
-        return {};
+    if (
+        matchesContractOperator(
+            rule.operator, chemistry, lists[rule.availability_key],
+        )
+    ) {
+        return ruleErrorMessage(
+            rule, rule.unavailable_message_key, context,
+        );
     }
-
-    if (rule.kind === 'threshold') {
-        const value = params[rule.field];
-        const guardValue = params[rule.guard_field];
-        if (
-            isFiniteNumber(value)
-            && matchesContractOperator(
-                rule.guard_operator, guardValue, rule.guard_values,
-            )
-            && matchesContractOperator(rule.operator, value, rule.threshold)
-        ) {
-            return error(rule.message_key);
-        }
-        return {};
-    }
-
     return {};
+}
+
+const CONTRACT_RULE_HANDLERS = {
+    condition: conditionRuleError,
+    chemistry: chemistryRuleError,
+};
+
+function evaluateContractRule(rule, context) {
+    const handler = CONTRACT_RULE_HANDLERS[rule.kind];
+    return handler ? handler(rule, context) : {};
+}
+
+function contractConditionValue(rule, field) {
+    const condition = (rule.conditions || []).find(
+        (candidate) => candidate.left_field === field,
+    );
+    return condition ? condition.right_value : undefined;
 }
 
 function hplcSimulator() {
@@ -737,26 +754,17 @@ function hplcSimulator() {
 
         silicaPhWarningVisible() {
             const rule = this.parameterContract.rules.silica_ph;
-            return (
-                matchesContractOperator(
-                    rule.operator,
-                    this.params[rule.field],
-                    rule.threshold,
-                )
-                && matchesContractOperator(
-                    rule.guard_operator,
-                    this.params[rule.guard_field],
-                    rule.guard_values,
-                )
-            );
+            return contractRuleMatches(rule, this.params);
         },
 
         silicaPhWarningText() {
-            const threshold =
-                this.parameterContract.rules.silica_ph.threshold;
-            return 'pH over ' + threshold
-                + ' may degrade silica columns. '
-                + 'Consider a hybrid or polymer column.';
+            const { rules } = this.parameterContract;
+            const rule = rules.silica_ph;
+            const threshold = contractConditionValue(rule, rule.error_field);
+            return formatContractMessage(
+                rules.messages.silica_ph_warning,
+                { threshold },
+            );
         },
 
         particleSizeWarningVisible() {

@@ -620,14 +620,17 @@ class TestContractBrowserExport(SimpleTestCase):
         assert json.loads(json.dumps(first)) == first
         first['chemistries'].append('NP')
         first['standard_column_sizes']['length_mm'].append(999)
-        first['rules']['silica_ph']['guard_values'].append('Phenyl')
+        first['rules']['silica_ph']['conditions'][0]['right_value'].append(
+            'Phenyl'
+        )
         assert second['chemistries'] == ['C18', 'C8', 'C4', 'Phenyl']
         assert second['standard_column_sizes']['length_mm'] == [
             50, 100, 150, 250,
         ]
-        assert second['rules']['silica_ph']['guard_values'] == [
-            'C18', 'C8', 'C4',
-        ]
+        assert (
+            second['rules']['silica_ph']['conditions'][0]['right_value']
+            == ['C18', 'C8', 'C4']
+        )
 
 
 
