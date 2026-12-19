@@ -31,6 +31,12 @@ class TestContractConstants(SimpleTestCase):
         assert contract.COLUMN_BOUNDS['id_mm'] == (2.1, 4.6)
         assert contract.COLUMN_BOUNDS['particle_size_um'] == (1.8, 5.0)
 
+    def test_bounds_are_tuple_compatible_named_values(self):
+        bounds = contract.COLUMN_BOUNDS['length_mm']
+        assert bounds == (50, 250)
+        assert bounds.minimum == 50
+        assert bounds.maximum == 250
+
     def test_standard_column_sizes_unchanged(self):
         assert list(contract.STANDARD_COLUMN_SIZES['length_mm']) == [
             50, 100, 150, 250,
@@ -150,6 +156,13 @@ class TestContractNumericChecks(SimpleTestCase):
                 assert [issue.path for issue in issues] == [
                     ('column', 'length_mm'),
                 ]
+
+    def test_issue_codes_are_string_compatible_domain_values(self):
+        issues = contract.validate_column(
+            {'chemistry': 'C18', 'length_mm': 20}
+        )
+        assert issues[0].code == 'min_value'
+        assert issues[0].code == contract.IssueCode.MIN_VALUE
 
     def test_accepts_arbitrary_in_bounds_column_dimensions(self):
         issues = contract.validate_column(

@@ -87,40 +87,12 @@
               </div>
               <template x-if="params.is_gradient">
                 <div>
-                  <div class="ca-slider-group">
-                    <div class="ca-slider-header">
-                      <label for="mobile-phase-start-b" data-validation-field="start_b">Start B%</label>
-                      <span class="value" x-text="params.start_b + '%'"></span>
-                    </div>
-                    <input type="range" class="ca-slider" id="mobile-phase-start-b" min="{{ parameter_contract.bounds.mobile_phase.start_b.min }}" max="{{ parameter_contract.bounds.mobile_phase.start_b.max }}" step="1" x-model.number="params.start_b" @input="updateSliderFill($event)">
-                    <div class="ca-slider-extremes"><span>{{ parameter_contract.bounds.mobile_phase.start_b.min }}</span><span>{{ parameter_contract.bounds.mobile_phase.start_b.max }}</span></div>
-                  </div>
-                  <div class="ca-slider-group">
-                    <div class="ca-slider-header">
-                      <label for="mobile-phase-end-b" data-validation-field="end_b">End B%</label>
-                      <span class="value" x-text="params.end_b + '%'"></span>
-                    </div>
-                    <input type="range" class="ca-slider" id="mobile-phase-end-b" min="{{ parameter_contract.bounds.mobile_phase.end_b.min }}" max="{{ parameter_contract.bounds.mobile_phase.end_b.max }}" step="1" x-model.number="params.end_b" @input="updateSliderFill($event)">
-                    <div class="ca-slider-extremes"><span>{{ parameter_contract.bounds.mobile_phase.end_b.min }}</span><span>{{ parameter_contract.bounds.mobile_phase.end_b.max }}</span></div>
-                  </div>
-                  <div class="ca-slider-group">
-                    <div class="ca-slider-header">
-                      <label for="mobile-phase-ramp-time" data-validation-field="ramp_time">Ramp Time</label>
-                      <span class="value" x-text="params.ramp_time + ' min'"></span>
-                    </div>
-                    <input type="range" class="ca-slider" id="mobile-phase-ramp-time" min="{{ parameter_contract.bounds.mobile_phase.ramp_time.min }}" max="{{ parameter_contract.bounds.mobile_phase.ramp_time.max }}" step="0.5" x-model.number="params.ramp_time" @input="updateSliderFill($event)">
-                    <div class="ca-slider-extremes"><span>{{ parameter_contract.bounds.mobile_phase.ramp_time.min }}</span><span>{{ parameter_contract.bounds.mobile_phase.ramp_time.max }}</span></div>
-                  </div>
+                  {% include "hplc_simulator/_slider_control.html" with field="start_b" control_id="mobile-phase-start-b" label="Start B%" step="1" value_expression="params.start_b + '%'" bounds=parameter_contract.bounds.mobile_phase.start_b %}
+                  {% include "hplc_simulator/_slider_control.html" with field="end_b" control_id="mobile-phase-end-b" label="End B%" step="1" value_expression="params.end_b + '%'" bounds=parameter_contract.bounds.mobile_phase.end_b %}
+                  {% include "hplc_simulator/_slider_control.html" with field="ramp_time" control_id="mobile-phase-ramp-time" label="Ramp Time" step="0.5" value_expression="params.ramp_time + ' min'" bounds=parameter_contract.bounds.mobile_phase.ramp_time %}
                 </div>
               </template>
-              <div class="ca-slider-group">
-                <div class="ca-slider-header">
-                  <label for="mobile-phase-ph" data-validation-field="ph">pH</label>
-                  <span class="value" x-text="'pH ' + params.ph"></span>
-                </div>
-                <input type="range" class="ca-slider" id="mobile-phase-ph" min="{{ parameter_contract.bounds.mobile_phase.ph.min }}" max="{{ parameter_contract.bounds.mobile_phase.ph.max }}" step="0.1" x-model.number="params.ph" @input="updateSliderFill($event)">
-                <div class="ca-slider-extremes"><span>{{ parameter_contract.bounds.mobile_phase.ph.min }}</span><span>{{ parameter_contract.bounds.mobile_phase.ph.max }}</span></div>
-              </div>
+              {% include "hplc_simulator/_slider_control.html" with field="ph" control_id="mobile-phase-ph" label="pH" step="0.1" value_expression="'pH ' + params.ph" bounds=parameter_contract.bounds.mobile_phase.ph %}
             </div>
           </div>
 
@@ -133,30 +105,9 @@
               </svg>
             </button>
             <div class="ca-accordion-body" :class="{'open': openSections.operation}">
-              <div class="ca-slider-group">
-                <div class="ca-slider-header">
-                  <label for="operation-flow-rate-ml-min" data-validation-field="flow_rate_ml_min">Flow Rate</label>
-                  <span class="value" x-text="params.flow_rate_ml_min + ' mL/min'"></span>
-                </div>
-                <input type="range" class="ca-slider" id="operation-flow-rate-ml-min" min="{{ parameter_contract.bounds.operation.flow_rate_ml_min.min }}" max="{{ parameter_contract.bounds.operation.flow_rate_ml_min.max }}" step="0.1" x-model.number="params.flow_rate_ml_min" @input="updateSliderFill($event)">
-                <div class="ca-slider-extremes"><span>{{ parameter_contract.bounds.operation.flow_rate_ml_min.min }}</span><span>{{ parameter_contract.bounds.operation.flow_rate_ml_min.max }}</span></div>
-              </div>
-              <div class="ca-slider-group">
-                <div class="ca-slider-header">
-                  <label for="operation-temperature-c" data-validation-field="temperature_c">Temperature</label>
-                  <span class="value" x-text="params.temperature_c + ' °C'"></span>
-                </div>
-                <input type="range" class="ca-slider" id="operation-temperature-c" min="{{ parameter_contract.bounds.operation.temperature_c.min }}" max="{{ parameter_contract.bounds.operation.temperature_c.max }}" step="1" x-model.number="params.temperature_c" @input="updateSliderFill($event)">
-                <div class="ca-slider-extremes"><span>{{ parameter_contract.bounds.operation.temperature_c.min }}</span><span>{{ parameter_contract.bounds.operation.temperature_c.max }}</span></div>
-              </div>
-              <div class="ca-slider-group">
-                <div class="ca-slider-header">
-                  <label for="operation-injection-volume-ul" data-validation-field="injection_volume_ul">Injection Volume</label>
-                  <span class="value" x-text="params.injection_volume_ul + ' µL'"></span>
-                </div>
-                <input type="range" class="ca-slider" id="operation-injection-volume-ul" min="{{ parameter_contract.bounds.operation.injection_volume_ul.min }}" max="{{ parameter_contract.bounds.operation.injection_volume_ul.max }}" step="1" x-model.number="params.injection_volume_ul" @input="updateSliderFill($event)">
-                <div class="ca-slider-extremes"><span>{{ parameter_contract.bounds.operation.injection_volume_ul.min }}</span><span>{{ parameter_contract.bounds.operation.injection_volume_ul.max }}</span></div>
-              </div>
+              {% include "hplc_simulator/_slider_control.html" with field="flow_rate_ml_min" control_id="operation-flow-rate-ml-min" label="Flow Rate" step="0.1" value_expression="params.flow_rate_ml_min + ' mL/min'" bounds=parameter_contract.bounds.operation.flow_rate_ml_min %}
+              {% include "hplc_simulator/_slider_control.html" with field="temperature_c" control_id="operation-temperature-c" label="Temperature" step="1" value_expression="params.temperature_c + ' °C'" bounds=parameter_contract.bounds.operation.temperature_c %}
+              {% include "hplc_simulator/_slider_control.html" with field="injection_volume_ul" control_id="operation-injection-volume-ul" label="Injection Volume" step="1" value_expression="params.injection_volume_ul + ' µL'" bounds=parameter_contract.bounds.operation.injection_volume_ul %}
             </div>
           </div>
 
@@ -169,14 +120,7 @@
               </svg>
             </button>
             <div class="ca-accordion-body" :class="{'open': openSections.advanced}">
-              <div class="ca-slider-group">
-                <div class="ca-slider-header">
-                  <label for="operation-dwell-time-min" data-validation-field="dwell_time_min">Dwell Time</label>
-                  <span class="value" x-text="params.dwell_time_min.toFixed(1) + ' min'"></span>
-                </div>
-                <input type="range" class="ca-slider" id="operation-dwell-time-min" min="{{ parameter_contract.bounds.operation.dwell_time_min.min }}" max="{{ parameter_contract.bounds.operation.dwell_time_min.max }}" step="0.1" x-model.number="params.dwell_time_min" @input="updateSliderFill($event)">
-                <div class="ca-slider-extremes"><span>{{ parameter_contract.bounds.operation.dwell_time_min.min }}</span><span>{{ parameter_contract.bounds.operation.dwell_time_min.max }}</span></div>
-              </div>
+              {% include "hplc_simulator/_slider_control.html" with field="dwell_time_min" control_id="operation-dwell-time-min" label="Dwell Time" step="0.1" value_expression="params.dwell_time_min.toFixed(1) + ' min'" bounds=parameter_contract.bounds.operation.dwell_time_min %}
             </div>
           </div>
         </div>
