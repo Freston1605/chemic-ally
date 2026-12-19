@@ -451,19 +451,15 @@ def legacy_operation_message(
     field: str,
     code: str,
     value: Any,
-    *,
-    operation_bounds: Mapping[str, tuple[float, float]] | None = None,
 ) -> str | None:
     """Return the historical stored-metadata message when a rule applies.
 
-    Bound-based messages derive their wording from ``OPERATION_BOUNDS`` by
-    default so the historical wording cannot drift from the contract while
-    still allowing tests to supply alternative bounds.
+    Bound-based messages derive their wording from ``OPERATION_BOUNDS`` so
+    the historical wording cannot drift from the contract.
     """
     message_key = LEGACY_OPERATION_MESSAGE_KEYS.get(field)
     if message_key is not None and code in _BOUND_ISSUE_CODES:
-        bounds = OPERATION_BOUNDS if operation_bounds is None else operation_bounds
-        minimum, maximum = bounds[field]
+        minimum, maximum = OPERATION_BOUNDS[field]
         return format_message(message_key, min=minimum, max=maximum)
     if (
         field == FLOW_RATE_FIELD
@@ -601,24 +597,53 @@ def collapsed_errors_from_issues(
 # --- Engine configuration builders ------------------------------------------
 
 
-def _build_engine_config(
-    data: Mapping[str, Any],
-    *,
-    defaults: Mapping[str, Any],
-    validator: Callable[[Mapping[str, Any]], list[ValidationIssue]],
-    label: str,
-    config_class: type[Any],
-) -> Any:
+@dataclass(frozen=True)
+class _EngineConfigSpec:
+    """Inputs needed to merge, validate, and construct one engine config."""
+
+    defaults: Mapping[str, Any]
+    validator: Callable[[Mapping[str, Any]], list[ValidationIssue]]
+    label: str
+    engine_class_name: str
+
+
+_ENGINE_CONFIG_SPECS: dict[str, _EngineConfigSpec] = {
+    'mobile_phase': _EngineConfigSpec(
+        defaults=MOBILE_PHASE_DEFAULTS,
+        validator=validate_mobile_phase,
+        label='mobile phase',
+        engine_class_name='MobilePhaseConfig',
+    ),
+    'column': _EngineConfigSpec(
+        defaults=COLUMN_DEFAULTS,
+        validator=validate_column,
+        label='column',
+        engine_class_name='ColumnConfig',
+    ),
+    'operation': _EngineConfigSpec(
+        defaults=OPERATION_DEFAULTS,
+        validator=validate_operation,
+        label='operation',
+        engine_class_name='OperationConfig',
+    ),
+}
+
+
+def _build_engine_config(data: Mapping[str, Any], spec_name: str) -> Any:
     """Merge defaults, validate, and construct an engine config dataclass."""
-    values = {**defaults, **data}
-    issues = validator(values)
+    from .simulation import engine
+
+    spec = _ENGINE_CONFIG_SPECS[spec_name]
+    values = {**spec.defaults, **data}
+    issues = spec.validator(values)
     if issues:
         details = ' '.join(issue.message for issue in issues)
         raise ValueError(format_message(
             'invalid_engine_config',
-            label=label,
+            label=spec.label,
             details=details,
         ))
+    config_class = getattr(engine, spec.engine_class_name)
     return config_class(**{
         config_field.name: values[config_field.name]
         for config_field in fields(config_class)
@@ -627,41 +652,17 @@ def _build_engine_config(
 
 def build_mobile_phase_config(data: Mapping[str, Any]):
     """Build an engine MobilePhaseConfig using contract defaults."""
-    from .simulation.engine import MobilePhaseConfig
-
-    return _build_engine_config(
-        data,
-        defaults=MOBILE_PHASE_DEFAULTS,
-        validator=validate_mobile_phase,
-        label='mobile phase',
-        config_class=MobilePhaseConfig,
-    )
+    return _build_engine_config(data, 'mobile_phase')
 
 
 def build_column_config(data: Mapping[str, Any]):
     """Build an engine ColumnConfig using contract defaults."""
-    from .simulation.engine import ColumnConfig
-
-    return _build_engine_config(
-        data,
-        defaults=COLUMN_DEFAULTS,
-        validator=validate_column,
-        label='column',
-        config_class=ColumnConfig,
-    )
+    return _build_engine_config(data, 'column')
 
 
 def build_operation_config(data: Mapping[str, Any]):
     """Build an engine OperationConfig using contract defaults."""
-    from .simulation.engine import OperationConfig
-
-    return _build_engine_config(
-        data,
-        defaults=OPERATION_DEFAULTS,
-        validator=validate_operation,
-        label='operation',
-        config_class=OperationConfig,
-    )
+    return _build_engine_config(data, 'operation')
 
 
 # --- Browser contract export ------------------------------------------------

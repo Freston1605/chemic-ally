@@ -334,8 +334,8 @@ class TestScoreSubmissionEndpoint:
         assert response.status_code != 429
 
 
-class TestStoredMetadataScoreRecording(TestCase):
-    """Score recording validates stored metadata through the parameter contract."""
+class TestStoredMetadataRunRecording(TestCase):
+    """Run recording validates stored metadata through the parameter contract."""
 
     def setUp(self):
         self.client = APIClient()

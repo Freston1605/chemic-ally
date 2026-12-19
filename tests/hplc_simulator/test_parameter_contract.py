@@ -430,28 +430,16 @@ class TestContractStoredMetadata(SimpleTestCase):
                 assert issues[0].path == ('operation_config', field)
                 assert issues[0].message == message
 
-    def test_legacy_bound_messages_derive_from_supplied_bounds(self):
-        bounds = {
-            'temperature_c': (25, 85),
-            'injection_volume_ul': (2, 20),
-        }
-        assert contract.legacy_operation_message(
-            'temperature_c', 'min_value', 10, operation_bounds=bounds
-        ) == 'Temperature must be 25-85 C'
-        assert contract.legacy_operation_message(
-            'temperature_c', 'max_value', 90, operation_bounds=bounds
-        ) == 'Temperature must be 25-85 C'
-        assert contract.legacy_operation_message(
-            'injection_volume_ul', 'min_value', 1, operation_bounds=bounds
-        ) == 'Injection volume must be 2-20 uL'
-        assert contract.legacy_operation_message(
-            'injection_volume_ul', 'max_value', 21, operation_bounds=bounds
-        ) == 'Injection volume must be 2-20 uL'
-
-    def test_legacy_bound_messages_default_to_contract_bounds(self):
+    def test_legacy_bound_messages_derive_from_contract_bounds(self):
         assert contract.legacy_operation_message(
             'temperature_c', 'min_value', 10
         ) == 'Temperature must be 20-80 C'
+        assert contract.legacy_operation_message(
+            'temperature_c', 'max_value', 90
+        ) == 'Temperature must be 20-80 C'
+        assert contract.legacy_operation_message(
+            'injection_volume_ul', 'min_value', 0.5
+        ) == 'Injection volume must be 1-100 uL'
         assert contract.legacy_operation_message(
             'injection_volume_ul', 'max_value', 101
         ) == 'Injection volume must be 1-100 uL'
