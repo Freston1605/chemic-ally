@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, NamedTuple
@@ -207,65 +207,59 @@ class IssueCode(StrEnum):
 # Browser rule evaluation in static/hplc_simulator/js/simulator.js mirrors the
 # server validators below from this exported metadata; keep both sides in
 # lockstep whenever rule fields, thresholds, or wording change.
+_SERVER_ONLY_METADATA = MappingProxyType({'browser': False})
+
+
 @dataclass(frozen=True)
-class OrderingRule:
+class RuleRecord:
+    """Base record whose browser JSON derives from its non-server fields."""
+
+    def as_browser_rule(self) -> dict[str, Any]:
+        """Return browser metadata from fields not marked server-only."""
+        browser_rule: dict[str, Any] = {}
+        for rule_field in fields(self):
+            if not rule_field.metadata.get('browser', True):
+                continue
+            value = getattr(self, rule_field.name)
+            browser_rule[rule_field.name] = (
+                list(value) if isinstance(value, tuple) else value
+            )
+        return browser_rule
+
+
+@dataclass(frozen=True)
+class OrderingRule(RuleRecord):
     """Mobile-phase start-B/end-B ordering rule."""
 
     start_field: str
     end_field: str
     message_key: str
-    issue_code: IssueCode
-
-    def as_browser_rule(self) -> dict[str, str]:
-        """Return the JSON-shaped browser metadata for this rule."""
-        return {
-            'start_field': self.start_field,
-            'end_field': self.end_field,
-            'message_key': self.message_key,
-        }
+    issue_code: IssueCode = field(metadata=_SERVER_ONLY_METADATA)
 
 
 @dataclass(frozen=True)
-class ChemistryRule:
+class ChemistryRule(RuleRecord):
     """Column chemistry whitelist and level-availability rule."""
 
     field: str
-    server_field: str
+    server_field: str = field(metadata=_SERVER_ONLY_METADATA)
     unsupported_message_key: str
     unavailable_message_key: str
-    unsupported_issue_code: IssueCode
-    unavailable_issue_code: IssueCode
-
-    def as_browser_rule(self) -> dict[str, str]:
-        """Return the JSON-shaped browser metadata for this rule."""
-        return {
-            'field': self.field,
-            'unsupported_message_key': self.unsupported_message_key,
-            'unavailable_message_key': self.unavailable_message_key,
-        }
+    unsupported_issue_code: IssueCode = field(metadata=_SERVER_ONLY_METADATA)
+    unavailable_issue_code: IssueCode = field(metadata=_SERVER_ONLY_METADATA)
 
 
 @dataclass(frozen=True)
-class SilicaPhRule:
+class SilicaPhRule(RuleRecord):
     """Silica column pH safety limit rule."""
 
     chemistry_field: str
-    server_chemistry_field: str
+    server_chemistry_field: str = field(metadata=_SERVER_ONLY_METADATA)
     ph_field: str
     chemistries: tuple[str, ...]
     ph_max: float
     message_key: str
-    issue_code: IssueCode
-
-    def as_browser_rule(self) -> dict[str, Any]:
-        """Return the JSON-shaped browser metadata for this rule."""
-        return {
-            'chemistry_field': self.chemistry_field,
-            'ph_field': self.ph_field,
-            'chemistries': list(self.chemistries),
-            'ph_max': self.ph_max,
-            'message_key': self.message_key,
-        }
+    issue_code: IssueCode = field(metadata=_SERVER_ONLY_METADATA)
 
 
 ORDERING_RULE = OrderingRule(

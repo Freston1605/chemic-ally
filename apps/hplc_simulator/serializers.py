@@ -1,10 +1,14 @@
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from rest_framework import serializers
 
 from . import parameter_contract as contract
 from .models import Analyte, Level, LevelProgress, UserScore
+
+SIMULATION_VALIDATION_CONTEXT_KEY = 'simulation_validation_context'
+_AVAILABLE_COLUMNS_UNSET = object()
 
 
 class ContractFloatField(serializers.FloatField):
@@ -59,6 +63,48 @@ def validate_with_contract(
             single_leaf_message=single_leaf_message,
         ))
     return data
+
+
+@dataclass
+class SimulationValidationContext:
+    """Typed state shared by simulate validation and the simulate view.
+
+    The view supplies a level resolver. Validating ``level_id`` resolves the
+    active level and stores it together with its available columns here, so
+    nested serializers and the view read explicit typed state instead of
+    mutating DRF's raw context dictionary.
+    """
+
+    resolve_level: Callable[[int], Any] | None = None
+    resolved_level: Any = None
+    available_columns: Any = _AVAILABLE_COLUMNS_UNSET
+
+    @classmethod
+    def from_context(
+        cls,
+        context: Mapping[str, Any],
+    ) -> SimulationValidationContext:
+        """Return the typed context carried by a DRF serializer context."""
+        configured = context.get(SIMULATION_VALIDATION_CONTEXT_KEY)
+        if isinstance(configured, cls):
+            return configured
+        if 'available_columns' not in context:
+            return cls()
+        return cls(available_columns=context['available_columns'])
+
+    def resolve(self, level_id: int) -> None:
+        """Resolve ``level_id`` through the configured level lookup."""
+        if self.resolve_level is None:
+            return
+        level = self.resolve_level(level_id)
+        self.resolved_level = level
+        self.available_columns = level.available_columns
+
+    def validation_kwargs(self) -> dict[str, Any]:
+        """Return contract validation keyword arguments for column checks."""
+        if self.available_columns is _AVAILABLE_COLUMNS_UNSET:
+            return {}
+        return {'available_columns': self.available_columns}
 
 
 class AnalyteSerializer(serializers.ModelSerializer):
@@ -162,9 +208,9 @@ class ColumnConfigSerializer(ContractSerializer):
     particle_size_um = ContractFloatField()
 
     def contract_validation_kwargs(self):
-        if 'available_columns' not in self.context:
-            return {}
-        return {'available_columns': self.context['available_columns']}
+        return SimulationValidationContext.from_context(
+            self.context
+        ).validation_kwargs()
 
 
 class OperationConfigSerializer(ContractSerializer):
@@ -189,11 +235,7 @@ class SimulationRequestSerializer(LevelIdSerializer):
     operation = OperationConfigSerializer()
 
     def validate_level_id(self, value):
-        resolver = self.context.get('resolve_level')
-        if resolver is not None:
-            level = resolver(value)
-            self.context['resolved_level'] = level
-            self.context['available_columns'] = level.available_columns
+        SimulationValidationContext.from_context(self.context).resolve(value)
         return value
 
     def validate(self, data):

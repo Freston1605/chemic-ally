@@ -27,23 +27,16 @@ be a genuine regression rather than cross-test pollution.
 """
 
 import copy
-from typing import Any
 
 import pytest
-from django.test import TestCase
 from django.urls import reverse
-from rest_framework.test import APIClient
 
 from hplc_simulator.models import LevelProgress, UserScore
 from hplc_simulator.simulation.scoring import evaluate_run
 from tests.hplc_simulator.contract_expectations import (
     LEGACY_OPERATION_MESSAGE_CASES,
 )
-from tests.hplc_simulator.factories import (
-    create_level,
-    result_token_factory,
-    score_payload,
-)
+from tests.hplc_simulator.endpoint_testcases import ScoreEndpointTestCase
 
 
 def server_score(total_run_time, api_level, min_resolution=1.8,
@@ -104,14 +97,8 @@ def _fresh_token(fresh_result_token, **overrides):
     return fresh_result_token(**overrides)
 
 
-class TestScoreSubmissionEndpoint(TestCase):
+class TestScoreSubmissionEndpoint(ScoreEndpointTestCase):
     """``POST /hplc/api/scores/`` records a score and upserts progress."""
-
-    def setUp(self):
-        self.client = APIClient()
-        self.api_level = create_level()
-        self.valid_score_payload: Any = score_payload(self.api_level.id)
-        self.fresh_result_token = result_token_factory(self.api_level.id)
 
     def test_valid_payload_records_score_and_progress(self):
         session_key = _prime_session(self.client)
@@ -338,14 +325,8 @@ class TestScoreSubmissionEndpoint(TestCase):
         assert response.status_code != 429
 
 
-class TestStoredMetadataRunRecording(TestCase):
+class TestStoredMetadataRunRecording(ScoreEndpointTestCase):
     """Run recording validates stored metadata through the parameter contract."""
-
-    def setUp(self):
-        self.client = APIClient()
-        self.api_level = create_level()
-        self.valid_score_payload: Any = score_payload(self.api_level.id)
-        self.fresh_result_token = result_token_factory(self.api_level.id)
 
     def _post_stored_metadata(self, **overrides):
         payload = copy.deepcopy(self.valid_score_payload)
@@ -433,14 +414,8 @@ class TestStoredMetadataRunRecording(TestCase):
                 assert UserScore.objects.count() == 0
 
 
-class TestScoreHistoryEndpoint(TestCase):
+class TestScoreHistoryEndpoint(ScoreEndpointTestCase):
     """``GET /hplc/api/scores/history/`` reads the calling session's scores."""
-
-    def setUp(self):
-        self.client = APIClient()
-        self.api_level = create_level()
-        self.valid_score_payload: Any = score_payload(self.api_level.id)
-        self.fresh_result_token = result_token_factory(self.api_level.id)
 
     def test_fresh_session_returns_empty_list(self):
         response = self.client.get(_scores_history_url())
@@ -489,14 +464,8 @@ class TestScoreHistoryEndpoint(TestCase):
         assert item['is_successful'] is True
 
 
-class TestLevelProgressEndpoint(TestCase):
+class TestLevelProgressEndpoint(ScoreEndpointTestCase):
     """``GET /hplc/api/progress/`` reads the calling session's best progress."""
-
-    def setUp(self):
-        self.client = APIClient()
-        self.api_level = create_level()
-        self.valid_score_payload: Any = score_payload(self.api_level.id)
-        self.fresh_result_token = result_token_factory(self.api_level.id)
 
     def test_fresh_session_returns_empty_list(self):
         response = self.client.get(_progress_url())

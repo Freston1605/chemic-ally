@@ -17,19 +17,16 @@ is asserted exactly as the browser client consumes it.
 """
 
 import copy
-from typing import Any
 
 import pytest
-from django.test import TestCase
 from django.urls import reverse
-from rest_framework.test import APIClient
 
 from hplc_simulator.simulation.scoring import evaluate_run
 from hplc_simulator.tokens import verify_result_token
-from tests.hplc_simulator.factories import (
-    create_level,
-    create_simulate_level,
-    simulate_payload,
+from tests.hplc_simulator.endpoint_testcases import (
+    SimulateEndpointTestCase,
+    SimulateLevelLookupTestCase,
+    SimulatePayloadTestCase,
 )
 
 
@@ -59,15 +56,8 @@ def _expected_score_result(metrics, level):
     )
 
 
-class TestSimulateEndpointHappyPath(TestCase):
+class TestSimulateEndpointHappyPath(SimulateEndpointTestCase):
     """The full real-engine response-build branch (views.py:116-161)."""
-
-    def setUp(self):
-        self.client = APIClient()
-        self.api_level_with_analytes = create_simulate_level()
-        self.valid_simulate_payload = simulate_payload(
-            self.api_level_with_analytes.id
-        )
 
     def test_valid_payload_returns_full_simulated_response(self):
         response = self.client.post(
@@ -139,15 +129,8 @@ class TestSimulateEndpointHappyPath(TestCase):
         assert body['message']
 
 
-class TestSimulateEndpointOverpressure(TestCase):
+class TestSimulateEndpointOverpressure(SimulateEndpointTestCase):
     """Overpressure outcome comes from Scoring, not the engine."""
-
-    def setUp(self):
-        self.client = APIClient()
-        self.api_level_with_analytes = create_simulate_level()
-        self.valid_simulate_payload = simulate_payload(
-            self.api_level_with_analytes.id
-        )
 
     def test_over_limit_pressure_is_scored_as_overpressure(self):
         payload = copy.deepcopy(self.valid_simulate_payload)
@@ -185,15 +168,8 @@ class TestSimulateEndpointOverpressure(TestCase):
         assert list(body) == RESPONSE_KEYS
 
 
-class TestSimulateEndpointValidationErrors(TestCase):
+class TestSimulateEndpointValidationErrors(SimulateEndpointTestCase):
     """Serializer and level-lookup failure paths return explicit codes."""
-
-    def setUp(self):
-        self.client = APIClient()
-        self.api_level_with_analytes = create_simulate_level()
-        self.valid_simulate_payload = simulate_payload(
-            self.api_level_with_analytes.id
-        )
 
     def test_missing_column_key_returns_400_with_errors(self):
         payload = copy.deepcopy(self.valid_simulate_payload)
@@ -220,12 +196,8 @@ class TestSimulateEndpointValidationErrors(TestCase):
         assert 'column' in errors
 
 
-class TestSimulateEndpointLevelIdValidation(TestCase):
+class TestSimulateEndpointLevelIdValidation(SimulatePayloadTestCase):
     """Level id field validation returns explicit 400 field errors."""
-
-    def setUp(self):
-        self.client = APIClient()
-        self.valid_simulate_payload = simulate_payload(1)
 
     def test_missing_level_id_returns_400_with_errors(self):
         payload = copy.deepcopy(self.valid_simulate_payload)
@@ -261,21 +233,8 @@ class TestSimulateEndpointLevelIdValidation(TestCase):
                 }
 
 
-class TestSimulateEndpointLevelLookup(TestCase):
+class TestSimulateEndpointLevelLookup(SimulateLevelLookupTestCase):
     """The ``is_active=True`` filter and unknown ids both surface as 404."""
-
-    def setUp(self):
-        self.client = APIClient()
-        self.api_level_with_analytes = create_simulate_level()
-        self.valid_simulate_payload = simulate_payload(
-            self.api_level_with_analytes.id
-        )
-        self.api_inactive_level = create_level(
-            name='API Inactive Level',
-            slug='api-inactive-level',
-            description='Inactive level used by API endpoint tests',
-            is_active=False,
-        )
 
     def test_unknown_level_id_returns_404(self):
         payload = copy.deepcopy(self.valid_simulate_payload)
@@ -306,15 +265,8 @@ class TestSimulateEndpointLevelLookup(TestCase):
         assert response.status_code != 429
 
 
-class TestSimulateEndpointParameterContract(TestCase):
+class TestSimulateEndpointParameterContract(SimulateEndpointTestCase):
     """Ticket #114: bounded arbitrary dimensions and contract-owned rules."""
-
-    def setUp(self):
-        self.client = APIClient()
-        self.api_level_with_analytes = create_simulate_level()
-        self.valid_simulate_payload: Any = simulate_payload(
-            self.api_level_with_analytes.id
-        )
 
     def test_arbitrary_in_bounds_dimensions_return_simulation(self):
         payload = copy.deepcopy(self.valid_simulate_payload)
