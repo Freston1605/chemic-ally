@@ -186,28 +186,7 @@ def is_finite_number(value: Any) -> bool:
     )
 
 
-# --- Cross-field rule metadata ----------------------------------------------
-
-ORDERING_RULE: Mapping[str, str] = MappingProxyType({
-    'start_field': 'start_b',
-    'end_field': 'end_b',
-    'message_key': 'end_b_before_start_b',
-})
-CHEMISTRY_RULE: Mapping[str, str] = MappingProxyType({
-    'field': 'column_chemistry',
-    'unsupported_message_key': 'unsupported_chemistry',
-    'unavailable_message_key': 'unavailable_chemistry',
-})
-SILICA_PH_RULE: Mapping[str, Any] = MappingProxyType({
-    'chemistry_field': 'column_chemistry',
-    'ph_field': 'ph',
-    'chemistries': SILICA_COLUMN_CHEMISTRIES,
-    'ph_max': SILICA_PH_MAX,
-    'message_key': 'silica_ph_exceeded',
-})
-
-
-# --- Canonical issues and validators ----------------------------------------
+# --- Canonical issue codes and cross-field rule metadata --------------------
 
 class IssueCode(StrEnum):
     """String-compatible codes emitted on canonical validation issues."""
@@ -221,6 +200,100 @@ class IssueCode(StrEnum):
     UNAVAILABLE_CHEMISTRY = 'unavailable_chemistry'
     SILICA_PH_EXCEEDED = 'silica_ph_exceeded'
     INVALID_METADATA = 'invalid_metadata'
+
+
+# Typed rule records keep every field name, message key, and issue code in one
+# place server-side and export the browser's metadata from the same records.
+# Browser rule evaluation in static/hplc_simulator/js/simulator.js mirrors the
+# server validators below from this exported metadata; keep both sides in
+# lockstep whenever rule fields, thresholds, or wording change.
+@dataclass(frozen=True)
+class OrderingRule:
+    """Mobile-phase start-B/end-B ordering rule."""
+
+    start_field: str
+    end_field: str
+    message_key: str
+    issue_code: IssueCode
+
+    def as_browser_rule(self) -> dict[str, str]:
+        """Return the JSON-shaped browser metadata for this rule."""
+        return {
+            'start_field': self.start_field,
+            'end_field': self.end_field,
+            'message_key': self.message_key,
+        }
+
+
+@dataclass(frozen=True)
+class ChemistryRule:
+    """Column chemistry whitelist and level-availability rule."""
+
+    field: str
+    server_field: str
+    unsupported_message_key: str
+    unavailable_message_key: str
+    unsupported_issue_code: IssueCode
+    unavailable_issue_code: IssueCode
+
+    def as_browser_rule(self) -> dict[str, str]:
+        """Return the JSON-shaped browser metadata for this rule."""
+        return {
+            'field': self.field,
+            'unsupported_message_key': self.unsupported_message_key,
+            'unavailable_message_key': self.unavailable_message_key,
+        }
+
+
+@dataclass(frozen=True)
+class SilicaPhRule:
+    """Silica column pH safety limit rule."""
+
+    chemistry_field: str
+    server_chemistry_field: str
+    ph_field: str
+    chemistries: tuple[str, ...]
+    ph_max: float
+    message_key: str
+    issue_code: IssueCode
+
+    def as_browser_rule(self) -> dict[str, Any]:
+        """Return the JSON-shaped browser metadata for this rule."""
+        return {
+            'chemistry_field': self.chemistry_field,
+            'ph_field': self.ph_field,
+            'chemistries': list(self.chemistries),
+            'ph_max': self.ph_max,
+            'message_key': self.message_key,
+        }
+
+
+ORDERING_RULE = OrderingRule(
+    start_field='start_b',
+    end_field='end_b',
+    message_key='end_b_before_start_b',
+    issue_code=IssueCode.END_B_BEFORE_START_B,
+)
+CHEMISTRY_RULE = ChemistryRule(
+    field='column_chemistry',
+    server_field='chemistry',
+    unsupported_message_key='unsupported_chemistry',
+    unavailable_message_key='unavailable_chemistry',
+    unsupported_issue_code=IssueCode.UNSUPPORTED_CHEMISTRY,
+    unavailable_issue_code=IssueCode.UNAVAILABLE_CHEMISTRY,
+)
+SILICA_PH_RULE = SilicaPhRule(
+    chemistry_field='column_chemistry',
+    server_chemistry_field='chemistry',
+    ph_field='ph',
+    chemistries=SILICA_COLUMN_CHEMISTRIES,
+    ph_max=SILICA_PH_MAX,
+    message_key='silica_ph_exceeded',
+    issue_code=IssueCode.SILICA_PH_EXCEEDED,
+)
+
+
+# --- Canonical issues and validators ----------------------------------------
 
 
 @dataclass(frozen=True)
@@ -281,26 +354,48 @@ def validate_mobile_phase(
     """Validate present mobile-phase fields and cross-field ordering."""
     issues = _validate_numeric_group(data, MOBILE_PHASE_BOUNDS, prefix)
     rule = ORDERING_RULE
-    start_b = data.get(rule['start_field'])
-    end_b = data.get(rule['end_field'])
+    start_b = data.get(rule.start_field)
+    end_b = data.get(rule.end_field)
     if (
         is_finite_number(start_b)
         and is_finite_number(end_b)
         and end_b < start_b
     ):
         issues.append(ValidationIssue(
-            prefix + (rule['end_field'],),
-            format_message(rule['message_key']),
-            IssueCode.END_B_BEFORE_START_B,
+            prefix + (rule.end_field,),
+            format_message(rule.message_key),
+            rule.issue_code,
         ))
     return issues
 
 
-_AVAILABLE_COLUMNS_NOT_PROVIDED = object()
+class _AvailableColumnsNotProvided:
+    """Sentinel type for an omitted ``available_columns`` argument.
+
+    ``None`` is a meaningful explicit value (a Level whose available columns
+    are absent or malformed), so omission uses this distinct named singleton.
+    """
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return 'AVAILABLE_COLUMNS_NOT_PROVIDED'
 
 
-def normalize_available_columns(available_columns: Any) -> tuple[str, ...]:
-    """Return a clean tuple of chemistry codes; malformed input is empty."""
+_AVAILABLE_COLUMNS_NOT_PROVIDED = _AvailableColumnsNotProvided()
+# Any JSON/model value, or the sentinel above when the argument is omitted.
+type AvailableColumnsInput = object
+
+
+def coerce_available_columns(
+    available_columns: AvailableColumnsInput,
+) -> tuple[str, ...]:
+    """Coerce a chemistry-code collection into a tuple of string codes.
+
+    Only list/tuple/set/frozenset inputs are accepted; other shapes and
+    non-string members are ignored, leaving the tuple possibly empty. Codes
+    are not validated against supported chemistries or deduplicated.
+    """
     if not isinstance(available_columns, (list, tuple, set, frozenset)):
         return ()
     return tuple(
@@ -316,26 +411,26 @@ def validate_column_availability(
 ) -> list[ValidationIssue]:
     """Validate chemistry availability against a Level's available columns.
 
-    Missing or malformed available columns normalize to an empty set, so no
+    Missing or malformed available columns coerce to an empty tuple, so no
     chemistry is considered available for that Level.
     """
     rule = CHEMISTRY_RULE
-    if chemistry in normalize_available_columns(available_columns):
+    if chemistry in coerce_available_columns(available_columns):
         return []
     return [ValidationIssue(
-        prefix + ('chemistry',),
+        prefix + (rule.server_field,),
         format_message(
-            rule['unavailable_message_key'],
+            rule.unavailable_message_key,
             chemistry=chemistry,
         ),
-        IssueCode.UNAVAILABLE_CHEMISTRY,
+        rule.unavailable_issue_code,
     )]
 
 
 def validate_column_chemistry(
     chemistry: Any,
     *,
-    available_columns: Any = _AVAILABLE_COLUMNS_NOT_PROVIDED,
+    available_columns: AvailableColumnsInput = _AVAILABLE_COLUMNS_NOT_PROVIDED,
     prefix: FieldPath = ('column',),
 ) -> list[ValidationIssue]:
     """Validate the chemistry whitelist and optional Level availability.
@@ -345,15 +440,15 @@ def validate_column_chemistry(
     availability validation.
     """
     rule = CHEMISTRY_RULE
-    path = prefix + ('chemistry',)
+    path = prefix + (rule.server_field,)
     if chemistry in UNSUPPORTED_COLUMN_CHEMISTRIES:
         return [ValidationIssue(
             path,
             format_message(
-                rule['unsupported_message_key'],
+                rule.unsupported_message_key,
                 chemistry=chemistry,
             ),
-            IssueCode.UNSUPPORTED_CHEMISTRY,
+            rule.unsupported_issue_code,
         )]
     if chemistry not in COLUMN_CHEMISTRIES:
         return [ValidationIssue(
@@ -361,7 +456,7 @@ def validate_column_chemistry(
             format_message('unknown_chemistry', chemistry=chemistry),
             IssueCode.UNKNOWN_CHEMISTRY,
         )]
-    if available_columns is not _AVAILABLE_COLUMNS_NOT_PROVIDED:
+    if not isinstance(available_columns, _AvailableColumnsNotProvided):
         return validate_column_availability(
             chemistry,
             available_columns=available_columns,
@@ -373,7 +468,7 @@ def validate_column_chemistry(
 def validate_column(
     data: Mapping[str, Any],
     *,
-    available_columns: Any = _AVAILABLE_COLUMNS_NOT_PROVIDED,
+    available_columns: AvailableColumnsInput = _AVAILABLE_COLUMNS_NOT_PROVIDED,
     prefix: FieldPath = ('column',),
 ) -> list[ValidationIssue]:
     """Validate present column fields, chemistry, and dimensions."""
@@ -404,23 +499,23 @@ def validate_silica_ph(
 ) -> list[ValidationIssue]:
     """Apply the silica pH safety rule when both inputs are present."""
     rule = SILICA_PH_RULE
-    chemistry = column.get('chemistry')
-    ph = mobile_phase.get(rule['ph_field'])
+    chemistry = column.get(rule.server_chemistry_field)
+    ph = mobile_phase.get(rule.ph_field)
     if (
-        chemistry not in rule['chemistries']
+        chemistry not in rule.chemistries
         or not is_finite_number(ph)
-        or ph <= rule['ph_max']
+        or ph <= rule.ph_max
     ):
         return []
     return [ValidationIssue(
-        mobile_prefix + (rule['ph_field'],),
+        mobile_prefix + (rule.ph_field,),
         format_message(
-            rule['message_key'],
+            rule.message_key,
             ph=ph,
             chemistry=chemistry,
-            threshold=rule['ph_max'],
+            threshold=rule.ph_max,
         ),
-        IssueCode.SILICA_PH_EXCEEDED,
+        rule.issue_code,
     )]
 
 
@@ -502,7 +597,7 @@ def validate_stored_metadata(
     column_config: Mapping[str, Any] | None = None,
     operation_config: Mapping[str, Any] | None = None,
     *,
-    available_columns: Any = _AVAILABLE_COLUMNS_NOT_PROVIDED,
+    available_columns: AvailableColumnsInput = _AVAILABLE_COLUMNS_NOT_PROVIDED,
 ) -> list[ValidationIssue]:
     """Validate present fields of stored run metadata.
 
@@ -609,43 +704,64 @@ def _build_engine_config(
     })
 
 
-def build_mobile_phase_config(data: Mapping[str, Any]):
-    """Build an engine MobilePhaseConfig using contract defaults."""
-    from .simulation.engine import MobilePhaseConfig
+class _EngineConfigSpec(NamedTuple):
+    """Table entry describing one contract-built engine config."""
 
-    return _build_engine_config(
-        data,
+    defaults: Mapping[str, Any]
+    validator: Callable[[Mapping[str, Any]], list[ValidationIssue]]
+    label: str
+    config_class_name: str
+
+
+_ENGINE_CONFIG_SPECS: dict[str, _EngineConfigSpec] = {
+    'mobile_phase': _EngineConfigSpec(
         defaults=MOBILE_PHASE_DEFAULTS,
         validator=validate_mobile_phase,
         label='mobile phase',
-        config_class=MobilePhaseConfig,
+        config_class_name='MobilePhaseConfig',
+    ),
+    'column': _EngineConfigSpec(
+        defaults=COLUMN_DEFAULTS,
+        validator=validate_column,
+        label='column',
+        config_class_name='ColumnConfig',
+    ),
+    'operation': _EngineConfigSpec(
+        defaults=OPERATION_DEFAULTS,
+        validator=validate_operation,
+        label='operation',
+        config_class_name='OperationConfig',
+    ),
+}
+
+
+def _build_named_engine_config(kind: str, data: Mapping[str, Any]) -> Any:
+    """Build an engine config lazily to avoid importing the engine on import."""
+    from .simulation import engine
+
+    spec = _ENGINE_CONFIG_SPECS[kind]
+    return _build_engine_config(
+        data,
+        defaults=spec.defaults,
+        validator=spec.validator,
+        label=spec.label,
+        config_class=getattr(engine, spec.config_class_name),
     )
+
+
+def build_mobile_phase_config(data: Mapping[str, Any]):
+    """Build an engine MobilePhaseConfig using contract defaults."""
+    return _build_named_engine_config('mobile_phase', data)
 
 
 def build_column_config(data: Mapping[str, Any]):
     """Build an engine ColumnConfig using contract defaults."""
-    from .simulation.engine import ColumnConfig
-
-    return _build_engine_config(
-        data,
-        defaults=COLUMN_DEFAULTS,
-        validator=validate_column,
-        label='column',
-        config_class=ColumnConfig,
-    )
+    return _build_named_engine_config('column', data)
 
 
 def build_operation_config(data: Mapping[str, Any]):
     """Build an engine OperationConfig using contract defaults."""
-    from .simulation.engine import OperationConfig
-
-    return _build_engine_config(
-        data,
-        defaults=OPERATION_DEFAULTS,
-        validator=validate_operation,
-        label='operation',
-        config_class=OperationConfig,
-    )
+    return _build_named_engine_config('operation', data)
 
 
 # --- Browser contract export ------------------------------------------------
@@ -703,12 +819,9 @@ def get_browser_contract() -> dict[str, Any]:
         },
         'rules': {
             'messages': dict(BROWSER_MESSAGE_TEMPLATES),
-            'ordering': dict(ORDERING_RULE),
-            'chemistry': dict(CHEMISTRY_RULE),
-            'silica_ph': {
-                **SILICA_PH_RULE,
-                'chemistries': list(SILICA_PH_RULE['chemistries']),
-            },
+            'ordering': ORDERING_RULE.as_browser_rule(),
+            'chemistry': CHEMISTRY_RULE.as_browser_rule(),
+            'silica_ph': SILICA_PH_RULE.as_browser_rule(),
         },
     }
 
@@ -721,6 +834,7 @@ __all__ = [
     'COLUMN_BOUNDS',
     'COLUMN_CHEMISTRIES',
     'COLUMN_DEFAULTS',
+    'ChemistryRule',
     'FieldPath',
     'INVALID_NUMBER_MESSAGE',
     'IssueCode',
@@ -730,23 +844,25 @@ __all__ = [
     'OPERATION_BOUNDS',
     'OPERATION_DEFAULTS',
     'ORDERING_RULE',
+    'OrderingRule',
     'PARAMETER_BOUNDS',
     'SILICA_COLUMN_CHEMISTRIES',
     'SILICA_PH_MAX',
     'SILICA_PH_RULE',
     'STANDARD_COLUMN_SIZES',
+    'SilicaPhRule',
     'UNSUPPORTED_COLUMN_CHEMISTRIES',
     'ValidationIssue',
     'build_column_config',
     'build_mobile_phase_config',
     'build_operation_config',
+    'coerce_available_columns',
     'collapsed_errors_from_issues',
     'errors_from_issues',
     'format_message',
     'get_browser_contract',
     'is_finite_number',
     'legacy_operation_message',
-    'normalize_available_columns',
     'validate_column',
     'validate_column_availability',
     'validate_column_chemistry',
