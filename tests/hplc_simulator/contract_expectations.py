@@ -7,7 +7,17 @@ modules, and can mutate one copy without affecting another.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
+
+from hplc_simulator import parameter_contract as contract
+
+
+def assert_contract_source_is_framework_free(test_case: Any) -> None:
+    """Assert the pure contract module names no Django or DRF dependency."""
+    source = Path(contract.__file__).read_text(encoding='utf-8')
+    test_case.assertNotIn('django', source)
+    test_case.assertNotIn('rest_framework', source)
 
 
 def expected_browser_contract() -> dict[str, Any]:
@@ -81,51 +91,21 @@ def expected_browser_contract() -> dict[str, Any]:
                 ),
             },
             'ordering': {
-                'kind': 'condition',
-                'conditions': [
-                    {
-                        'left_field': 'end_b',
-                        'operator': '<',
-                        'right_field': 'start_b',
-                        'numeric': True,
-                    },
-                ],
-                'error_field': 'end_b',
+                'start_field': 'start_b',
+                'end_field': 'end_b',
                 'message_key': 'end_b_before_start_b',
             },
             'chemistry': {
-                'kind': 'chemistry',
                 'field': 'column_chemistry',
-                'operator': 'not_in',
-                'whitelist_key': 'chemistries',
-                'availability_key': 'available_columns',
-                'error_field': 'column_chemistry',
                 'unsupported_message_key': 'unsupported_chemistry',
                 'unavailable_message_key': 'unavailable_chemistry',
-                'message_values': {'chemistry': 'column_chemistry'},
             },
             'silica_ph': {
-                'kind': 'condition',
-                'conditions': [
-                    {
-                        'left_field': 'column_chemistry',
-                        'operator': 'in',
-                        'right_value': ['C18', 'C8', 'C4'],
-                        'numeric': False,
-                    },
-                    {
-                        'left_field': 'ph',
-                        'operator': '>',
-                        'right_value': 7.5,
-                        'numeric': True,
-                    },
-                ],
-                'error_field': 'ph',
+                'chemistry_field': 'column_chemistry',
+                'ph_field': 'ph',
+                'chemistries': ['C18', 'C8', 'C4'],
+                'ph_max': 7.5,
                 'message_key': 'silica_ph_exceeded',
-                'message_values': {
-                    'ph': 'ph',
-                    'chemistry': 'column_chemistry',
-                },
             },
         },
     }

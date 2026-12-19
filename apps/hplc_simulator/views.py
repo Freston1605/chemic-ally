@@ -124,9 +124,7 @@ class SimulateView(APIView):
         serializer = SimulationRequestSerializer(
             data=request.data,
             context={
-                'available_columns': getattr(
-                    level, 'available_columns', None
-                ),
+                'available_columns': level.available_columns,
             },
         )
         if not serializer.is_valid():

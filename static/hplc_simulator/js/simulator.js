@@ -146,102 +146,71 @@ function formatContractMessage(template, values) {
     ));
 }
 
-const CONTRACT_RULE_OPERATORS = {
-    '<': (left, right) => left < right,
-    '>': (left, right) => left > right,
-    'in': (left, right) => right.includes(left),
-    'not_in': (left, right) => !right.includes(left),
-};
-
-function matchesContractOperator(operator, left, right) {
-    const matcher = CONTRACT_RULE_OPERATORS[operator];
-    return matcher ? matcher(left, right) : false;
-}
-
 function isFiniteNumber(value) {
     return typeof value === 'number' && Number.isFinite(value);
 }
 
-function matchesContractCondition(condition, params) {
-    const left = params[condition.left_field];
-    if (condition.numeric && !isFiniteNumber(left)) {
-        return false;
-    }
-    let right;
-    if (condition.right_field !== undefined && condition.right_field !== null) {
-        right = params[condition.right_field];
-        if (condition.numeric && !isFiniteNumber(right)) {
-            return false;
-        }
-    } else {
-        right = condition.right_value;
-    }
-    return matchesContractOperator(condition.operator, left, right);
-}
-
-function contractRuleMatches(rule, params) {
-    return (rule.conditions || []).every((condition) => (
-        matchesContractCondition(condition, params)
-    ));
-}
-
-function ruleErrorMessage(rule, messageKey, context) {
-    const { params, messages } = context;
-    const formatted = {};
-    for (const [name, source] of Object.entries(rule.message_values || {})) {
-        formatted[name] = params[source];
+function orderingRuleError(rule, params, messages) {
+    const start = params[rule.start_field];
+    const end = params[rule.end_field];
+    if (
+        !isFiniteNumber(start)
+        || !isFiniteNumber(end)
+        || end >= start
+    ) {
+        return {};
     }
     return {
-        [rule.error_field]: formatContractMessage(
-            messages[messageKey], formatted,
+        [rule.end_field]: formatContractMessage(
+            messages[rule.message_key], {},
         ),
     };
 }
 
-function conditionRuleError(rule, context) {
-    if (!contractRuleMatches(rule, context.params)) return {};
-    return ruleErrorMessage(rule, rule.message_key, context);
-}
-
-function chemistryRuleError(rule, context) {
-    const { params, lists } = context;
+function chemistryRuleError(rule, params, messages, supported, available) {
     const chemistry = params[rule.field];
-    if (
-        matchesContractOperator(
-            rule.operator, chemistry, lists[rule.whitelist_key],
-        )
-    ) {
-        return ruleErrorMessage(
-            rule, rule.unsupported_message_key, context,
-        );
+    if (!supported.includes(chemistry)) {
+        return {
+            [rule.field]: formatContractMessage(
+                messages[rule.unsupported_message_key],
+                { chemistry },
+            ),
+        };
     }
-    if (
-        matchesContractOperator(
-            rule.operator, chemistry, lists[rule.availability_key],
-        )
-    ) {
-        return ruleErrorMessage(
-            rule, rule.unavailable_message_key, context,
-        );
+    if (!available.includes(chemistry)) {
+        return {
+            [rule.field]: formatContractMessage(
+                messages[rule.unavailable_message_key],
+                { chemistry },
+            ),
+        };
     }
     return {};
 }
 
-const CONTRACT_RULE_HANDLERS = {
-    condition: conditionRuleError,
-    chemistry: chemistryRuleError,
-};
-
-function evaluateContractRule(rule, context) {
-    const handler = CONTRACT_RULE_HANDLERS[rule.kind];
-    return handler ? handler(rule, context) : {};
+function isSilicaPhAboveLimit(rule, params) {
+    const chemistry = params[rule.chemistry_field];
+    const ph = params[rule.ph_field];
+    return (
+        rule.chemistries.includes(chemistry)
+        && isFiniteNumber(ph)
+        && ph > rule.ph_max
+    );
 }
 
-function contractConditionValue(rule, field) {
-    const condition = (rule.conditions || []).find(
-        (candidate) => candidate.left_field === field,
-    );
-    return condition ? condition.right_value : undefined;
+function silicaPhRuleError(rule, params, messages) {
+    if (!isSilicaPhAboveLimit(rule, params)) {
+        return {};
+    }
+    return {
+        [rule.ph_field]: formatContractMessage(
+            messages[rule.message_key],
+            {
+                ph: params[rule.ph_field],
+                chemistry: params[rule.chemistry_field],
+            },
+        ),
+    };
 }
 
 function hplcSimulator() {
@@ -496,23 +465,18 @@ function hplcSimulator() {
                 validateBound(field, group, boundKey, label);
             }
 
-            const ruleContext = {
-                params: p,
-                messages,
-                lists: {
-                    chemistries: contract.chemistries,
-                    available_columns: this.availableColumns,
-                },
-            };
-            for (const rule of Object.values(rules)) {
-                if (!rule || typeof rule !== 'object' || !rule.kind) {
-                    continue;
-                }
-                Object.assign(
-                    errors,
-                    evaluateContractRule(rule, ruleContext),
-                );
-            }
+            Object.assign(
+                errors,
+                orderingRuleError(rules.ordering, p, messages),
+                chemistryRuleError(
+                    rules.chemistry,
+                    p,
+                    messages,
+                    contract.chemistries,
+                    this.availableColumns,
+                ),
+                silicaPhRuleError(rules.silica_ph, p, messages),
+            );
 
             if (p.particle_size_um < 2.0) {
                 const estPressure = this.estimatePressure();
@@ -753,17 +717,18 @@ function hplcSimulator() {
         },
 
         silicaPhWarningVisible() {
-            const rule = this.parameterContract.rules.silica_ph;
-            return contractRuleMatches(rule, this.params);
+            return isSilicaPhAboveLimit(
+                this.parameterContract.rules.silica_ph,
+                this.params,
+            );
         },
 
         silicaPhWarningText() {
             const { rules } = this.parameterContract;
             const rule = rules.silica_ph;
-            const threshold = contractConditionValue(rule, rule.error_field);
             return formatContractMessage(
                 rules.messages.silica_ph_warning,
-                { threshold },
+                { threshold: rule.ph_max },
             );
         },
 
