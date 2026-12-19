@@ -20,64 +20,36 @@ class TestColumnConfigSerializer(SimpleTestCase):
     """Test column chemistry validation."""
 
     def test_rejects_hilic(self):
-        data = {
-            'chemistry': 'HILIC',
-            'length_mm': 150,
-            'id_mm': 4.6,
-            'particle_size_um': 5.0,
-        }
+        data = factories.column_config_payload(chemistry='HILIC')
         serializer = ColumnConfigSerializer(data=data)
         assert not serializer.is_valid()
         assert 'non_field_errors' in serializer.errors
 
     def test_rejects_normal_phase(self):
-        data = {
-            'chemistry': 'NP',
-            'length_mm': 150,
-            'id_mm': 4.6,
-            'particle_size_um': 5.0,
-        }
+        data = factories.column_config_payload(chemistry='NP')
         serializer = ColumnConfigSerializer(data=data)
         assert not serializer.is_valid()
         assert 'non_field_errors' in serializer.errors
 
     def test_accepts_c18(self):
-        data = {
-            'chemistry': 'C18',
-            'length_mm': 150,
-            'id_mm': 4.6,
-            'particle_size_um': 5.0,
-        }
+        data = factories.column_config_payload()
         serializer = ColumnConfigSerializer(data=data)
         assert serializer.is_valid(), serializer.errors
 
     def test_accepts_phenyl(self):
-        data = {
-            'chemistry': 'Phenyl',
-            'length_mm': 150,
-            'id_mm': 4.6,
-            'particle_size_um': 5.0,
-        }
+        data = factories.column_config_payload(chemistry='Phenyl')
         serializer = ColumnConfigSerializer(data=data)
         assert serializer.is_valid(), serializer.errors
 
     def test_accepts_arbitrary_in_bounds_dimensions(self):
-        data = {
-            'chemistry': 'C18',
-            'length_mm': 137.5,
-            'id_mm': 2.7,
-            'particle_size_um': 3.4,
-        }
+        data = factories.column_config_payload(
+            length_mm=137.5, id_mm=2.7, particle_size_um=3.4,
+        )
         serializer = ColumnConfigSerializer(data=data)
         assert serializer.is_valid(), serializer.errors
 
     def test_rejects_out_of_bounds_dimension_with_bound_message(self):
-        data = {
-            'chemistry': 'C18',
-            'length_mm': 49,
-            'id_mm': 4.6,
-            'particle_size_um': 5.0,
-        }
+        data = factories.column_config_payload(length_mm=49)
         serializer = ColumnConfigSerializer(data=data)
         assert not serializer.is_valid()
         assert serializer.errors['length_mm'] == [
@@ -85,12 +57,7 @@ class TestColumnConfigSerializer(SimpleTestCase):
         ]
 
     def test_rejects_unknown_chemistry(self):
-        data = {
-            'chemistry': 'Unobtainium',
-            'length_mm': 150,
-            'id_mm': 4.6,
-            'particle_size_um': 5.0,
-        }
+        data = factories.column_config_payload(chemistry='Unobtainium')
         serializer = ColumnConfigSerializer(data=data)
         assert not serializer.is_valid()
         assert 'chemistry' in serializer.errors
@@ -99,13 +66,7 @@ class TestColumnConfigSerializer(SimpleTestCase):
         for field in ('length_mm', 'id_mm', 'particle_size_um'):
             for value in ('NaN', 'Infinity', '-Infinity'):
                 with self.subTest(field=field, value=value):
-                    data = {
-                        'chemistry': 'C18',
-                        'length_mm': 150,
-                        'id_mm': 4.6,
-                        'particle_size_um': 5.0,
-                    }
-                    data[field] = value
+                    data = factories.column_config_payload(**{field: value})
                     serializer = ColumnConfigSerializer(data=data)
                     assert not serializer.is_valid()
                     assert serializer.errors[field] == [
@@ -113,12 +74,7 @@ class TestColumnConfigSerializer(SimpleTestCase):
                     ]
 
     def test_context_available_columns_checks_chemistry_availability(self):
-        data = {
-            'chemistry': 'C8',
-            'length_mm': 150,
-            'id_mm': 4.6,
-            'particle_size_um': 5.0,
-        }
+        data = factories.column_config_payload(chemistry='C8')
         serializer = ColumnConfigSerializer(
             data=data,
             context={'available_columns': ['C18']},
@@ -137,13 +93,7 @@ class TestNonFiniteRequestParameters(SimpleTestCase):
     def test_mobile_phase_rejects_non_finite_values(self):
         for value in ['NaN', 'Infinity', '-Infinity']:
             with self.subTest(value=value):
-                data = {
-                    'start_b': value,
-                    'end_b': 95,
-                    'ramp_time': 20,
-                    'ph': 3.0,
-                    'buffer_concentration_mm': 10,
-                }
+                data = factories.mobile_phase_payload(start_b=value)
                 serializer = MobilePhaseSerializer(data=data)
                 assert not serializer.is_valid()
                 assert serializer.errors['start_b'] == [
@@ -153,11 +103,9 @@ class TestNonFiniteRequestParameters(SimpleTestCase):
     def test_operation_rejects_non_finite_values(self):
         for value in ['NaN', 'Infinity', '-Infinity']:
             with self.subTest(value=value):
-                data = {
-                    'flow_rate_ml_min': value,
-                    'temperature_c': 30,
-                    'injection_volume_ul': 10,
-                }
+                data = factories.operation_config_payload(
+                    flow_rate_ml_min=value,
+                )
                 serializer = OperationConfigSerializer(data=data)
                 assert not serializer.is_valid()
                 assert serializer.errors['flow_rate_ml_min'] == [
@@ -171,13 +119,19 @@ class TestSerializerErrorMapping(SimpleTestCase):
     def test_diverts_non_field_codes_and_maps_remaining_issues(self):
         issues = [
             contract.ValidationIssue(
-                ('start_b',), 'bad number', 'invalid_number'
+                ('start_b',),
+                'bad number',
+                contract.IssueCode.INVALID_NUMBER,
             ),
             contract.ValidationIssue(
-                ('end_b',), 'ordering', 'end_b_before_start_b'
+                ('end_b',),
+                'ordering',
+                contract.IssueCode.END_B_BEFORE_START_B,
             ),
             contract.ValidationIssue(
-                ('end_b',), 'also ordering', 'end_b_before_start_b'
+                ('end_b',),
+                'also ordering',
+                contract.IssueCode.END_B_BEFORE_START_B,
             ),
         ]
         assert serializer_errors(
@@ -191,10 +145,14 @@ class TestSerializerErrorMapping(SimpleTestCase):
     def test_without_non_field_codes_maps_every_issue_by_field(self):
         issues = [
             contract.ValidationIssue(
-                ('column', 'chemistry'), 'unsupported', 'unknown_chemistry'
+                ('column', 'chemistry'),
+                'unsupported',
+                contract.IssueCode.UNKNOWN_CHEMISTRY,
             ),
             contract.ValidationIssue(
-                ('column', 'length_mm'), 'too short', 'min_value'
+                ('column', 'length_mm'),
+                'too short',
+                contract.IssueCode.MIN_VALUE,
             ),
         ]
         assert serializer_errors(issues) == {
@@ -223,13 +181,7 @@ class TestBooleanRequestParameters(SimpleTestCase):
     def test_mobile_phase_rejects_booleans_for_numeric_fields(self):
         self._assert_rejected(
             MobilePhaseSerializer,
-            {
-                'start_b': 5,
-                'end_b': 95,
-                'ramp_time': 20,
-                'ph': 3.0,
-                'buffer_concentration_mm': 10,
-            },
+            factories.mobile_phase_payload(),
             (
                 'start_b',
                 'end_b',
@@ -242,24 +194,14 @@ class TestBooleanRequestParameters(SimpleTestCase):
     def test_column_config_rejects_booleans_for_numeric_fields(self):
         self._assert_rejected(
             ColumnConfigSerializer,
-            {
-                'chemistry': 'C18',
-                'length_mm': 150,
-                'id_mm': 4.6,
-                'particle_size_um': 5.0,
-            },
+            factories.column_config_payload(),
             ('length_mm', 'id_mm', 'particle_size_um'),
         )
 
     def test_operation_config_rejects_booleans_for_numeric_fields(self):
         self._assert_rejected(
             OperationConfigSerializer,
-            {
-                'flow_rate_ml_min': 1.0,
-                'temperature_c': 30,
-                'injection_volume_ul': 10,
-                'dwell_time_min': 1.0,
-            },
+            factories.operation_config_payload(dwell_time_min=1.0),
             (
                 'flow_rate_ml_min',
                 'temperature_c',
@@ -273,30 +215,18 @@ class TestOperationConfigSerializer(SimpleTestCase):
     """Test operation parameter validation."""
 
     def test_rejects_zero_flow_rate(self):
-        data = {
-            'flow_rate_ml_min': 0.0,
-            'temperature_c': 30,
-            'injection_volume_ul': 10,
-        }
+        data = factories.operation_config_payload(flow_rate_ml_min=0.0)
         serializer = OperationConfigSerializer(data=data)
         assert not serializer.is_valid()
         assert 'flow_rate_ml_min' in serializer.errors
 
     def test_rejects_negative_flow_rate(self):
-        data = {
-            'flow_rate_ml_min': -0.5,
-            'temperature_c': 30,
-            'injection_volume_ul': 10,
-        }
+        data = factories.operation_config_payload(flow_rate_ml_min=-0.5)
         serializer = OperationConfigSerializer(data=data)
         assert not serializer.is_valid()
 
     def test_accepts_minimum_flow_rate(self):
-        data = {
-            'flow_rate_ml_min': 0.1,
-            'temperature_c': 30,
-            'injection_volume_ul': 10,
-        }
+        data = factories.operation_config_payload(flow_rate_ml_min=0.1)
         serializer = OperationConfigSerializer(data=data)
         assert serializer.is_valid(), serializer.errors
 
@@ -307,32 +237,16 @@ class TestSimulationRequestSerializer(SimpleTestCase):
     def _valid_payload(self, **overrides):
         payload = {
             'level_id': 1,
-            'mobile_phase': {
-                'start_b': 5,
-                'end_b': 95,
-                'ramp_time': 20,
-                'ph': 3.0,
-                'buffer_concentration_mm': 10,
-            },
-            'column': {
-                'chemistry': 'C18',
-                'length_mm': 150,
-                'id_mm': 4.6,
-                'particle_size_um': 5.0,
-            },
-            'operation': {
-                'flow_rate_ml_min': 1.0,
-                'temperature_c': 30,
-                'injection_volume_ul': 10,
-            },
+            'mobile_phase': factories.mobile_phase_payload(),
+            'column': factories.column_config_payload(),
+            'operation': factories.operation_config_payload(),
         }
         payload.update(overrides)
         return payload
 
     def test_high_ph_on_silica_column_rejected(self):
         data = self._valid_payload(
-            mobile_phase={'start_b': 5, 'end_b': 95, 'ramp_time': 20,
-                          'ph': 8.0, 'buffer_concentration_mm': 10},
+            mobile_phase=factories.mobile_phase_payload(ph=8.0),
         )
         serializer = SimulationRequestSerializer(data=data)
         assert not serializer.is_valid()
@@ -347,8 +261,7 @@ class TestSimulationRequestSerializer(SimpleTestCase):
 
     def test_safe_ph_on_silica_accepted(self):
         data = self._valid_payload(
-            mobile_phase={'start_b': 5, 'end_b': 95, 'ramp_time': 20,
-                          'ph': 7.5, 'buffer_concentration_mm': 10},
+            mobile_phase=factories.mobile_phase_payload(ph=7.5),
         )
         serializer = SimulationRequestSerializer(data=data)
         assert serializer.is_valid(), serializer.errors
@@ -356,10 +269,8 @@ class TestSimulationRequestSerializer(SimpleTestCase):
     def test_high_ph_on_hilic_not_blocked_by_ph_check(self):
         """HILIC is rejected for chemistry, not pH."""
         data = self._valid_payload(
-            mobile_phase={'start_b': 5, 'end_b': 95, 'ramp_time': 20,
-                          'ph': 8.0, 'buffer_concentration_mm': 10},
-            column={'chemistry': 'HILIC', 'length_mm': 150,
-                    'id_mm': 4.6, 'particle_size_um': 5.0},
+            mobile_phase=factories.mobile_phase_payload(ph=8.0),
+            column=factories.column_config_payload(chemistry='HILIC'),
         )
         serializer = SimulationRequestSerializer(data=data)
         assert not serializer.is_valid()
@@ -367,8 +278,7 @@ class TestSimulationRequestSerializer(SimpleTestCase):
 
     def test_available_columns_context_propagates_to_column_serializer(self):
         data = self._valid_payload(
-            column={'chemistry': 'C8', 'length_mm': 150,
-                    'id_mm': 4.6, 'particle_size_um': 5.0},
+            column=factories.column_config_payload(chemistry='C8'),
         )
         serializer = SimulationRequestSerializer(
             data=data,
@@ -385,8 +295,7 @@ class TestSimulationRequestSerializer(SimpleTestCase):
 
     def test_available_columns_context_allows_listed_chemistry(self):
         data = self._valid_payload(
-            column={'chemistry': 'C8', 'length_mm': 150,
-                    'id_mm': 4.6, 'particle_size_um': 5.0},
+            column=factories.column_config_payload(chemistry='C8'),
         )
         serializer = SimulationRequestSerializer(
             data=data,
@@ -396,8 +305,7 @@ class TestSimulationRequestSerializer(SimpleTestCase):
 
     def test_absent_available_columns_context_skips_availability(self):
         data = self._valid_payload(
-            column={'chemistry': 'C8', 'length_mm': 150,
-                    'id_mm': 4.6, 'particle_size_um': 5.0},
+            column=factories.column_config_payload(chemistry='C8'),
         )
         serializer = SimulationRequestSerializer(data=data)
         assert serializer.is_valid(), serializer.errors
@@ -488,11 +396,7 @@ class TestUserScoreClean(TestCase):
 
     def test_valid_score_passes_clean(self):
         score = self._make_score(
-            operation_config={
-                'flow_rate_ml_min': 1.0,
-                'temperature_c': 30,
-                'injection_volume_ul': 10,
-            },
+            operation_config=factories.operation_config_payload(),
         )
         score.full_clean()
 
@@ -514,12 +418,9 @@ class TestUserScoreClean(TestCase):
 
     def test_arbitrary_in_bounds_column_dimensions_are_valid(self):
         score = self._make_score(
-            column_config={
-                'chemistry': 'C18',
-                'length_mm': 137.5,
-                'id_mm': 2.7,
-                'particle_size_um': 3.4,
-            },
+            column_config=factories.column_config_payload(
+                length_mm=137.5, id_mm=2.7, particle_size_um=3.4,
+            ),
         )
         score.full_clean()
 

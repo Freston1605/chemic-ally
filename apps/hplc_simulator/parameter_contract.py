@@ -19,6 +19,7 @@ It has no framework dependencies so it can be imported and tested on its own.
 from __future__ import annotations
 
 import math
+import operator as operator_module
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields
 from enum import StrEnum
@@ -191,20 +192,39 @@ def is_finite_number(value: Any) -> bool:
 ORDERING_RULE: Mapping[str, str] = MappingProxyType({
     'start_field': 'start_b',
     'end_field': 'end_b',
+    'operator': 'gte',
     'message_key': 'end_b_before_start_b',
 })
 CHEMISTRY_RULE: Mapping[str, str] = MappingProxyType({
     'field': 'column_chemistry',
+    'operator': 'in',
     'unsupported_message_key': 'unsupported_chemistry',
     'unavailable_message_key': 'unavailable_chemistry',
 })
 SILICA_PH_RULE: Mapping[str, Any] = MappingProxyType({
     'chemistry_field': 'column_chemistry',
     'ph_field': 'ph',
+    'chemistry_operator': 'in',
     'chemistries': SILICA_COLUMN_CHEMISTRIES,
+    'ph_operator': 'gt',
     'ph_max': SILICA_PH_MAX,
     'message_key': 'silica_ph_exceeded',
 })
+
+RULE_OPERATORS: dict[str, Callable[[Any, Any], bool]] = {
+    'gt': operator_module.gt,
+    'gte': operator_module.ge,
+    'in': lambda value, allowed: value in allowed,
+}
+
+
+def apply_rule_operator(
+    operator: str,
+    left: Any,
+    right: Any,
+) -> bool:
+    """Evaluate a declarative contract rule operator by its shared name."""
+    return RULE_OPERATORS[operator](left, right)
 
 
 # --- Canonical issues and validators ----------------------------------------
@@ -229,7 +249,7 @@ class ValidationIssue:
 
     path: FieldPath
     message: str
-    code: IssueCode | str
+    code: IssueCode
 
 
 def _bound_issue(
@@ -286,7 +306,7 @@ def validate_mobile_phase(
     if (
         is_finite_number(start_b)
         and is_finite_number(end_b)
-        and end_b < start_b
+        and not apply_rule_operator(rule['operator'], end_b, start_b)
     ):
         issues.append(ValidationIssue(
             prefix + (rule['end_field'],),
@@ -320,7 +340,11 @@ def validate_column_availability(
     chemistry is considered available for that Level.
     """
     rule = CHEMISTRY_RULE
-    if chemistry in normalize_available_columns(available_columns):
+    if apply_rule_operator(
+        rule['operator'],
+        chemistry,
+        normalize_available_columns(available_columns),
+    ):
         return []
     return [ValidationIssue(
         prefix + ('chemistry',),
@@ -355,7 +379,11 @@ def validate_column_chemistry(
             ),
             IssueCode.UNSUPPORTED_CHEMISTRY,
         )]
-    if chemistry not in COLUMN_CHEMISTRIES:
+    if not apply_rule_operator(
+        rule['operator'],
+        chemistry,
+        COLUMN_CHEMISTRIES,
+    ):
         return [ValidationIssue(
             path,
             format_message('unknown_chemistry', chemistry=chemistry),
@@ -407,9 +435,13 @@ def validate_silica_ph(
     chemistry = column.get('chemistry')
     ph = mobile_phase.get(rule['ph_field'])
     if (
-        chemistry not in rule['chemistries']
+        not apply_rule_operator(
+            rule['chemistry_operator'],
+            chemistry,
+            rule['chemistries'],
+        )
         or not is_finite_number(ph)
-        or ph <= rule['ph_max']
+        or not apply_rule_operator(rule['ph_operator'], ph, rule['ph_max'])
     ):
         return []
     return [ValidationIssue(
@@ -435,7 +467,7 @@ _BOUND_ISSUE_CODES = (IssueCode.MIN_VALUE, IssueCode.MAX_VALUE)
 
 def legacy_operation_message(
     field: str,
-    code: IssueCode | str,
+    code: IssueCode,
     value: Any,
 ) -> str | None:
     """Return the historical stored-metadata message when a rule applies.
@@ -650,6 +682,32 @@ def build_operation_config(data: Mapping[str, Any]):
 
 # --- Browser contract export ------------------------------------------------
 
+_COLUMN_BROWSER_FIELD_NAMES = {
+    'chemistry': 'column_chemistry',
+    'length_mm': 'column_length_mm',
+    'id_mm': 'column_id_mm',
+}
+
+
+def _browser_field_names(
+    defaults: Mapping[str, Any],
+    renames: Mapping[str, str] = MappingProxyType({}),
+) -> dict[str, str]:
+    return {
+        key: renames.get(key, key)
+        for key in defaults
+    }
+
+
+BROWSER_FIELD_NAMES: dict[str, dict[str, str]] = {
+    'mobile_phase': _browser_field_names(MOBILE_PHASE_DEFAULTS),
+    'column': _browser_field_names(
+        COLUMN_DEFAULTS,
+        _COLUMN_BROWSER_FIELD_NAMES,
+    ),
+    'operation': _browser_field_names(OPERATION_DEFAULTS),
+}
+
 
 def get_browser_contract() -> dict[str, Any]:
     """Return JSON-serializable parameter metadata for the browser."""
@@ -666,6 +724,10 @@ def get_browser_contract() -> dict[str, Any]:
             'mobile_phase': dict(MOBILE_PHASE_DEFAULTS),
             'column': dict(COLUMN_DEFAULTS),
             'operation': dict(OPERATION_DEFAULTS),
+        },
+        'field_names': {
+            group: dict(names)
+            for group, names in BROWSER_FIELD_NAMES.items()
         },
         'standard_column_sizes': {
             name: list(sizes)
@@ -684,6 +746,7 @@ def get_browser_contract() -> dict[str, Any]:
 
 
 __all__ = [
+    'BROWSER_FIELD_NAMES',
     'BROWSER_MESSAGE_TEMPLATES',
     'Bounds',
     'CHEMISTRY_RULE',
@@ -700,12 +763,14 @@ __all__ = [
     'OPERATION_DEFAULTS',
     'ORDERING_RULE',
     'PARAMETER_BOUNDS',
+    'RULE_OPERATORS',
     'SILICA_COLUMN_CHEMISTRIES',
     'SILICA_PH_MAX',
     'SILICA_PH_RULE',
     'STANDARD_COLUMN_SIZES',
     'UNSUPPORTED_COLUMN_CHEMISTRIES',
     'ValidationIssue',
+    'apply_rule_operator',
     'build_column_config',
     'build_mobile_phase_config',
     'build_operation_config',

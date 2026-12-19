@@ -89,7 +89,7 @@ function boundValidationSpecs(contract, dimensionFields, validationLabels = {}) 
         for (const boundKey of Object.keys(groupBounds)) {
             const field = group === 'column'
                 ? columnFieldsByContractKey[boundKey]
-                : boundKey;
+                : contract.field_names[group][boundKey];
             if (!field) continue;
             specs.push({
                 field,
@@ -103,33 +103,24 @@ function boundValidationSpecs(contract, dimensionFields, validationLabels = {}) 
 }
 
 function buildContractParams(contract, availableColumns) {
-    const defaults = contract.defaults;
-    const supportedColumns = contract.chemistries;
+    const { defaults, field_names: fieldNames } = contract;
     const usableColumns = filterSupportedColumns(
         availableColumns,
-        supportedColumns,
+        contract.chemistries,
     );
     const defaultChemistry = defaults.column.chemistry;
     const chemistry = usableColumns.includes(defaultChemistry)
         ? defaultChemistry
         : usableColumns[0] || defaultChemistry;
 
-    return {
-        is_gradient: defaults.mobile_phase.is_gradient,
-        start_b: defaults.mobile_phase.start_b,
-        end_b: defaults.mobile_phase.end_b,
-        ramp_time: defaults.mobile_phase.ramp_time,
-        ph: defaults.mobile_phase.ph,
-        buffer_concentration_mm: defaults.mobile_phase.buffer_concentration_mm,
-        column_chemistry: chemistry,
-        column_length_mm: defaults.column.length_mm,
-        column_id_mm: defaults.column.id_mm,
-        particle_size_um: defaults.column.particle_size_um,
-        flow_rate_ml_min: defaults.operation.flow_rate_ml_min,
-        temperature_c: defaults.operation.temperature_c,
-        injection_volume_ul: defaults.operation.injection_volume_ul,
-        dwell_time_min: defaults.operation.dwell_time_min,
-    };
+    const params = {};
+    for (const [group, groupDefaults] of Object.entries(defaults)) {
+        for (const [contractKey, value] of Object.entries(groupDefaults)) {
+            params[fieldNames[group][contractKey]] = value;
+        }
+    }
+    params[fieldNames.column.chemistry] = chemistry;
+    return params;
 }
 
 function parseFiniteNumber(rawValue) {
@@ -150,40 +141,56 @@ function isFiniteNumber(value) {
     return typeof value === 'number' && Number.isFinite(value);
 }
 
+const CONTRACT_RULE_OPERATORS = {
+    gt: (left, right) => left > right,
+    gte: (left, right) => left >= right,
+    in: (value, allowed) => Array.isArray(allowed) && allowed.includes(value),
+};
+
+function applyRuleOperator(operator, left, right) {
+    const evaluate = CONTRACT_RULE_OPERATORS[operator];
+    if (!evaluate) {
+        throw new Error(`Unknown contract rule operator: ${operator}`);
+    }
+    return evaluate(left, right);
+}
+
+function ruleError(field, messages, messageKey, values = {}) {
+    return {
+        [field]: formatContractMessage(messages[messageKey], values),
+    };
+}
+
 function orderingRuleError(rule, params, messages) {
     const start = params[rule.start_field];
     const end = params[rule.end_field];
     if (
         !isFiniteNumber(start)
         || !isFiniteNumber(end)
-        || end >= start
+        || applyRuleOperator(rule.operator, end, start)
     ) {
         return {};
     }
-    return {
-        [rule.end_field]: formatContractMessage(
-            messages[rule.message_key], {},
-        ),
-    };
+    return ruleError(rule.end_field, messages, rule.message_key);
 }
 
 function chemistryRuleError(rule, params, messages, supported, available) {
     const chemistry = params[rule.field];
-    if (!supported.includes(chemistry)) {
-        return {
-            [rule.field]: formatContractMessage(
-                messages[rule.unsupported_message_key],
-                { chemistry },
-            ),
-        };
+    if (!applyRuleOperator(rule.operator, chemistry, supported)) {
+        return ruleError(
+            rule.field,
+            messages,
+            rule.unsupported_message_key,
+            { chemistry },
+        );
     }
-    if (!available.includes(chemistry)) {
-        return {
-            [rule.field]: formatContractMessage(
-                messages[rule.unavailable_message_key],
-                { chemistry },
-            ),
-        };
+    if (!applyRuleOperator(rule.operator, chemistry, available)) {
+        return ruleError(
+            rule.field,
+            messages,
+            rule.unavailable_message_key,
+            { chemistry },
+        );
     }
     return {};
 }
@@ -192,9 +199,9 @@ function isSilicaPhAboveLimit(rule, params) {
     const chemistry = params[rule.chemistry_field];
     const ph = params[rule.ph_field];
     return (
-        rule.chemistries.includes(chemistry)
+        applyRuleOperator(rule.chemistry_operator, chemistry, rule.chemistries)
         && isFiniteNumber(ph)
-        && ph > rule.ph_max
+        && applyRuleOperator(rule.ph_operator, ph, rule.ph_max)
     );
 }
 
@@ -202,15 +209,10 @@ function silicaPhRuleError(rule, params, messages) {
     if (!isSilicaPhAboveLimit(rule, params)) {
         return {};
     }
-    return {
-        [rule.ph_field]: formatContractMessage(
-            messages[rule.message_key],
-            {
-                ph: params[rule.ph_field],
-                chemistry: params[rule.chemistry_field],
-            },
-        ),
-    };
+    return ruleError(rule.ph_field, messages, rule.message_key, {
+        ph: params[rule.ph_field],
+        chemistry: params[rule.chemistry_field],
+    });
 }
 
 function hplcSimulator() {
@@ -435,9 +437,6 @@ function hplcSimulator() {
             const rules = contract.rules;
             const messages = rules.messages;
 
-            const formatMessage = (key, values) =>
-                formatContractMessage(messages[key], values);
-
             const validateBound = (key, group, boundKey, label) => {
                 const { min, max } = bounds[group][boundKey];
                 const value = p[key];
@@ -446,11 +445,10 @@ function hplcSimulator() {
                     return;
                 }
                 if (value < min || value > max) {
-                    errors[key] = formatMessage('bound_range', {
-                        label,
-                        min,
-                        max,
-                    });
+                    errors[key] = formatContractMessage(
+                        messages.bound_range,
+                        { label, min, max },
+                    );
                 }
             };
 

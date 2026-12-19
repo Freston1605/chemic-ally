@@ -7,6 +7,7 @@ builders, and browser contract export data.
 """
 
 import math
+from typing import get_type_hints
 
 from django.test import SimpleTestCase
 
@@ -16,6 +17,7 @@ from hplc_simulator.simulation.engine import (
     MobilePhaseConfig,
     OperationConfig,
 )
+from tests.hplc_simulator import factories
 from tests.hplc_simulator.contract_expectations import (
     LEGACY_OPERATION_MESSAGE_CASES,
     assert_contract_source_is_framework_free,
@@ -101,6 +103,10 @@ class TestContractConstants(SimpleTestCase):
         assert callable(contract.collapsed_errors_from_issues)
         assert callable(contract.legacy_operation_message)
 
+    def test_validation_issue_code_annotation_is_issue_code(self):
+        hints = get_type_hints(contract.ValidationIssue)
+        assert hints['code'] is contract.IssueCode
+
 
 class TestEngineDefaultsMatchContract(SimpleTestCase):
     """Engine configuration dataclass defaults derive from the contract."""
@@ -163,15 +169,15 @@ class TestContractNumericChecks(SimpleTestCase):
         )
         assert issues[0].code == 'min_value'
         assert issues[0].code == contract.IssueCode.MIN_VALUE
+        assert isinstance(issues[0].code, contract.IssueCode)
 
     def test_accepts_arbitrary_in_bounds_column_dimensions(self):
         issues = contract.validate_column(
-            {
-                'chemistry': 'C18',
-                'length_mm': 137.5,
-                'id_mm': 2.7,
-                'particle_size_um': 3.4,
-            }
+            factories.column_config_payload(
+                length_mm=137.5,
+                id_mm=2.7,
+                particle_size_um=3.4,
+            )
         )
         assert issues == []
 
@@ -179,7 +185,7 @@ class TestContractNumericChecks(SimpleTestCase):
         for value in ['NaN', 'Infinity', '-Infinity']:
             with self.subTest(value=value):
                 issues = contract.validate_column(
-                    {'chemistry': 'C18', 'length_mm': value}
+                    factories.column_config_payload(length_mm=value)
                 )
                 assert [issue.path for issue in issues] == [
                     ('column', 'length_mm'),
@@ -188,21 +194,21 @@ class TestContractNumericChecks(SimpleTestCase):
 
     def test_column_bounds_inclusive(self):
         issues = contract.validate_column(
-            {
-                'chemistry': 'Phenyl',
-                'length_mm': 50,
-                'id_mm': 4.6,
-                'particle_size_um': 1.8,
-            }
+            factories.column_config_payload(
+                chemistry='Phenyl',
+                length_mm=50,
+                id_mm=4.6,
+                particle_size_um=1.8,
+            )
         )
         assert issues == []
         issues = contract.validate_column(
-            {
-                'chemistry': 'Phenyl',
-                'length_mm': 250,
-                'id_mm': 2.1,
-                'particle_size_um': 5.0,
-            }
+            factories.column_config_payload(
+                chemistry='Phenyl',
+                length_mm=250,
+                id_mm=2.1,
+                particle_size_um=5.0,
+            )
         )
         assert issues == []
 
@@ -345,18 +351,11 @@ class TestContractCrossFieldRules(SimpleTestCase):
 
     def test_full_validation_reports_nested_paths(self):
         issues = contract.validate_stored_metadata(
-            mobile_phase={
-                'start_b': 5, 'end_b': 95, 'ramp_time': 20,
-                'ph': 8.0, 'buffer_concentration_mm': 10,
-            },
-            column_config={
-                'chemistry': 'C18', 'length_mm': 150,
-                'id_mm': 4.6, 'particle_size_um': 5.0,
-            },
-            operation_config={
-                'flow_rate_ml_min': 1.0, 'temperature_c': 30,
-                'injection_volume_ul': 10, 'dwell_time_min': 1.0,
-            },
+            mobile_phase=factories.mobile_phase_payload(ph=8.0),
+            column_config=factories.column_config_payload(),
+            operation_config=factories.operation_config_payload(
+                dwell_time_min=1.0,
+            ),
             available_columns=['C18'],
         )
         assert [issue.path for issue in issues] == [
@@ -377,19 +376,18 @@ class TestContractStoredMetadata(SimpleTestCase):
 
     def test_full_valid_metadata_is_valid(self):
         issues = contract.validate_stored_metadata(
-            mobile_phase={
-                'start_b': 5, 'end_b': 95, 'ramp_time': 20,
-                'ph': 3.0, 'buffer_concentration_mm': 25,
-                'is_gradient': True,
-            },
-            column_config={
-                'chemistry': 'C18', 'length_mm': 137.5,
-                'id_mm': 2.7, 'particle_size_um': 3.4,
-            },
-            operation_config={
-                'flow_rate_ml_min': 1.0, 'temperature_c': 30,
-                'injection_volume_ul': 10, 'dwell_time_min': 1.0,
-            },
+            mobile_phase=factories.mobile_phase_payload(
+                buffer_concentration_mm=25,
+                is_gradient=True,
+            ),
+            column_config=factories.column_config_payload(
+                length_mm=137.5,
+                id_mm=2.7,
+                particle_size_um=3.4,
+            ),
+            operation_config=factories.operation_config_payload(
+                dwell_time_min=1.0,
+            ),
             available_columns=['C18'],
         )
         assert issues == []
@@ -445,16 +443,16 @@ class TestContractStoredMetadata(SimpleTestCase):
 
     def test_legacy_bound_messages_derive_from_contract_bounds(self):
         assert contract.legacy_operation_message(
-            'temperature_c', 'min_value', 10
+            'temperature_c', contract.IssueCode.MIN_VALUE, 10
         ) == 'Temperature must be 20-80 C'
         assert contract.legacy_operation_message(
-            'temperature_c', 'max_value', 90
+            'temperature_c', contract.IssueCode.MAX_VALUE, 90
         ) == 'Temperature must be 20-80 C'
         assert contract.legacy_operation_message(
-            'injection_volume_ul', 'min_value', 0.5
+            'injection_volume_ul', contract.IssueCode.MIN_VALUE, 0.5
         ) == 'Injection volume must be 1-100 uL'
         assert contract.legacy_operation_message(
-            'injection_volume_ul', 'max_value', 101
+            'injection_volume_ul', contract.IssueCode.MAX_VALUE, 101
         ) == 'Injection volume must be 1-100 uL'
 
     def test_new_operation_bound_checks_retained(self):
@@ -511,11 +509,16 @@ class TestContractEngineBuilders(SimpleTestCase):
     """Builders construct the engine dataclasses from validated values."""
 
     def test_builds_mobile_phase_config(self):
-        config = contract.build_mobile_phase_config({
-            'start_b': 10, 'end_b': 80, 'ramp_time': 15,
-            'ph': 3.2, 'buffer_concentration_mm': 20,
-            'is_gradient': False,
-        })
+        config = contract.build_mobile_phase_config(
+            factories.mobile_phase_payload(
+                start_b=10,
+                end_b=80,
+                ramp_time=15,
+                ph=3.2,
+                buffer_concentration_mm=20,
+                is_gradient=False,
+            )
+        )
         assert config.start_b == 10
         assert config.end_b == 80
         assert config.ramp_time == 15
@@ -533,10 +536,14 @@ class TestContractEngineBuilders(SimpleTestCase):
         assert config.is_gradient is True
 
     def test_builds_column_config(self):
-        config = contract.build_column_config({
-            'chemistry': 'C8', 'length_mm': 137.5,
-            'id_mm': 2.7, 'particle_size_um': 3.4,
-        })
+        config = contract.build_column_config(
+            factories.column_config_payload(
+                chemistry='C8',
+                length_mm=137.5,
+                id_mm=2.7,
+                particle_size_um=3.4,
+            )
+        )
         assert config.chemistry == 'C8'
         assert config.length_mm == 137.5
         assert config.id_mm == 2.7
@@ -550,10 +557,14 @@ class TestContractEngineBuilders(SimpleTestCase):
         assert config.particle_size_um == 5.0
 
     def test_builds_operation_config(self):
-        config = contract.build_operation_config({
-            'flow_rate_ml_min': 2.0, 'temperature_c': 40,
-            'injection_volume_ul': 20, 'dwell_time_min': 2.5,
-        })
+        config = contract.build_operation_config(
+            factories.operation_config_payload(
+                flow_rate_ml_min=2.0,
+                temperature_c=40,
+                injection_volume_ul=20,
+                dwell_time_min=2.5,
+            )
+        )
         assert config.flow_rate_ml_min == 2.0
         assert config.temperature_c == 40
         assert config.injection_volume_ul == 20
@@ -619,6 +630,17 @@ class TestContractBrowserExport(SimpleTestCase):
         assert not hasattr(contract, 'PressureWarningRule')
         assert not hasattr(contract, 'PRESSURE_WARNING_RULE')
 
+    def test_browser_field_names_cover_every_default_parameter(self):
+        data = contract.get_browser_contract()
+        assert set(data['field_names']) == set(data['defaults'])
+        for group, defaults in data['defaults'].items():
+            with self.subTest(group=group):
+                assert set(data['field_names'][group]) == set(defaults)
+                assert all(
+                    isinstance(name, str) and name
+                    for name in data['field_names'][group].values()
+                )
+
     def test_browser_contract_is_json_serializable_and_isolated(self):
         import json
 
@@ -628,6 +650,7 @@ class TestContractBrowserExport(SimpleTestCase):
         first['chemistries'].append('NP')
         first['standard_column_sizes']['length_mm'].append(999)
         first['rules']['silica_ph']['chemistries'].append('Phenyl')
+        first['field_names']['column']['length_mm'] = 'mutated'
         assert second['chemistries'] == ['C18', 'C8', 'C4', 'Phenyl']
         assert second['standard_column_sizes']['length_mm'] == [
             50, 100, 150, 250,
@@ -636,6 +659,7 @@ class TestContractBrowserExport(SimpleTestCase):
             second['rules']['silica_ph']['chemistries']
             == ['C18', 'C8', 'C4']
         )
+        assert second['field_names']['column']['length_mm'] == 'column_length_mm'
 
 
 

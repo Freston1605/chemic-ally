@@ -20,16 +20,24 @@ class TestContractErrorMapping(SimpleTestCase):
     def test_errors_from_issues_nests_and_accumulates_messages(self):
         issues = [
             ValidationIssue(
-                ('column', 'length_mm'), 'too short', 'min_value'
+                ('column', 'length_mm'),
+                'too short',
+                contract.IssueCode.MIN_VALUE,
             ),
             ValidationIssue(
-                ('column', 'length_mm'), 'too long', 'max_value'
+                ('column', 'length_mm'),
+                'too long',
+                contract.IssueCode.MAX_VALUE,
             ),
             ValidationIssue(
-                ('column', 'chemistry'), 'bad chemistry', 'unknown_chemistry'
+                ('column', 'chemistry'),
+                'bad chemistry',
+                contract.IssueCode.UNKNOWN_CHEMISTRY,
             ),
             ValidationIssue(
-                ('mobile_phase', 'ph'), 'unsafe pH', 'silica_ph_exceeded'
+                ('mobile_phase', 'ph'),
+                'unsafe pH',
+                contract.IssueCode.SILICA_PH_EXCEEDED,
             ),
         ]
         assert contract.errors_from_issues(issues) == {
@@ -42,7 +50,9 @@ class TestContractErrorMapping(SimpleTestCase):
 
     def test_errors_from_issues_empty_and_top_level_paths(self):
         assert contract.errors_from_issues([]) == {}
-        issue = ValidationIssue(('field',), 'bad', 'unknown')
+        issue = ValidationIssue(
+            ('field',), 'bad', contract.IssueCode.INVALID_METADATA
+        )
         assert contract.errors_from_issues([issue]) == {
             'field': ['bad'],
         }
@@ -52,7 +62,7 @@ class TestContractErrorMapping(SimpleTestCase):
             ValidationIssue(
                 ('mobile_phase', 'ph'),
                 'pH 8.0 exceeds safe range for C18 silica columns (max ~7.5)',
-                'silica_ph_exceeded',
+                contract.IssueCode.SILICA_PH_EXCEEDED,
             ),
         ]
         assert contract.errors_from_issues(
@@ -69,16 +79,24 @@ class TestContractErrorMapping(SimpleTestCase):
     def test_collapsed_errors_from_issues_joins_by_top_level_field(self):
         issues = [
             ValidationIssue(
-                ('column', 'length_mm'), 'too short', 'min_value'
+                ('column', 'length_mm'),
+                'too short',
+                contract.IssueCode.MIN_VALUE,
             ),
             ValidationIssue(
-                ('column', 'id_mm'), 'too narrow', 'min_value'
+                ('column', 'id_mm'),
+                'too narrow',
+                contract.IssueCode.MIN_VALUE,
             ),
             ValidationIssue(
-                ('column', 'length_mm'), 'too long', 'max_value'
+                ('column', 'length_mm'),
+                'too long',
+                contract.IssueCode.MAX_VALUE,
             ),
             ValidationIssue(
-                ('mobile_phase', 'ph'), 'unsafe pH', 'silica_ph_exceeded'
+                ('mobile_phase', 'ph'),
+                'unsafe pH',
+                contract.IssueCode.SILICA_PH_EXCEEDED,
             ),
         ]
         assert contract.collapsed_errors_from_issues(issues) == {
@@ -88,7 +106,9 @@ class TestContractErrorMapping(SimpleTestCase):
 
     def test_collapsed_errors_from_issues_empty_and_top_level(self):
         assert contract.collapsed_errors_from_issues([]) == {}
-        issue = ValidationIssue(('field',), 'bad', 'unknown')
+        issue = ValidationIssue(
+            ('field',), 'bad', contract.IssueCode.INVALID_METADATA
+        )
         assert contract.collapsed_errors_from_issues([issue]) == {
             'field': 'bad',
         }
