@@ -5,15 +5,12 @@ __pycache__/
 *.pyc
 .pytest_cache/
 db.sqlite3
+staticfiles/
 django.log
 .env
 .env.example
 OPS_PLAYBOOK.md
 AGENTS.md
-.ebextensions/
-.elasticbeanstalk/
-.platform/
 .github/
 Dockerfile
 .dockerignore
-template.yaml

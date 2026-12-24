@@ -1,3 +1,5 @@
+const PARTICLE_SIZE_WARNING_THRESHOLD_UM = 2.0;
+
 function levelIndex() {
     return {
         levels: [],
@@ -26,31 +28,218 @@ function levelIndex() {
     };
 }
 
-function hplcSimulator() {
+function loadBrowserContract() {
+    const element = document.getElementById('hplc-parameter-contract');
+    if (!element) {
+        throw new Error('Missing browser parameter contract');
+    }
+    return JSON.parse(element.textContent);
+}
+
+function filterSupportedColumns(columns, supportedColumns) {
+    return columns.filter((col) => supportedColumns.includes(col));
+}
+
+function loadDimensionFields() {
+    const fields = {};
+    document.querySelectorAll('[data-dimension-field]').forEach((element) => {
+        const field = element.dataset.dimensionField;
+        const contractKey = element.dataset.contractKey;
+        if (!field || !contractKey) return;
+        const mapping = fields[field] || {
+            contractKey,
+            sliderId: null,
+            numberId: null,
+        };
+        mapping.contractKey = contractKey;
+        if (element.type === 'range') {
+            mapping.sliderId = element.id;
+        } else if (element.type === 'number') {
+            mapping.numberId = element.id;
+        }
+        fields[field] = mapping;
+    });
+    return fields;
+}
+
+function collectValidationLabels(root, labels) {
+    root.querySelectorAll('label[data-validation-field]').forEach((label) => {
+        const field = label.dataset.validationField;
+        const text = label.textContent.trim();
+        if (field && text) {
+            labels[field] = text;
+        }
+    });
+    root.querySelectorAll('template').forEach((template) => {
+        collectValidationLabels(template.content, labels);
+    });
+}
+
+function loadValidationLabels() {
+    const labels = {};
+    collectValidationLabels(document, labels);
+    return labels;
+}
+
+function boundValidationSpecs(contract, dimensionFields, validationLabels = {}) {
+    const columnFieldsByContractKey = {};
+    for (const [field, mapping] of Object.entries(dimensionFields)) {
+        columnFieldsByContractKey[mapping.contractKey] = field;
+    }
+    const specs = [];
+    for (const [group, groupBounds] of Object.entries(contract.bounds)) {
+        for (const boundKey of Object.keys(groupBounds)) {
+            const field = group === 'column'
+                ? columnFieldsByContractKey[boundKey]
+                : contract.field_names[group][boundKey];
+            if (!field) continue;
+            specs.push({
+                field,
+                group,
+                boundKey,
+                label: validationLabels[field] || field,
+            });
+        }
+    }
+    return specs;
+}
+
+function buildContractParams(contract, availableColumns) {
+    const { defaults, field_names: fieldNames } = contract;
+    const usableColumns = filterSupportedColumns(
+        availableColumns,
+        contract.chemistries,
+    );
+    const defaultChemistry = defaults.column.chemistry;
+    const chemistry = usableColumns.includes(defaultChemistry)
+        ? defaultChemistry
+        : usableColumns[0] || defaultChemistry;
+
+    const params = {};
+    for (const [group, groupDefaults] of Object.entries(defaults)) {
+        for (const [contractKey, value] of Object.entries(groupDefaults)) {
+            params[fieldNames[group][contractKey]] = value;
+        }
+    }
+    params[fieldNames.column.chemistry] = chemistry;
+    return params;
+}
+
+function parseFiniteNumber(rawValue) {
+    if (rawValue === '') return null;
+    const numeric = Number(rawValue);
+    return isFiniteNumber(numeric) ? numeric : null;
+}
+
+function formatContractMessage(template, values) {
+    return template.replace(/\{(\w+)\}/g, (match, key) => (
+        Object.prototype.hasOwnProperty.call(values, key)
+            ? String(values[key])
+            : match
+    ));
+}
+
+function isFiniteNumber(value) {
+    return typeof value === 'number' && Number.isFinite(value);
+}
+
+function ruleError(rule, messages, fieldKey, messageKeyField, values = {}) {
     return {
+        [rule[fieldKey]]: formatContractMessage(
+            messages[rule[messageKeyField]],
+            values,
+        ),
+    };
+}
+
+// Browser rule evaluation mirrors the server rules in
+// apps/hplc_simulator/parameter_contract.py; keep both sides in lockstep.
+// Field names and message keys are resolved from the exported rule metadata
+// so browser errors stay aligned with the server contract.
+function orderingRuleError(rule, params, messages) {
+    const start = params[rule.start_field];
+    const end = params[rule.end_field];
+    if (
+        !isFiniteNumber(start)
+        || !isFiniteNumber(end)
+        || end >= start
+    ) {
+        return {};
+    }
+    return ruleError(rule, messages, 'end_field', 'message_key');
+}
+
+function chemistryRuleError(rule, params, messages, supported, available) {
+    const chemistry = params[rule.field];
+    const isSupported = Array.isArray(supported) && supported.includes(chemistry);
+    if (!isSupported) {
+        return ruleError(
+            rule,
+            messages,
+            'field',
+            'unsupported_message_key',
+            { chemistry },
+        );
+    }
+    const isAvailable = Array.isArray(available) && available.includes(chemistry);
+    if (!isAvailable) {
+        return ruleError(
+            rule,
+            messages,
+            'field',
+            'unavailable_message_key',
+            { chemistry },
+        );
+    }
+    return {};
+}
+
+function isSilicaPhAboveLimit(rule, params) {
+    const chemistry = params[rule.chemistry_field];
+    const ph = params[rule.ph_field];
+    return (
+        Array.isArray(rule.chemistries)
+        && rule.chemistries.includes(chemistry)
+        && isFiniteNumber(ph)
+        && ph > rule.ph_max
+    );
+}
+
+function silicaPhRuleError(rule, params, messages) {
+    if (!isSilicaPhAboveLimit(rule, params)) {
+        return {};
+    }
+    return ruleError(rule, messages, 'ph_field', 'message_key', {
+        ph: params[rule.ph_field],
+        chemistry: params[rule.chemistry_field],
+    });
+}
+
+function hplcSimulator() {
+    const parameterContract = loadBrowserContract();
+    const dimensionFields = loadDimensionFields();
+    const validationLabels = loadValidationLabels();
+    return {
+        parameterContract,
         level: {},
-        availableColumns: ['C18', 'C8'],
+        availableColumns: parameterContract.chemistries.slice(),
+        snapToStandard: true,
+        dimensionFields,
+        boundValidationSpecs: boundValidationSpecs(
+            parameterContract,
+            dimensionFields,
+            validationLabels,
+        ),
         openSections: {
             column: true,
             mobilePhase: false,
             operation: false,
             advanced: false,
         },
-        params: {
-            is_gradient: true,
-            start_b: 5,
-            end_b: 95,
-            ramp_time: 20,
-            ph: 3.0,
-            column_chemistry: 'C18',
-            column_length_mm: 150,
-            column_id_mm: 4.6,
-            particle_size_um: 5.0,
-            flow_rate_ml_min: 1.0,
-            temperature_c: 30,
-            injection_volume_ul: 10,
-            dwell_time_min: 1.0,
-        },
+        params: buildContractParams(
+            parameterContract,
+            parameterContract.chemistries,
+        ),
         running: false,
         results: {
             chromatogram: { time: [], signal: [] },
@@ -76,12 +265,19 @@ function hplcSimulator() {
             try {
                 const response = await fetch(`/hplc/api/levels/${slug}/`);
                 this.level = await response.json();
-                this.availableColumns = this.level.constraints.available_columns;
+                const levelColumns =
+                    this.level.constraints.available_columns || [];
+                const supported = this.parameterContract.chemistries;
+                this.availableColumns = filterSupportedColumns(
+                    levelColumns,
+                    supported,
+                );
 
                 this.level.max_pressure_bar =
                     this.level.constraints.max_pressure_bar;
 
                 if (
+                    this.availableColumns.length > 0 &&
                     !this.availableColumns.includes(
                         this.params.column_chemistry,
                     )
@@ -94,36 +290,145 @@ function hplcSimulator() {
         },
 
         resetParams() {
-            this.params = {
-                is_gradient: true,
-                start_b: 5,
-                end_b: 95,
-                ramp_time: 20,
-                ph: 3.0,
-                column_chemistry: this.availableColumns[0],
-                column_length_mm: 150,
-                column_id_mm: 4.6,
-                particle_size_um: 5.0,
-                flow_rate_ml_min: 1.0,
-                temperature_c: 30,
-                injection_volume_ul: 10,
-                dwell_time_min: 1.0,
-            };
+            this.params = buildContractParams(
+                this.parameterContract,
+                this.availableColumns,
+            );
+            this.snapToStandard = true;
             this.errorMessage = '';
             this.fieldErrors = {};
+            const checkbox = document.getElementById('snap-column-sizes');
+            if (checkbox) {
+                checkbox.checked = true;
+            }
+            this.snapAllDimensions();
         },
 
         toggleAccordion(section) {
             this.openSections[section] = !this.openSections[section];
         },
 
-        updateSliderFill(event) {
-            const el = event.target;
+        updateSliderFill(source) {
+            const el = source && source.target ? source.target : source;
+            if (!el) return;
             const min = parseFloat(el.min) || 0;
             const max = parseFloat(el.max) || 100;
             const val = parseFloat(el.value);
-            const pct = ((val - min) / (max - min)) * 100;
+            const range = max - min;
+            const pct = range ? ((val - min) / range) * 100 : 0;
             el.style.setProperty('--fill', pct + '%');
+        },
+
+        snapDimension(field, rawValue) {
+            const numeric = Number(rawValue);
+            if (!Number.isFinite(numeric)) return rawValue;
+            const mapping = this.dimensionFields[field];
+            const sizes =
+                this.parameterContract.standard_column_sizes[
+                    mapping.contractKey
+                ];
+            if (!Array.isArray(sizes) || sizes.length === 0) return numeric;
+            let nearest = sizes[0];
+            for (const size of sizes) {
+                if (
+                    Math.abs(size - numeric) < Math.abs(nearest - numeric)
+                ) {
+                    nearest = size;
+                }
+            }
+            return nearest;
+        },
+
+        getDimensionElements(field) {
+            const mapping = this.dimensionFields[field];
+            if (!mapping) return null;
+            return {
+                slider: document.getElementById(mapping.sliderId),
+                number: document.getElementById(mapping.numberId),
+            };
+        },
+
+        setDimensionSlider(field, controls, value, clamp = false) {
+            if (
+                !controls.slider ||
+                typeof value !== 'number' ||
+                !Number.isFinite(value)
+            ) {
+                return;
+            }
+            const nextValue = clamp
+                ? this.clampToColumnBounds(field, value)
+                : value;
+            controls.slider.value = String(nextValue);
+            this.updateSliderFill(controls.slider);
+        },
+
+        applyDimensionValue(field, value) {
+            const controls = this.getDimensionElements(field);
+            if (!controls) return;
+            this.params[field] = value;
+            this.setDimensionSlider(field, controls, value);
+            if (controls.number && value !== undefined) {
+                controls.number.value =
+                    typeof value === 'number' ? String(value) : value;
+            }
+        },
+
+        commitDimensionValue(field, value) {
+            const committed = this.snapToStandard
+                ? this.snapDimension(field, value)
+                : value;
+            this.applyDimensionValue(field, committed);
+        },
+
+        onDimensionSlider(field, event) {
+            const raw = parseFloat(event.target.value);
+            if (!Number.isFinite(raw)) return;
+            this.commitDimensionValue(field, raw);
+        },
+
+        clampToColumnBounds(field, value) {
+            const mapping = this.dimensionFields[field];
+            const bounds = this.parameterContract.bounds.column[
+                mapping.contractKey
+            ];
+            return Math.min(bounds.max, Math.max(bounds.min, value));
+        },
+
+        syncDimensionSlider(field, event) {
+            const controls = this.getDimensionElements(field);
+            if (!controls || !controls.slider) return;
+            const raw =
+                event && event.target ? event.target.value : this.params[field];
+            const numeric = parseFiniteNumber(raw);
+            if (numeric === null) return;
+            this.setDimensionSlider(field, controls, numeric, true);
+        },
+
+        onDimensionNumberCommit(field, event) {
+            const rawValue = event.target.value;
+            const numeric = parseFiniteNumber(rawValue);
+            if (numeric === null) {
+                this.params[field] = rawValue;
+                return;
+            }
+            this.commitDimensionValue(field, numeric);
+        },
+
+        snapAllDimensions() {
+            Object.keys(this.dimensionFields).forEach((field) => {
+                let value = this.params[field];
+                if (typeof value === 'number' && Number.isFinite(value)) {
+                    value = this.snapDimension(field, value);
+                }
+                this.applyDimensionValue(field, value);
+            });
+        },
+
+        onSnapToggle(event) {
+            this.snapToStandard = Boolean(event.target.checked);
+            if (!this.snapToStandard) return;
+            this.snapAllDimensions();
         },
 
         estimatePressure() {
@@ -140,26 +445,52 @@ function hplcSimulator() {
         validateParams() {
             const errors = {};
             const p = this.params;
+            const contract = this.parameterContract;
+            const bounds = contract.bounds;
+            const rules = contract.rules;
+            const messages = rules.messages;
 
-            if (p.start_b < 0 || p.start_b > 100) errors.start_b = 'Must be 0-100%';
-            if (p.end_b < 0 || p.end_b > 100) errors.end_b = 'Must be 0-100%';
-            if (p.end_b < p.start_b) errors.end_b = 'End B% must be >= Start B%';
-            if (p.ramp_time <= 0) errors.ramp_time = 'Must be positive';
-            if (p.ph < 2.0 || p.ph > 8.0) errors.ph = 'Must be 2.0-8.0';
-            if (p.flow_rate_ml_min <= 0) errors.flow_rate_ml_min = 'Must be > 0';
-            if (p.temperature_c < 20 || p.temperature_c > 80) errors.temperature_c = 'Must be 20-80 C';
-            if (p.injection_volume_ul < 1 || p.injection_volume_ul > 100) errors.injection_volume_ul = 'Must be 1-100 uL';
-            if (p.dwell_time_min < 0.1 || p.dwell_time_min > 10.0) errors.dwell_time_min = 'Must be 0.1-10.0 min';
+            const validateBound = (key, group, boundKey, label) => {
+                const { min, max } = bounds[group][boundKey];
+                const value = p[key];
+                if (!isFiniteNumber(value)) {
+                    errors[key] = messages.invalid_number;
+                    return;
+                }
+                if (value < min || value > max) {
+                    errors[key] = formatContractMessage(
+                        messages.bound_range,
+                        { label, min, max },
+                    );
+                }
+            };
 
-            if (['C18', 'C8', 'C4'].includes(p.column_chemistry) && p.ph > 7.5) {
-                errors.ph = 'pH ' + p.ph + ' may damage ' + p.column_chemistry + ' silica columns';
+            for (const { field, group, boundKey, label } of (
+                this.boundValidationSpecs
+            )) {
+                validateBound(field, group, boundKey, label);
             }
 
-            if (p.particle_size_um < 2.0) {
+            Object.assign(
+                errors,
+                orderingRuleError(rules.ordering, p, messages),
+                chemistryRuleError(
+                    rules.chemistry,
+                    p,
+                    messages,
+                    contract.chemistries,
+                    this.availableColumns,
+                ),
+                silicaPhRuleError(rules.silica_ph, p, messages),
+            );
+
+            if (p.particle_size_um < PARTICLE_SIZE_WARNING_THRESHOLD_UM) {
                 const estPressure = this.estimatePressure();
                 const limit = this.level.max_pressure_bar || 400;
                 if (estPressure > limit) {
-                    errors.pressure_warning = 'Estimated pressure ' + estPressure.toFixed(0) + ' bar exceeds ' + limit + ' bar limit';
+                    errors.pressure_warning = 'Estimated pressure '
+                        + estPressure.toFixed(0) + ' bar exceeds '
+                        + limit + ' bar limit';
                 }
             }
 
@@ -186,7 +517,9 @@ function hplcSimulator() {
                     end_b: parseFloat(this.params.end_b),
                     ramp_time: parseFloat(this.params.ramp_time),
                     ph: parseFloat(this.params.ph),
-                    buffer_concentration_mm: 10,
+                    buffer_concentration_mm: parseFloat(
+                        this.params.buffer_concentration_mm,
+                    ),
                     is_gradient: this.params.is_gradient,
                 },
                 column: {
@@ -387,6 +720,27 @@ function hplcSimulator() {
                 100,
                 (this.results.metrics.max_pressure_bar / limit) * 100,
             );
+        },
+
+        silicaPhWarningVisible() {
+            return isSilicaPhAboveLimit(
+                this.parameterContract.rules.silica_ph,
+                this.params,
+            );
+        },
+
+        silicaPhWarningText() {
+            const { rules } = this.parameterContract;
+            const rule = rules.silica_ph;
+            return formatContractMessage(
+                rules.messages.silica_ph_warning,
+                { threshold: rule.ph_max },
+            );
+        },
+
+        particleSizeWarningVisible() {
+            return this.params.particle_size_um
+                < PARTICLE_SIZE_WARNING_THRESHOLD_UM;
         },
 
         pressureBarClass() {

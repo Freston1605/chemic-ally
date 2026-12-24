@@ -16,94 +16,34 @@ failure rather than an importlib cache artifact:
   breaks, because the production import happens inside the same module load).
 * ``config.settings.production`` with SECRET_KEY scrubbed -> non-zero exit,
   with SECRET_KEY named in the output.
-* ``config.settings.production`` with a long dummy key plus the RDS_* and
-  AWS_STORAGE_BUCKET_NAME variables set -> exit 0 (a correctly configured
-  production environment still boots; the strict base must not have made the
-  module unbootable for real deployments).
+* ``config.settings.production`` with SECRET_KEY but no DATABASE_URL ->
+  non-zero exit, with DATABASE_URL named in the output.
+* ``config.settings.production`` with a long dummy key plus DATABASE_URL set
+  -> exit 0 (a correctly configured production environment still boots; the
+  strict base must not have made the module unbootable for real
+  deployments).
 * ``config.settings.base`` with SECRET_KEY scrubbed -> non-zero exit naming
   ImproperlyConfigured (the settings-level fail-fast proof for R016,
   complementing the manage.py-level test from S05-T01).
 
-The child environment is built explicitly -- the parent environment minus
-SECRET_KEY, plus PYTHONPATH/PATH, with DOTENV_PATH="" so base.py's
-``load_dotenv`` cannot read a stray ``.env`` from an ancestor directory --
-so a developer's shell exports or pytest-env injection cannot make a case
-pass for the wrong reason.
+The child environment is built explicitly with the shared hermetic harness in
+``tests/settings_probe.py``: inherited settings/database/debug variables are
+scrubbed, ``PYTHONPATH``/``PATH`` are set, and ``DOTENV_PATH=""`` disables
+base.py's ``load_dotenv`` so a stray ``.env`` cannot supply values and make a
+case pass for the wrong reason.
 
 ``SimpleTestCase`` is used deliberately: none of these checks touch the
 database.
 """
 
-import os
-import subprocess
-import sys
-from pathlib import Path
-
 from django.test import SimpleTestCase
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-
-# Deliberately long and obviously fake: production's security.W009 heuristic
-# needs >=50 characters with >=5 unique characters, and this probe must prove
-# a *well-formed* production environment boots, not a degenerate one.
-DUMMY_PRODUCTION_SECRET_KEY = (
-    "probe-only-insecure-key-0123456789-abcdefghij-ABCDEFGHIJ-xyz"
+from tests.settings_probe import (
+    DUMMY_DATABASE_URL,
+    DUMMY_PRODUCTION_ENV,
+    DUMMY_PRODUCTION_SECRET_KEY,
+    boot_probe as _boot_probe,
 )
-
-# The full set of environment variables production.py requires beyond
-# SECRET_KEY (see config/settings/production.py _required_env).
-DUMMY_PRODUCTION_ENV = {
-    "RDS_DB_NAME": "probe",
-    "RDS_USERNAME": "probe",
-    "RDS_PASSWORD": "probe",
-    "RDS_HOSTNAME": "localhost",
-    "RDS_PORT": "5432",
-    "AWS_STORAGE_BUCKET_NAME": "probe-bucket",
-}
-
-# Boots Django under the chosen settings module and prints "OK" iff
-# settings.SECRET_KEY is truthy. A settings module that cannot even be
-# imported makes this exit non-zero with a traceback on stderr.
-BOOT_SNIPPET = (
-    "import django; django.setup(); "
-    "from django.conf import settings; "
-    'print(settings.SECRET_KEY and "OK")'
-)
-
-
-def _child_env(settings_module, extra_env=None):
-    """Build the explicit, hermetic environment for one boot probe."""
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if key != "SECRET_KEY"
-    }
-    # The settings module is set explicitly so an inherited
-    # DJANGO_SETTINGS_MODULE from the pytest process cannot leak into the
-    # child and boot the wrong module.
-    env["DJANGO_SETTINGS_MODULE"] = settings_module
-    env["PATH"] = os.environ.get("PATH", "")
-    env["PYTHONPATH"] = str(REPO_ROOT)
-    # DOTENV_PATH="" disables base.py's .env load entirely, so a stray .env
-    # in this checkout or an ancestor directory cannot supply SECRET_KEY and
-    # turn a behavioral probe into a false pass.
-    env["DOTENV_PATH"] = ""
-    for noisy in ("PYTEST_CURRENT_TEST", "PYTEST_VERSION"):
-        env.pop(noisy, None)
-    if extra_env:
-        env.update(extra_env)
-    return env
-
-
-def _boot_probe(settings_module, extra_env=None):
-    """Boot Django in a subprocess under *settings_module*."""
-    return subprocess.run(
-        [sys.executable, "-c", BOOT_SNIPPET],
-        cwd=REPO_ROOT,
-        env=_child_env(settings_module, extra_env),
-        capture_output=True,
-        text=True,
-    )
 
 
 class DevelopmentBootTests(SimpleTestCase):
@@ -172,7 +112,10 @@ class ProductionBootTests(SimpleTestCase):
     """Production refuses to boot unkeyed and boots when properly keyed."""
 
     def test_production_refuses_to_boot_with_secret_key_scrubbed(self):
-        result = _boot_probe("config.settings.production")
+        result = _boot_probe(
+            "config.settings.production",
+            {"DATABASE_URL": DUMMY_DATABASE_URL},
+        )
         self.assertNotEqual(
             result.returncode,
             0,
@@ -188,6 +131,48 @@ class ProductionBootTests(SimpleTestCase):
             + combined,
         )
 
+    def test_production_refuses_to_boot_without_database_url(self):
+        result = _boot_probe(
+            "config.settings.production",
+            {"SECRET_KEY": DUMMY_PRODUCTION_SECRET_KEY},
+        )
+        self.assertNotEqual(
+            result.returncode,
+            0,
+            "config.settings.production booted without DATABASE_URL -- the "
+            "generic database configuration must fail fast when it is unset.",
+        )
+        combined = (result.stdout or "") + (result.stderr or "")
+        self.assertIn(
+            "ImproperlyConfigured",
+            combined,
+            "expected ImproperlyConfigured in the failure output; got:\n"
+            + combined,
+        )
+        self.assertIn(
+            "DATABASE_URL",
+            combined,
+            "the production boot failure must name DATABASE_URL; got:\n"
+            + combined,
+        )
+
+    def test_production_refuses_to_boot_with_blank_database_url(self):
+        result = _boot_probe(
+            "config.settings.production",
+            {
+                "SECRET_KEY": DUMMY_PRODUCTION_SECRET_KEY,
+                "DATABASE_URL": "   ",
+            },
+        )
+        self.assertNotEqual(
+            result.returncode,
+            0,
+            "config.settings.production booted with a blank DATABASE_URL.",
+        )
+        combined = (result.stdout or "") + (result.stderr or "")
+        self.assertIn("ImproperlyConfigured", combined)
+        self.assertIn("DATABASE_URL", combined)
+
     def test_production_boots_with_key_and_required_env(self):
         result = _boot_probe(
             "config.settings.production",
@@ -197,9 +182,9 @@ class ProductionBootTests(SimpleTestCase):
             result.returncode,
             0,
             "a correctly configured production environment (SECRET_KEY plus "
-            "the RDS_*/AWS_STORAGE_BUCKET_NAME variables) could not boot; "
-            "the stricter base.py must not have made the deployed module "
-            "unbootable. Output:\n" + (result.stderr or ""),
+            "DATABASE_URL) could not boot; the stricter settings must not "
+            "have made the deployed module unbootable. Output:\n"
+            + (result.stderr or ""),
         )
         self.assertEqual(
             result.stdout.strip(),

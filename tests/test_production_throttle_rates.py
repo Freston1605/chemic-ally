@@ -7,39 +7,24 @@ the settings module is imported -- DRF parses the rate lazily, at request
 time, so a typo would otherwise surface as a 500 on the first throttled
 request instead of a failed deploy.
 
-Each case boots the real production settings module in a subprocess with an
-explicitly built, hermetic environment (same pattern as
-``tests/test_settings_matrix.py``): the parent's environment minus
-``SECRET_KEY``, plus the RDS_*/AWS_STORAGE_BUCKET_NAME variables production
-requires, and ``DOTENV_PATH=""`` so a stray ``.env`` cannot supply a value.
+Each case boots the real production settings module in a subprocess with the
+shared hermetic harness in ``tests/settings_probe.py``: inherited
+settings/database/debug variables are scrubbed, explicit test environment
+values are supplied, and ``DOTENV_PATH=""`` prevents a stray ``.env`` from
+supplying values.
 
 ``SimpleTestCase`` is used deliberately: these checks never touch the
 database.
 """
 
 import json
-import os
-import subprocess
-import sys
-from pathlib import Path
 
 from django.test import SimpleTestCase
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-
-DUMMY_PRODUCTION_SECRET_KEY = (
-    "probe-only-insecure-key-0123456789-abcdefghij-ABCDEFGHIJ-xyz"
+from tests.settings_probe import (
+    DUMMY_PRODUCTION_ENV,
+    run_settings_probe,
 )
-
-DUMMY_PRODUCTION_ENV = {
-    "SECRET_KEY": DUMMY_PRODUCTION_SECRET_KEY,
-    "RDS_DB_NAME": "probe",
-    "RDS_USERNAME": "probe",
-    "RDS_PASSWORD": "probe",
-    "RDS_HOSTNAME": "localhost",
-    "RDS_PORT": "5432",
-    "AWS_STORAGE_BUCKET_NAME": "probe-bucket",
-}
 
 # Prints the effective throttle rates of the booted production module.
 RATE_SNIPPET = (
@@ -49,34 +34,13 @@ RATE_SNIPPET = (
     "print(json.dumps(settings.REST_FRAMEWORK['DEFAULT_THROTTLE_RATES']))"
 )
 
-
-def _child_env(extra_env=None):
-    """Build the explicit, hermetic environment for one production probe."""
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if key != "SECRET_KEY"
-    }
-    env["DJANGO_SETTINGS_MODULE"] = "config.settings.production"
-    env["PATH"] = os.environ.get("PATH", "")
-    env["PYTHONPATH"] = str(REPO_ROOT)
-    env["DOTENV_PATH"] = ""
-    for noisy in ("PYTEST_CURRENT_TEST", "PYTEST_VERSION"):
-        env.pop(noisy, None)
-    env.update(DUMMY_PRODUCTION_ENV)
-    if extra_env:
-        env.update(extra_env)
-    return env
-
-
 def _rate_probe(extra_env=None):
     """Boot production settings in a subprocess and print the throttle rates."""
-    return subprocess.run(
-        [sys.executable, "-c", RATE_SNIPPET],
-        cwd=REPO_ROOT,
-        env=_child_env(extra_env),
-        capture_output=True,
-        text=True,
+    env = dict(DUMMY_PRODUCTION_ENV)
+    if extra_env:
+        env.update(extra_env)
+    return run_settings_probe(
+        RATE_SNIPPET, "config.settings.production", env
     )
 
 
