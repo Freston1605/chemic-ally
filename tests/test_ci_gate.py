@@ -3,17 +3,16 @@
 These tests assert the *wiring* -- that the CI test job gates on scoped
 coverage, that the dependency scan is a real blocking gate, that the deploy
 check runs against CI-only settings, that missing migrations fail the test
-job, that the deploy job verifies itself (verify_deploy + live_probe) instead
-of the old wildcard/echo escape, and that the migrator stack and calibrated
-pins stay put -- not the runtime behavior of the endpoints themselves
-(covered by test_endpoints_*).
+job, that the removed AWS/edge deployment artifacts stay absent, and that the
+calibrated pins stay put -- not the runtime behavior of the endpoints
+themselves (covered by test_endpoints_*).
 
 They read tracked files (``pyproject.toml``, ``uv.lock``,
 ``.github/workflows/ci.yml``, ``config/settings/ci.py``,
-``.pre-commit-config.yaml``, and ``template.yaml``)
-as plain text/regex or TOML, using PyYAML (an existing development
-dependency) to validate the pre-commit hook config. ``SimpleTestCase``
-blocks all DB access; these checks touch only the filesystem.
+``.pre-commit-config.yaml``) as plain text/regex or TOML, using PyYAML (an
+existing development dependency) to validate the workflow, Compose file, and
+pre-commit hook config. ``SimpleTestCase`` blocks all DB access; these checks
+touch only the filesystem.
 """
 
 import re
@@ -36,7 +35,6 @@ from tests.uv_guard_shared import (
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CI_SETTINGS = REPO_ROOT / "config" / "settings" / "ci.py"
-TEMPLATE = REPO_ROOT / "template.yaml"
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 PYPROJECT = REPO_ROOT / "pyproject.toml"
@@ -77,6 +75,22 @@ REMOVED_WORKFLOWS = (
     "diagnose-guard.yml",
     "edge_canary_observe.yml",
 )
+REMOVED_AWS_EDGE_ARTIFACTS = (
+    "template.yaml",
+    "edge-template.yaml",
+    "config/migrate.py",
+    "scripts/cloudflare_deploy.py",
+    "scripts/ensure_origin_header.py",
+    "scripts/review_edge_budget.py",
+    "scripts/run_migrator.py",
+    "scripts/verify_deploy.py",
+    "scripts/verify_distribution_identity.py",
+    "scripts/verify_edge.py",
+    "scripts/verify_edge_block.py",
+    "scripts/verify_edge_canary.py",
+    "scripts/verify_origin_guard.py",
+)
+REMOVED_EDGE_DIRECTORIES = (".ebextensions", ".platform")
 
 BASE_DEPENDENCIES = (
     "chempy==0.9.0",
@@ -112,7 +126,6 @@ DEV_DEPENDENCIES = (
     "mangum>=0.19",
     "psycopg2-binary==2.9.13",
     "dj-database-url==3.2.0",
-    "cfn-lint==1.58.0",
     "pyyaml>=6.0.1",
 )
 def _requirement_name(requirement):
@@ -1009,19 +1022,15 @@ def _lint_job_errors(workflow_text):
         errors.append(
             "lint job commands must not be made non-blocking"
         )
-    cfn_match = re.search(
-        r"(?m)^[ \t]*run:[ \t]*uv run --locked cfn-lint template\.yaml "
-        r"edge-template\.yaml[ \t]*$",
-        job,
-    )
-    if cfn_match is None:
+    if re.search(r"(?i)cfn-lint", job):
         errors.append(
-            "the lint job must keep the cfn-lint template check through "
-            "locked uv"
+            "the lint job must not run cfn-lint now that the "
+            "CloudFormation/SAM templates are removed"
         )
-    if re.search(r"(?m)^[ \t]*run:[ \t]*cfn-lint\b", job):
+    if re.search(r"(?i)template\.yaml|edge-template\.yaml", job):
         errors.append(
-            "the lint job must not keep an unlocked cfn-lint command"
+            "the lint job must not reference the removed "
+            "CloudFormation/SAM templates"
         )
     sync_match = re.search(
         r"(?m)^[ \t]*run:[ \t]*uv sync --locked[ \t]*$", job
@@ -1033,14 +1042,6 @@ def _lint_job_errors(workflow_text):
     ):
         errors.append(
             "the lint job must sync dependencies before running ruff"
-        )
-    if (
-        run_match is not None
-        and cfn_match is not None
-        and run_match.start() > cfn_match.start()
-    ):
-        errors.append(
-            "the lint job must keep ruff before the cfn-lint template check"
         )
     return errors
 
@@ -2257,10 +2258,8 @@ class ProjectManifestTests(SimpleTestCase):
             "seam).",
             "# S05-T06 settings matrix: booting config.settings.production "
             "in a subprocess",
-            "# M007/S01: cfn-lint validates template.yaml and "
-            "edge-template.yaml against",
-            "# M007/S06/T02: the budget review "
-            "(scripts/review_edge_budget.py) reads the",
+            "# tests/test_ci_gate.py parses the CI workflow, Compose file, "
+            "and",
         )
         for comment in comments:
             with self.subTest(comment=comment):
@@ -2882,6 +2881,30 @@ class ChecksOnlyCIWorkflowNegativeTests(SimpleTestCase):
             self.assertTrue(_workflow_inventory_errors(workflows_dir))
 
 
+class RemovedAWSEdgeArtifactTests(SimpleTestCase):
+    """Ticket #122: AWS/edge deployment templates and scripts stay removed."""
+
+    def test_aws_and_edge_artifacts_are_removed(self):
+        for relative in REMOVED_AWS_EDGE_ARTIFACTS:
+            with self.subTest(artifact=relative):
+                self.assertFalse(
+                    (REPO_ROOT / relative).exists(),
+                    f"{relative} must remain removed from the repository.",
+                )
+        for directory in REMOVED_EDGE_DIRECTORIES:
+            with self.subTest(directory=directory):
+                self.assertFalse(
+                    (REPO_ROOT / directory).exists(),
+                    f"{directory} must be deleted from the repository.",
+                )
+
+    def test_live_probe_is_retained(self):
+        self.assertTrue(
+            (REPO_ROOT / "scripts" / "live_probe.py").is_file(),
+            "scripts/live_probe.py must stay until the live-probe ticket.",
+        )
+
+
 class UVWorkflowWiringTests(SimpleTestCase):
     """Ticket #107: migrated CI jobs run in locked uv environments."""
 
@@ -3068,17 +3091,12 @@ class UVWorkflowWiringNegativeTests(SimpleTestCase):
                     "        run: uv run --locked ruff check .",
                 ),
                 (
-                    "cfn-lint-unlocked",
-                    "run: uv run --locked cfn-lint template.yaml "
-                    "edge-template.yaml",
-                    "run: uv run cfn-lint template.yaml "
-                    "edge-template.yaml",
-                ),
-                (
-                    "cfn-lint-dropped",
-                    "run: uv run --locked cfn-lint template.yaml "
-                    "edge-template.yaml",
-                    "run: echo skipped",
+                    "cfn-lint-reintroduced",
+                    "      - name: Lint (ruff)\n",
+                    "      - name: Lint templates (cfn-lint)\n"
+                    "        run: uv run --locked cfn-lint template.yaml "
+                    "edge-template.yaml\n\n"
+                    "      - name: Lint (ruff)\n",
                 ),
             ),
             _lint_job_errors,
@@ -4358,24 +4376,8 @@ class MigrationGateTests(SimpleTestCase):
         )
 
 
-class MigratorAndCalibrationPinsTests(SimpleTestCase):
-    """The migrator stack and the pip-audit calibration pins must stay put."""
-
-    def test_template_declares_migrate_function(self):
-        text = TEMPLATE.read_text(encoding="utf-8")
-        self.assertIn(
-            "MigrateFunction:",
-            text,
-            "template.yaml must declare the MigrateFunction resource so "
-            "migrations ship with the stack.",
-        )
-        self.assertIn(
-            "config.migrate.handler",
-            text,
-            "template.yaml must point MigrateFunction at the "
-            "config.migrate.handler command (migrate --noinput + "
-            "createcachetable).",
-        )
+class CalibrationPinsTests(SimpleTestCase):
+    """The pip-audit calibration pins must stay put."""
 
     def test_django_pin_matches_pip_audit_calibration(self):
         data = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
@@ -4442,7 +4444,7 @@ class RuffLintGateTests(SimpleTestCase):
             "pytest configuration must not migrate into pyproject.toml.",
         )
 
-    def test_lint_job_runs_blocking_ruff_and_keeps_cfn_lint(self):
+    def test_lint_job_runs_blocking_ruff_without_cfn_lint(self):
         text = CI_WORKFLOW.read_text(encoding="utf-8")
         self.assertEqual(_lint_job_errors(text), [])
 
@@ -4861,11 +4863,16 @@ class RuffLintGateNegativeTests(SimpleTestCase):
         self.assertNotEqual(mutated, text)
         self.assertTrue(_lint_job_errors(mutated))
 
-    def test_cfn_lint_removal_is_rejected(self):
+    def test_cfn_lint_reintroduction_is_rejected(self):
         text = CI_WORKFLOW.read_text(encoding="utf-8")
         mutated = text.replace(
-            "run: uv run --locked cfn-lint template.yaml edge-template.yaml",
-            "run: echo skipped",
+            "      - name: Lint (ruff)\n"
+            "        run: uv run --locked ruff check .\n",
+            "      - name: Lint (ruff)\n"
+            "        run: uv run --locked ruff check .\n"
+            "      - name: Lint templates (cfn-lint)\n"
+            "        run: uv run --locked cfn-lint template.yaml "
+            "edge-template.yaml\n",
             1,
         )
         self.assertNotEqual(mutated, text)

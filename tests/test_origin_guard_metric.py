@@ -20,7 +20,6 @@ path is exercised through the real Django test client, so the whole
 middleware stack runs.
 """
 
-from pathlib import Path
 from unittest import mock
 
 from django.test import SimpleTestCase, override_settings
@@ -28,7 +27,6 @@ from django.test import SimpleTestCase, override_settings
 from chemically import metrics
 from chemically.middleware import DEFAULT_ORIGIN_HEADER_NAME, REFUSAL_BODY
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
 
 TEST_SECRET = "test-only-origin-secret"
 
@@ -235,30 +233,4 @@ class RefusalMustNotHangTests(SimpleTestCase):
             1,
             "the publish must not be retried: every retry is more time on "
             "the refusal's critical path.",
-        )
-
-    def test_the_stack_gives_the_function_a_private_path_to_cloudwatch(self):
-        template = (
-            REPO_ROOT / "template.yaml"
-        ).read_text(encoding="utf-8")
-        self.assertIn(
-            "AWS::EC2::VPCEndpoint",
-            template,
-            "the app stack must declare a CloudWatch VPC endpoint: the "
-            "Lambda runs in a VPC with no route to the internet, so the "
-            "refusal metric could never be published without it.",
-        )
-        self.assertIn(
-            "com.amazonaws.${AWS::Region}.monitoring",
-            template,
-            "the endpoint must be the regional monitoring API (the one "
-            "PutMetricData is served by).",
-        )
-        self.assertIn(
-            "PrivateDnsEnabled: true",
-            template,
-            "the endpoint must have private DNS: without it the VPC still "
-            "resolves the monitoring API to the public address the Lambda "
-            "cannot reach, and the refusal's publish fails (and burns "
-            "seconds on the refusal's critical path).",
         )
