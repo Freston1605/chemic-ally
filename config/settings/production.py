@@ -14,6 +14,7 @@ from typing import cast
 import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
 from config.settings.base import *  # noqa: F403
+from config.settings.base import ALLOWED_HOSTS as BASE_ALLOWED_HOSTS
 from config.settings.base import LOGGING as BASE_LOGGING
 from config.settings.base import REST_FRAMEWORK as BASE_REST_FRAMEWORK
 
@@ -41,7 +42,11 @@ DEBUG = False
 SECRET_KEY = _required_env("SECRET_KEY")
 
 _allowed = os.environ.get("ALLOWED_HOSTS", ".chemic-ally.xyz")
-ALLOWED_HOSTS += [h.strip() for h in _allowed.split() if h.strip()]  # noqa: F405
+# Build a new list instead of mutating the list imported from base.py.
+ALLOWED_HOSTS = [
+    *BASE_ALLOWED_HOSTS,
+    *(h.strip() for h in _allowed.split() if h.strip()),
+]
 
 _csrf_trusted_origins = os.environ.get(
     "CSRF_TRUSTED_ORIGINS",
@@ -102,6 +107,9 @@ MIDDLEWARE.insert(
     "whitenoise.middleware.WhiteNoiseMiddleware",
 )
 
+# Overriding STORAGES replaces Django's full mapping rather than merging it,
+# so keep the "default" FileSystemStorage alias that default_storage and any
+# FileField depend on.
 STORAGES = {
     "default": {
         "BACKEND": "django.core.files.storage.FileSystemStorage",

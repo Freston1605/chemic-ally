@@ -9,6 +9,7 @@ services:
       - .env
     environment:
       PORT: ${PORT:-8000}
+      DJANGO_SETTINGS_MODULE: config.settings.production
     ports:
       - "${PORT:-8000}:${PORT:-8000}"
     restart: unless-stopped

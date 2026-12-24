@@ -5,9 +5,11 @@ tests pin the adapted validator expectations:
 
 * ``GET /hplc/api/levels/`` must be HTTP 200 JSON with a usable active level
   id; the old D006 503/skip path is gone;
-* a valid server-signed Result token is submitted through simulate and Run
-  recording, while a tampered token is refused with the uniform
-  non-disclosing 400;
+* a valid server-signed Result token is mined from simulate and submitted to
+  Run recording: HTTP 201 means the Run was recorded, while HTTP 400 with
+  only ``session_key`` errors means the Result token was accepted but the Run
+  was not persisted under signed-cookie sessions; a tampered token is refused
+  with the uniform non-disclosing 400;
 * the script stays stdlib-only, base-URL configurable, and free of
   CloudFront/Function-URL assumptions.
 """
@@ -26,12 +28,25 @@ from django.test import SimpleTestCase
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MODULE_PATH = REPO_ROOT / "scripts" / "live_probe.py"
 
-_spec = importlib.util.spec_from_file_location("live_probe", MODULE_PATH)
-assert _spec is not None
-assert _spec.loader is not None
-live_probe = importlib.util.module_from_spec(_spec)
-sys.modules["live_probe"] = live_probe
-_spec.loader.exec_module(live_probe)
+def _load_probe_module(module_name="live_probe", env=None):
+    """Load a fresh probe module, optionally with extra environment values."""
+
+    def _exec_module():
+        spec = importlib.util.spec_from_file_location(module_name, MODULE_PATH)
+        assert spec is not None
+        assert spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[module_name] = module
+        spec.loader.exec_module(module)
+        return module
+
+    if env is None:
+        return _exec_module()
+    with mock.patch.dict("os.environ", env, clear=False):
+        return _exec_module()
+
+
+live_probe = _load_probe_module()
 
 UNIFORM_REJECTION_BODY = json.dumps(
     {"error": "Invalid or expired result token"}
@@ -48,21 +63,6 @@ LEGACY_SESSION_KEY_LONG_BODY = json.dumps(
         }
     }
 )
-
-
-def _load_probe_with_env(value):
-    """Load a fresh probe module with CHEMICALLY_PROBE_BASE_URL set."""
-    with mock.patch.dict(
-        "os.environ", {"CHEMICALLY_PROBE_BASE_URL": value}, clear=False
-    ):
-        spec = importlib.util.spec_from_file_location(
-            "live_probe_env_under_test", MODULE_PATH
-        )
-        assert spec is not None
-        assert spec.loader is not None
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
 
 
 def _simulate_body(token="server-signed-token"):
@@ -143,26 +143,31 @@ class LiveProbeLevelsValidationTests(SimpleTestCase):
         self.assertFalse(ok)
         self.assertIn("leaked marker", detail)
 
-    def test_extract_level_id_uses_first_usable_id(self):
-        body = json.dumps(
-            [{"id": None}, {"id": 0}, {"id": 12}, {"id": 13}]
+    def test_usable_levels_returns_only_usable_level_mappings(self):
+        payload = [{"id": None}, {"id": 0}, {"id": 12}, {"id": 13}]
+        self.assertEqual(
+            [level["id"] for level in live_probe._usable_levels(payload)],
+            [12, 13],
         )
-        self.assertEqual(live_probe._extract_level_id(body), 12)
-        self.assertIsNone(live_probe._extract_level_id("[]"))
-        self.assertIsNone(live_probe._extract_level_id("not json"))
+        self.assertEqual(live_probe._usable_levels([]), [])
+        self.assertIsNone(live_probe._usable_levels({"not": "levels"}))
+        self.assertIsNone(live_probe._usable_levels("not json"))
 
 
 class LiveProbeRecordingValidationTests(SimpleTestCase):
-    """Valid Run recording and uniform tampered-token rejection."""
+    """Valid Result token acceptance and uniform tampered-token rejection."""
 
-    def test_valid_recording_201_passes(self):
+    def test_valid_recording_201_passes_with_run_recorded(self):
         ok, detail = live_probe._validate_valid_recording(
             201, json.dumps({"status": "score recorded", "score_id": 1})
         )
         self.assertTrue(ok, detail)
+        self.assertIn("Run recorded", detail)
         self.assertIn("201", detail)
 
-    def test_valid_recording_legacy_signed_cookie_validation_passes(self):
+    def test_valid_recording_signed_cookie_validation_is_not_run_persistence(
+        self,
+    ):
         for body in (
             LEGACY_SESSION_KEY_NULL_BODY,
             LEGACY_SESSION_KEY_LONG_BODY,
@@ -170,6 +175,8 @@ class LiveProbeRecordingValidationTests(SimpleTestCase):
             with self.subTest(body=body):
                 ok, detail = live_probe._validate_valid_recording(400, body)
                 self.assertTrue(ok, detail)
+                self.assertIn("Result token accepted", detail)
+                self.assertIn("Run not persisted", detail)
                 self.assertIn("session_key", detail)
 
     def test_valid_recording_uniform_token_rejection_fails(self):
@@ -254,10 +261,10 @@ class LiveProbeFlowTests(SimpleTestCase):
             mock.patch.object(live_probe, "_csrf_token", return_value="csrf"),
             redirect_stdout(output),
         ):
-            outcome = live_probe._live_score_token_tamper_check()
+            outcome = live_probe._live_result_token_tamper_check()
         return outcome, output.getvalue(), request_mock, post_mock
 
-    def test_full_flow_passes_and_records_valid_run(self):
+    def test_full_flow_passes_when_run_recorded_201(self):
         token = "server-signed-token"
         outcome, output, _request_mock, post_mock = self._run_flow(
             {
@@ -271,12 +278,15 @@ class LiveProbeFlowTests(SimpleTestCase):
             }
         )
         self.assertTrue(outcome)
-        self.assertIn("PASS: live score-token tamper check", output)
+        self.assertIn("PASS: live Result token tamper check", output)
+        self.assertIn("Run recorded", output)
         self.assertNotIn("SKIP", output)
         self.assertNotIn("D006", output)
         self.assertEqual(post_mock.call_count, 3)
 
-    def test_full_flow_passes_with_legacy_signed_cookie_validation(self):
+    def test_full_flow_passes_when_signed_cookie_session_skips_persistence(
+        self,
+    ):
         token = "server-signed-token"
         outcome, output, _request_mock, _post_mock = self._run_flow(
             {
@@ -287,7 +297,9 @@ class LiveProbeFlowTests(SimpleTestCase):
             }
         )
         self.assertTrue(outcome)
-        self.assertIn("PASS: live score-token tamper check", output)
+        self.assertIn("PASS: live Result token tamper check", output)
+        self.assertIn("Result token accepted", output)
+        self.assertIn("Run not persisted", output)
         self.assertIn("session_key", output)
 
     def test_levels_503_fails_instead_of_skipping(self):
@@ -300,7 +312,7 @@ class LiveProbeFlowTests(SimpleTestCase):
             }
         )
         self.assertFalse(outcome)
-        self.assertIn("FAIL: live score-token tamper check", output)
+        self.assertIn("FAIL: live Result token tamper check", output)
         self.assertNotIn("SKIP", output)
         self.assertEqual(post_mock.call_count, 0)
 
@@ -315,7 +327,7 @@ class LiveProbeFlowTests(SimpleTestCase):
             }
         )
         self.assertFalse(outcome)
-        self.assertIn("FAIL: live score-token tamper check", output)
+        self.assertIn("FAIL: live Result token tamper check", output)
 
     def test_tampered_token_503_fails_flow(self):
         token = "server-signed-token"
@@ -328,14 +340,17 @@ class LiveProbeFlowTests(SimpleTestCase):
             }
         )
         self.assertFalse(outcome)
-        self.assertIn("FAIL: live score-token tamper check", output)
+        self.assertIn("FAIL: live Result token tamper check", output)
 
 
 class LiveProbeContractTests(SimpleTestCase):
     """The probe stays stdlib-only, configurable, and host-agnostic."""
 
     def test_base_url_is_configurable_and_trailing_slash_is_stripped(self):
-        module = _load_probe_with_env("http://127.0.0.1:8000/")
+        module = _load_probe_module(
+            "live_probe_env_under_test",
+            env={"CHEMICALLY_PROBE_BASE_URL": "http://127.0.0.1:8000/"},
+        )
         self.assertEqual(module.BASE_URL, "http://127.0.0.1:8000")
         self.assertEqual(module.ORIGIN, "http://127.0.0.1:8000")
 
@@ -360,3 +375,26 @@ class LiveProbeContractTests(SimpleTestCase):
         ):
             with self.subTest(obsolete=obsolete):
                 self.assertNotIn(obsolete, source)
+
+    def test_probe_uses_result_token_and_run_vocabulary(self):
+        source = MODULE_PATH.read_text(encoding="utf-8")
+        for obsolete in (
+            "score token",
+            "score-token",
+            "_live_score_token",
+            "submission",
+        ):
+            with self.subTest(obsolete=obsolete):
+                self.assertNotIn(obsolete, source)
+
+
+class LiveProbeTruthfulnessTests(SimpleTestCase):
+    """The probe reports accepted-but-unpersisted signed-cookie sessions."""
+
+    def test_signed_cookie_detail_does_not_claim_run_was_recorded(self):
+        ok, detail = live_probe._validate_valid_recording(
+            400, LEGACY_SESSION_KEY_LONG_BODY
+        )
+        self.assertTrue(ok)
+        self.assertNotIn("Run recorded", detail)
+        self.assertNotIn("accepted (201)", detail)

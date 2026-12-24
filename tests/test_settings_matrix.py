@@ -36,71 +36,14 @@ pass for the wrong reason.
 database.
 """
 
-import os
-import subprocess
-import sys
-from pathlib import Path
-
 from django.test import SimpleTestCase
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-
-# Deliberately long and obviously fake: production's security.W009 heuristic
-# needs >=50 characters with >=5 unique characters, and this probe must prove
-# a *well-formed* production environment boots, not a degenerate one.
-DUMMY_PRODUCTION_SECRET_KEY = (
-    "probe-only-insecure-key-0123456789-abcdefghij-ABCDEFGHIJ-xyz"
+from tests.settings_probe import (
+    DUMMY_DATABASE_URL,
+    DUMMY_PRODUCTION_ENV,
+    DUMMY_PRODUCTION_SECRET_KEY,
+    boot_probe as _boot_probe,
 )
-
-# The full set of environment variables production.py requires beyond
-# SECRET_KEY (see config/settings/production.py _required_env).
-DUMMY_PRODUCTION_ENV = {
-    "DATABASE_URL": "postgres://probe:probe@localhost:5432/probe",
-}
-
-# Boots Django under the chosen settings module and prints "OK" iff
-# settings.SECRET_KEY is truthy. A settings module that cannot even be
-# imported makes this exit non-zero with a traceback on stderr.
-BOOT_SNIPPET = (
-    "import django; django.setup(); "
-    "from django.conf import settings; "
-    'print(settings.SECRET_KEY and "OK")'
-)
-
-
-def _child_env(settings_module, extra_env=None):
-    """Build the explicit, hermetic environment for one boot probe."""
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if key != "SECRET_KEY"
-    }
-    # The settings module is set explicitly so an inherited
-    # DJANGO_SETTINGS_MODULE from the pytest process cannot leak into the
-    # child and boot the wrong module.
-    env["DJANGO_SETTINGS_MODULE"] = settings_module
-    env["PATH"] = os.environ.get("PATH", "")
-    env["PYTHONPATH"] = str(REPO_ROOT)
-    # DOTENV_PATH="" disables base.py's .env load entirely, so a stray .env
-    # in this checkout or an ancestor directory cannot supply SECRET_KEY and
-    # turn a behavioral probe into a false pass.
-    env["DOTENV_PATH"] = ""
-    for noisy in ("PYTEST_CURRENT_TEST", "PYTEST_VERSION"):
-        env.pop(noisy, None)
-    if extra_env:
-        env.update(extra_env)
-    return env
-
-
-def _boot_probe(settings_module, extra_env=None):
-    """Boot Django in a subprocess under *settings_module*."""
-    return subprocess.run(
-        [sys.executable, "-c", BOOT_SNIPPET],
-        cwd=REPO_ROOT,
-        env=_child_env(settings_module, extra_env),
-        capture_output=True,
-        text=True,
-    )
 
 
 class DevelopmentBootTests(SimpleTestCase):
@@ -169,7 +112,10 @@ class ProductionBootTests(SimpleTestCase):
     """Production refuses to boot unkeyed and boots when properly keyed."""
 
     def test_production_refuses_to_boot_with_secret_key_scrubbed(self):
-        result = _boot_probe("config.settings.production", DUMMY_PRODUCTION_ENV)
+        result = _boot_probe(
+            "config.settings.production",
+            {"DATABASE_URL": DUMMY_DATABASE_URL},
+        )
         self.assertNotEqual(
             result.returncode,
             0,

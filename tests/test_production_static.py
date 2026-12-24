@@ -29,9 +29,6 @@ _PRODUCTION_ENV = {
 
 
 def _load_production_settings():
-    from config.settings import base as base_settings
-
-    allowed_hosts_before = list(base_settings.ALLOWED_HOSTS)
     with patch.dict(os.environ, _PRODUCTION_ENV):
         spec = importlib.util.spec_from_file_location(
             "config.settings.production_static_under_test",
@@ -41,7 +38,6 @@ def _load_production_settings():
         assert spec.loader is not None
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-    base_settings.ALLOWED_HOSTS[:] = allowed_hosts_before
     return module
 
 
@@ -89,3 +85,10 @@ class ProductionStaticServingTests(SimpleTestCase):
     def test_collected_asset_is_found_by_django_finders_source(self):
         # Guard against an empty collection silently passing the serving test.
         self.assertIsNotNone(finders.find("css/style.css"))
+
+    def test_loading_production_settings_does_not_mutate_base_allowed_hosts(self):
+        from config.settings import base as base_settings
+
+        before = list(base_settings.ALLOWED_HOSTS)
+        _load_production_settings()
+        self.assertEqual(base_settings.ALLOWED_HOSTS, before)

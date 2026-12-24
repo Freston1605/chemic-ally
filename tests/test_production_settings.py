@@ -1,7 +1,8 @@
 """Production settings behavior under the provider-neutral environment contract.
 
-Each case boots ``config.settings.production`` in a real subprocess with an
-explicitly built environment (same pattern as ``tests/test_settings_matrix.py``)
+Each case boots ``config.settings.production`` in a real subprocess through
+the shared hermetic harness in ``tests/settings_probe.py`` (also used by
+``tests/test_settings_matrix.py`` and ``tests/test_production_throttle_rates.py``)
 so ambient shell variables or a developer's ``.env`` can never turn a probe
 into a false pass. The checks stay on the public settings interface:
 ``DATABASES`` parsing, environment knobs, preserved security posture, and the
@@ -9,30 +10,22 @@ absence of the removed S3/AWS settings.
 """
 
 import json
-import os
-import subprocess
-import sys
 from pathlib import Path
 
 from django.test import SimpleTestCase
 
+from tests.settings_probe import (
+    DUMMY_PRODUCTION_SECRET_KEY as DUMMY_SECRET_KEY,
+    booted_settings as _booted_settings,
+    run_settings_probe,
+)
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PRODUCTION_SETTINGS_PATH = REPO_ROOT / "config" / "settings" / "production.py"
 
-DUMMY_SECRET_KEY = (
-    "probe-only-insecure-key-0123456789-abcdefghij-ABCDEFGHIJ-xyz"
-)
 DUMMY_DATABASE_URL = (
     "postgres://ally:secret@db.example.com:6543/chemically"
     "?sslmode=require&connect_timeout=5"
-)
-OPTIONAL_ENV_KEYS = (
-    "SECRET_KEY",
-    "DATABASE_URL",
-    "ALLOWED_HOSTS",
-    "CSRF_TRUSTED_ORIGINS",
-    "THROTTLE_RATE_SIMULATE",
-    "THROTTLE_RATE_SCORES",
 )
 
 SETTINGS_SNIPPET = """
@@ -41,6 +34,7 @@ import django
 
 django.setup()
 from django.conf import settings
+from django.core.files.storage import default_storage
 
 aws_names = (
     "AWS_ACCESS_KEY_ID",
@@ -64,6 +58,7 @@ print(json.dumps({
     "installed_apps": settings.INSTALLED_APPS,
     "middleware": settings.MIDDLEWARE,
     "storages": settings.STORAGES,
+    "default_storage_path": str(default_storage.path("probe.txt")),
     "static_root": str(settings.STATIC_ROOT),
     "base_dir": str(settings.BASE_DIR),
     "session_engine": settings.SESSION_ENGINE,
@@ -87,44 +82,12 @@ print(json.dumps({
 """
 
 
-def _child_env(settings_module, extra_env=None):
-    """Build a hermetic environment for one settings probe."""
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if key not in OPTIONAL_ENV_KEYS
-    }
-    env["DJANGO_SETTINGS_MODULE"] = settings_module
-    env["PATH"] = os.environ.get("PATH", "")
-    env["PYTHONPATH"] = str(REPO_ROOT)
-    env["DOTENV_PATH"] = ""
-    for noisy in ("PYTEST_CURRENT_TEST", "PYTEST_VERSION"):
-        env.pop(noisy, None)
-    if extra_env:
-        env.update(extra_env)
-    return env
-
-
 def _settings_probe(extra_env=None, settings_module="config.settings.production"):
-    env = _child_env(settings_module, extra_env)
-    return subprocess.run(
-        [sys.executable, "-c", SETTINGS_SNIPPET],
-        cwd=REPO_ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
+    return run_settings_probe(SETTINGS_SNIPPET, settings_module, extra_env)
 
 
-def _booted_settings(extra_env=None, settings_module="config.settings.production"):
-    result = _settings_probe(extra_env, settings_module)
-    if result.returncode != 0:
-        raise AssertionError(
-            f"{settings_module} could not boot; output:\n"
-            + (result.stdout or "")
-            + (result.stderr or "")
-        )
-    return json.loads(result.stdout)
+def _booted_production(extra_env=None, settings_module="config.settings.production"):
+    return _booted_settings(SETTINGS_SNIPPET, settings_module, extra_env)
 
 
 def _production_env(**overrides):
@@ -137,7 +100,7 @@ class ProductionDatabaseConfigTests(SimpleTestCase):
     """DATABASE_URL is required and parsed into Django's PostgreSQL config."""
 
     def test_database_url_parses_postgres_configuration_with_options(self):
-        data = _booted_settings(_production_env())
+        data = _booted_production(_production_env())
         database = data["databases"]["default"]
         self.assertEqual(
             database["ENGINE"], "django.db.backends.postgresql"
@@ -156,7 +119,7 @@ class ProductionDatabaseConfigTests(SimpleTestCase):
         env = _production_env(
             DATABASE_URL=DUMMY_DATABASE_URL + "&conn_max_age=600"
         )
-        database = _booted_settings(env)["databases"]["default"]
+        database = _booted_production(env)["databases"]["default"]
         self.assertEqual(database["CONN_MAX_AGE"], 0)
 
     def test_missing_database_url_fails_fast(self):
@@ -171,7 +134,7 @@ class ProductionEnvironmentTests(SimpleTestCase):
     """Provider-neutral env knobs configure hosts, origins, and security."""
 
     def test_defaults_and_security_posture_are_preserved(self):
-        data = _booted_settings(_production_env())
+        data = _booted_production(_production_env())
         self.assertFalse(data["debug"])
         self.assertIn(".chemic-ally.xyz", data["allowed_hosts"])
         self.assertEqual(
@@ -202,7 +165,7 @@ class ProductionEnvironmentTests(SimpleTestCase):
         self.assertEqual(rates["scores"], "30/min")
 
     def test_allowed_hosts_and_csrf_origins_are_environment_configurable(self):
-        data = _booted_settings(
+        data = _booted_production(
             _production_env(
                 ALLOWED_HOSTS="example.com .example.org",
                 CSRF_TRUSTED_ORIGINS=(
@@ -223,7 +186,7 @@ class ProductionEnvironmentTests(SimpleTestCase):
         self.assertEqual(rates["scores"], "5/min")
 
     def test_whitenoise_middleware_storage_and_static_root_are_configured(self):
-        data = _booted_settings(_production_env())
+        data = _booted_production(_production_env())
         middleware = data["middleware"]
         whitenoise = "whitenoise.middleware.WhiteNoiseMiddleware"
         security = "django.middleware.security.SecurityMiddleware"
@@ -232,6 +195,14 @@ class ProductionEnvironmentTests(SimpleTestCase):
             middleware.index(whitenoise),
             middleware.index(security) + 1,
             "WhiteNoiseMiddleware must run directly after SecurityMiddleware",
+        )
+        self.assertEqual(
+            data["storages"]["default"]["BACKEND"],
+            "django.core.files.storage.FileSystemStorage",
+        )
+        self.assertTrue(
+            data["default_storage_path"].endswith("probe.txt"),
+            "production STORAGES must keep a usable default storage alias",
         )
         self.assertEqual(
             data["storages"]["staticfiles"]["BACKEND"],
@@ -248,7 +219,7 @@ class ProductionEnvironmentTests(SimpleTestCase):
         )
 
     def test_s3_and_aws_settings_are_absent(self):
-        data = _booted_settings(_production_env())
+        data = _booted_production(_production_env())
         self.assertEqual(data["aws_settings"], [])
         self.assertNotIn("storages", data["installed_apps"])
         source = PRODUCTION_SETTINGS_PATH.read_text(encoding="utf-8")
@@ -268,7 +239,7 @@ class ProductionEnvironmentTests(SimpleTestCase):
             )
 
     def test_origin_guard_middleware_and_settings_are_absent(self):
-        data = _booted_settings(_production_env())
+        data = _booted_production(_production_env())
         self.assertNotIn(
             "chemically.middleware.OriginHeaderGuardMiddleware",
             data["middleware"],
@@ -286,7 +257,7 @@ class CiSettingsDatabaseTests(SimpleTestCase):
     """CI settings boot with placeholder DATABASE_URL and the dummy backend."""
 
     def test_ci_settings_boot_without_database_env_and_use_dummy_backend(self):
-        data = _booted_settings(settings_module="config.settings.ci")
+        data = _booted_production(settings_module="config.settings.ci")
         self.assertEqual(
             data["databases"]["default"]["ENGINE"],
             "django.db.backends.dummy",

@@ -1,5 +1,5 @@
 import logging
-from typing import Optional
+from typing import Optional, cast
 
 from django.http import Http404
 from django.shortcuts import get_object_or_404
@@ -130,7 +130,7 @@ class SimulateView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        level = validation_context.resolved_level
+        level = cast(Level, validation_context.resolved_level)
         data = serializer.validated_data
 
         analytes = []

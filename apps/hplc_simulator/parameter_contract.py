@@ -23,7 +23,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeGuard
 
 # --- Bounds, defaults, and shared message catalog ---------------------------
 
@@ -199,7 +199,7 @@ def format_message(key: MessageKey, **values: Any) -> str:
     return MESSAGE_TEMPLATES[key]['server'].format(**values)
 
 
-def is_finite_number(value: Any) -> bool:
+def is_finite_number(value: Any) -> TypeGuard[int | float]:
     """Return True only for non-boolean finite int/float values."""
     return (
         isinstance(value, (int, float))

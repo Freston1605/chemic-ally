@@ -18,23 +18,13 @@ database.
 """
 
 import json
-import os
-import subprocess
-import sys
-from pathlib import Path
 
 from django.test import SimpleTestCase
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-
-DUMMY_PRODUCTION_SECRET_KEY = (
-    "probe-only-insecure-key-0123456789-abcdefghij-ABCDEFGHIJ-xyz"
+from tests.settings_probe import (
+    DUMMY_PRODUCTION_ENV,
+    run_settings_probe,
 )
-
-DUMMY_PRODUCTION_ENV = {
-    "SECRET_KEY": DUMMY_PRODUCTION_SECRET_KEY,
-    "DATABASE_URL": "postgres://probe:probe@localhost:5432/probe",
-}
 
 # Prints the effective throttle rates of the booted production module.
 RATE_SNIPPET = (
@@ -44,34 +34,13 @@ RATE_SNIPPET = (
     "print(json.dumps(settings.REST_FRAMEWORK['DEFAULT_THROTTLE_RATES']))"
 )
 
-
-def _child_env(extra_env=None):
-    """Build the explicit, hermetic environment for one production probe."""
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if key != "SECRET_KEY"
-    }
-    env["DJANGO_SETTINGS_MODULE"] = "config.settings.production"
-    env["PATH"] = os.environ.get("PATH", "")
-    env["PYTHONPATH"] = str(REPO_ROOT)
-    env["DOTENV_PATH"] = ""
-    for noisy in ("PYTEST_CURRENT_TEST", "PYTEST_VERSION"):
-        env.pop(noisy, None)
-    env.update(DUMMY_PRODUCTION_ENV)
-    if extra_env:
-        env.update(extra_env)
-    return env
-
-
 def _rate_probe(extra_env=None):
     """Boot production settings in a subprocess and print the throttle rates."""
-    return subprocess.run(
-        [sys.executable, "-c", RATE_SNIPPET],
-        cwd=REPO_ROOT,
-        env=_child_env(extra_env),
-        capture_output=True,
-        text=True,
+    env = dict(DUMMY_PRODUCTION_ENV)
+    if extra_env:
+        env.update(extra_env)
+    return run_settings_probe(
+        RATE_SNIPPET, "config.settings.production", env
     )
 
 
