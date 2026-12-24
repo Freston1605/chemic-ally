@@ -1,10 +1,10 @@
-"""DB-less production regression tests (D006).
+"""Calculator requests must not require a reachable database.
 
-Production runs without a database (no RDS instance is provisioned). The
-calculators are intentionally DB-less, but the default database-backed
-session engine makes a calculator POST fail inside
-``SessionMiddleware.process_response`` — outside the view's ``try``/``except``
-— which surfaces as an HTTP 500. These tests pin:
+The calculators are intentionally database-free for session state, and the
+default database-backed session engine would make a calculator POST fail
+inside ``SessionMiddleware.process_response`` — outside the view's
+``try``/``except`` — which surfaces as an HTTP 500 when the database is down.
+These tests pin:
 
 - the production session engine is the signed-cookie backend, so no request
   ever needs a database;
@@ -37,12 +37,7 @@ _SIGNED_COOKIE_ENGINE = "django.contrib.sessions.backends.signed_cookies"
 
 _PRODUCTION_ENV = {
     "SECRET_KEY": "test-secret-key-for-dbless-production",
-    "RDS_DB_NAME": "chemically",
-    "RDS_USERNAME": "chemically",
-    "RDS_PASSWORD": "rds-secret",
-    "RDS_HOSTNAME": "db.invalid",
-    "RDS_PORT": "5432",
-    "AWS_STORAGE_BUCKET_NAME": "chemically-env",
+    "DATABASE_URL": "postgres://chemically:chemically@db.invalid:5432/chemically",
 }
 
 
@@ -113,7 +108,7 @@ def _valid_equilibria_data():
 
 
 class ProductionSessionConfigurationTests(SimpleTestCase):
-    """The DB-absent production contract lives in the production settings."""
+    """The session configuration keeps calculator requests database-free."""
 
     def test_session_engine_is_database_free(self):
         self.assertEqual(

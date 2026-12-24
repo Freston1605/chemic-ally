@@ -1,5 +1,116 @@
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
 from rest_framework import serializers
+
+from . import parameter_contract as contract
 from .models import Analyte, Level, LevelProgress, UserScore
+
+SIMULATION_VALIDATION_CONTEXT_KEY = 'simulation_validation_context'
+
+
+class ContractFloatField(serializers.FloatField):
+    """Numeric field that rejects booleans before float coercion."""
+
+    def to_internal_value(self, data):
+        if isinstance(data, bool):
+            raise serializers.ValidationError(
+                contract.INVALID_NUMBER_MESSAGE,
+                code='invalid_number',
+            )
+        return super().to_internal_value(data)
+
+
+def serializer_errors(
+    issues: Iterable[contract.ValidationIssue],
+    *,
+    non_field_codes: Iterable[contract.IssueCode | str] = (),
+    single_leaf_message: bool = False,
+) -> dict[str, Any]:
+    """Translate contract issues into DRF field/non-field errors."""
+    issue_list = list(issues)
+    diverted_codes = set(non_field_codes)
+    non_field_messages = [
+        issue.message for issue in issue_list if issue.code in diverted_codes
+    ]
+    field_issues = [
+        issue for issue in issue_list if issue.code not in diverted_codes
+    ]
+    errors = contract.errors_from_issues(
+        field_issues,
+        single_leaf_message=single_leaf_message,
+    )
+    if non_field_messages:
+        errors.setdefault('non_field_errors', []).extend(non_field_messages)
+    return errors
+
+
+def validate_with_contract(
+    data,
+    validator,
+    *,
+    non_field_codes: Iterable[contract.IssueCode | str] = (),
+    single_leaf_message: bool = False,
+):
+    """Run a contract validator and raise DRF errors for any issues."""
+    issues = validator(data)
+    if issues:
+        raise serializers.ValidationError(serializer_errors(
+            issues,
+            non_field_codes=non_field_codes,
+            single_leaf_message=single_leaf_message,
+        ))
+    return data
+
+
+@dataclass
+class SimulationValidationContext:
+    """Typed state shared by simulate validation and the simulate view.
+
+    The view supplies a level resolver. Validating ``level_id`` resolves the
+    active level and stores it together with its available columns here, so
+    nested serializers and the view read explicit typed state instead of
+    mutating DRF's raw context dictionary.
+    """
+
+    resolve_level: Callable[[int], Level] | None = None
+    resolved_level: Level | None = None
+    available_columns: contract.AvailableColumnsInput = (
+        contract.AVAILABLE_COLUMNS_NOT_PROVIDED
+    )
+
+    @classmethod
+    def from_context(
+        cls,
+        context: Mapping[str, Any],
+    ) -> SimulationValidationContext:
+        """Return the typed context carried by a DRF serializer context."""
+        configured = context.get(SIMULATION_VALIDATION_CONTEXT_KEY)
+        if isinstance(configured, cls):
+            return configured
+        if 'available_columns' not in context:
+            return cls()
+        return cls(available_columns=context['available_columns'])
+
+    def resolve(self, level_id: int) -> None:
+        """Resolve ``level_id`` through the configured level lookup."""
+        if self.resolve_level is None:
+            return
+        level = self.resolve_level(level_id)
+        self.resolved_level = level
+        self.available_columns = level.available_columns
+
+    def validation_kwargs(
+        self,
+    ) -> dict[str, contract.AvailableColumnsInput]:
+        """Return contract validation keyword arguments for column checks."""
+        if (
+            self.available_columns
+            is contract.AVAILABLE_COLUMNS_NOT_PROVIDED
+        ):
+            return {}
+        return {'available_columns': self.available_columns}
 
 
 class AnalyteSerializer(serializers.ModelSerializer):
@@ -39,105 +150,109 @@ class LevelDetailSerializer(serializers.ModelSerializer):
 
     def get_constraints(self, obj):
         return {
-            'available_columns': obj.available_columns,
+            'available_columns': list(
+                contract.coerce_available_columns(obj.available_columns)
+            ),
             'max_pressure_bar': obj.max_pressure_bar,
             'solvent_a': obj.solvent_a,
             'solvent_b': obj.solvent_b,
         }
 
 
-class MobilePhaseSerializer(serializers.Serializer):
-    start_b = serializers.FloatField(min_value=0, max_value=100)
-    end_b = serializers.FloatField(min_value=0, max_value=100)
-    ramp_time = serializers.FloatField(min_value=0.5, max_value=60)
-    ph = serializers.FloatField(min_value=2.0, max_value=8.0)
-    buffer_concentration_mm = serializers.FloatField(min_value=1, max_value=100)
-    is_gradient = serializers.BooleanField(required=False, default=True)
+class ContractSerializer(serializers.Serializer):
+    """Serializer that runs a prefix-less parameter-contract validator."""
+
+    contract_validator: Any
+    contract_non_field_codes: frozenset[contract.IssueCode] = frozenset()
+
+    def contract_validation_kwargs(self):
+        return {}
+
+    def contract_validation(self, data):
+        validator = type(self).contract_validator
+        validation_kwargs = {
+            'prefix': (),
+            **self.contract_validation_kwargs(),
+        }
+        return validator(data, **validation_kwargs)
 
     def validate(self, attrs):
-        if attrs['end_b'] < attrs['start_b']:
-            raise serializers.ValidationError(
-                "end_b must be greater than or equal to start_b"
-            )
-        return attrs
+        data = super().validate(attrs)
+        return validate_with_contract(
+            data,
+            self.contract_validation,
+            non_field_codes=self.contract_non_field_codes,
+        )
 
 
-class ColumnConfigSerializer(serializers.Serializer):
-    chemistry = serializers.CharField()
-    length_mm = serializers.FloatField()
-    id_mm = serializers.FloatField()
-    particle_size_um = serializers.FloatField()
+class MobilePhaseSerializer(ContractSerializer):
+    contract_validator = contract.validate_mobile_phase
+    contract_non_field_codes: frozenset[contract.IssueCode] = frozenset({
+        contract.ORDERING_RULE.issue_code,
+    })
 
-    def validate(self, attrs):
-        attrs = super().validate(attrs)
-        if attrs['chemistry'] in ('HILIC', 'NP'):
-            raise serializers.ValidationError(
-                f"{attrs['chemistry']} retention model is not implemented. "
-                "Only reversed-phase (C18, C8, C4, Phenyl) is supported."
-            )
-        return attrs
-
-    def validate_length_mm(self, value):
-        valid = [50, 100, 150, 250]
-        if value not in valid:
-            raise serializers.ValidationError(
-                f"Invalid column length. Choose from {valid}"
-            )
-        return value
-
-    def validate_id_mm(self, value):
-        valid = [2.1, 3.0, 4.6]
-        if value not in valid:
-            raise serializers.ValidationError(
-                f"Invalid column ID. Choose from {valid}"
-            )
-        return value
-
-    def validate_particle_size_um(self, value):
-        valid = [1.8, 3.0, 5.0]
-        if value not in valid:
-            raise serializers.ValidationError(
-                f"Invalid particle size. Choose from {valid}"
-            )
-        return value
-
-
-class OperationConfigSerializer(serializers.Serializer):
-    flow_rate_ml_min = serializers.FloatField(min_value=0.1, max_value=5.0)
-    temperature_c = serializers.FloatField(min_value=20, max_value=80)
-    injection_volume_ul = serializers.FloatField(min_value=1, max_value=100)
-    dwell_time_min = serializers.FloatField(
-        min_value=0.1, max_value=10.0, default=1.0, required=False,
+    start_b = ContractFloatField()
+    end_b = ContractFloatField()
+    ramp_time = ContractFloatField()
+    ph = ContractFloatField()
+    buffer_concentration_mm = ContractFloatField()
+    is_gradient = serializers.BooleanField(
+        required=False,
+        default=contract.MOBILE_PHASE_DEFAULTS['is_gradient'],
     )
 
-    def validate_flow_rate_ml_min(self, value):
-        if value <= 0:
-            raise serializers.ValidationError(
-                "Flow rate must be strictly positive"
-            )
-        return value
+
+class ColumnConfigSerializer(ContractSerializer):
+    contract_validator = contract.validate_column
+    contract_non_field_codes: frozenset[contract.IssueCode] = frozenset({
+        contract.CHEMISTRY_RULE.unsupported_issue_code,
+    })
+
+    chemistry = serializers.CharField()
+    length_mm = ContractFloatField()
+    id_mm = ContractFloatField()
+    particle_size_um = ContractFloatField()
+
+    def contract_validation_kwargs(self):
+        return SimulationValidationContext.from_context(
+            self.context
+        ).validation_kwargs()
 
 
-class SimulationRequestSerializer(serializers.Serializer):
+class OperationConfigSerializer(ContractSerializer):
+    contract_validator = contract.validate_operation
+
+    flow_rate_ml_min = ContractFloatField()
+    temperature_c = ContractFloatField()
+    injection_volume_ul = ContractFloatField()
+    dwell_time_min = ContractFloatField(
+        default=contract.OPERATION_DEFAULTS['dwell_time_min'],
+        required=False,
+    )
+
+
+class LevelIdSerializer(serializers.Serializer):
     level_id = serializers.IntegerField(min_value=1)
+
+
+class SimulationRequestSerializer(LevelIdSerializer):
     mobile_phase = MobilePhaseSerializer()
     column = ColumnConfigSerializer()
     operation = OperationConfigSerializer()
 
+    def validate_level_id(self, value):
+        SimulationValidationContext.from_context(self.context).resolve(value)
+        return value
+
     def validate(self, attrs):
-        attrs = super().validate(attrs)
-        ph = attrs['mobile_phase']['ph']
-        chemistry = attrs['column']['chemistry']
-        if chemistry in ('C18', 'C8', 'C4') and ph > 7.5:
-            raise serializers.ValidationError({
-                'mobile_phase': {
-                    'ph': (
-                        f"pH {ph} exceeds safe range for {chemistry} "
-                        f"silica columns (max ~7.5)"
-                    )
-                }
-            })
-        return attrs
+        data = super().validate(attrs)
+        return validate_with_contract(
+            data,
+            lambda values: contract.validate_silica_ph(
+                values['mobile_phase'], values['column']
+            ),
+            single_leaf_message=True,
+        )
 
 
 class PeakSerializer(serializers.Serializer):
@@ -196,8 +311,9 @@ class ScoreSubmissionSerializer(serializers.Serializer):
     (``static/hplc_simulator/js/simulator.js`` ``submitScore``, which predates
     the token) and are **never read**: they are write-only and ignored, so a
     stale tab keeps working while a patched one can no longer influence the
-    persisted result. ``overpressure`` is mirrored from the signed payload in
-    the view, not taken from here.
+    persisted result. ``overpressure`` is recomputed by Scoring during Run
+    recording, not taken from here or trusted from the signed token's copy
+    alone.
     """
 
     level_id = serializers.IntegerField(min_value=1)
