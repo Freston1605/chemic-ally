@@ -175,24 +175,9 @@ class EquilibriumSystemForm(forms.Form):
         notation in e.g. ``H+``), and returns the set of all unique,
         non-empty, trimmed tokens.
         """
-        species = set()
-        for line in equations_text.split("\n"):
-            line = line.strip()
-            if not line:
-                continue
-            # Remove the equilibrium constant part
-            reaction_part = line.split(";")[0].strip()
-            if "=" not in reaction_part:
-                continue
-            left, right = reaction_part.split("=", 1)
-            for side in (left, right):
-                # Split on ' + ' (space-plus-space) to distinguish
-                # the reaction separator from charge notation like H+ or Ca2+
-                for token in re.split(r'\s+\+\s+', side.strip()):
-                    token = token.strip()
-                    if token:
-                        species.add(token)
-        return species
+        from .calculations.equations import extract_species_from_equations
+
+        return extract_species_from_equations(equations_text.split("\n"))
 
     def clean_reactions(self):
         raw = self.cleaned_data.get("reactions", "")
@@ -279,14 +264,9 @@ class EquilibriumSystemForm(forms.Form):
 
         if reactions:
             # Reconstruct the old equations format for the backend calculator
-            equations_list = []
-            for rxn in reactions:
-                if rxn["k_mode"] == "pKa":
-                    k_expr = f"10**-{rxn['k_value']}"
-                else:
-                    k_expr = str(rxn["k_value"])
-                eq_str = f"{rxn['reactants']} = {rxn['products']}; {k_expr}"
-                equations_list.append(eq_str)
+            from .calculations.equations import reconstruct_equation
+
+            equations_list = [reconstruct_equation(rxn) for rxn in reactions]
             cleaned_data["equations"] = equations_list
             # Gate every reconstructed equation with the same predicate the
             # engine applies: the form can never emit an equation the engine
