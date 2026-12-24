@@ -87,7 +87,7 @@ jobs:
         run: uv run --locked python manage.py check --deploy --fail-level WARNING
 
       # R010: a model change without a matching migration must fail CI instead
-      # of shipping silently. Runs under the job-level development settings.
+      # of shipping silently. Runs under CI-only settings with a dummy database.
       - name: Manage check (missing migrations)
         env:
           DJANGO_SETTINGS_MODULE: config.settings.ci

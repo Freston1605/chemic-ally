@@ -17,7 +17,7 @@ ChemicAlly is one portable container built from the repository `Dockerfile` usin
 | Environment | Branch / Trigger | Settings Module | Database | How it runs |
 |---|---|---|---|---|
 | **Local Dev** | Any feature branch | `config.settings.development` | SQLite (`db.sqlite3`) | `uv run python manage.py runserver` |
-| **CI** | PR / push to `main` | `config.settings.ci` for deploy checks; `config.settings.development` for pytest/migration check | SQLite (ephemeral) or dummy backend | `.github/workflows/ci.yml` checks only |
+| **CI** | PR / push to `main` | `config.settings.ci` for deploy and missing-migration checks; `config.settings.development` for pytest | Dummy backend for deploy/migration checks; SQLite for pytest | `.github/workflows/ci.yml` checks only |
 | **Production / Container** | Any chosen host (manual today) | `config.settings.production` | PostgreSQL via `DATABASE_URL` | Container entrypoint → gunicorn on `PORT` (default `8000`) |
 
 ### Container and Startup Contract
