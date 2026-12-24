@@ -33,7 +33,7 @@ from django.test import SimpleTestCase
 REPO_ROOT = Path(__file__).resolve().parents[1]
 APP_TEMPLATE = REPO_ROOT / "template.yaml"
 EDGE_TEMPLATE = REPO_ROOT / "edge-template.yaml"
-DEPLOY_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "deploy.yml"
+CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 
 
 def _entry_bodies(text, section):
@@ -378,7 +378,7 @@ class EdgeStackContractTests(SimpleTestCase):
     def test_ci_lints_both_templates(self):
         self.assertTrue(
             _workflow_lints_both_templates(
-                DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+                CI_WORKFLOW.read_text(encoding="utf-8")
             ),
             "the CI lint job must run cfn-lint over template.yaml AND "
             "edge-template.yaml, so a CloudFormation schema error is caught "
@@ -583,7 +583,7 @@ class EdgeStackContractNegativeTests(SimpleTestCase):
         )
 
     def test_linting_only_the_app_template_is_detected(self):
-        workflow = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        workflow = CI_WORKFLOW.read_text(encoding="utf-8")
         mutated = self._mutate(
             workflow,
             "run: uv run --locked cfn-lint template.yaml edge-template.yaml",
