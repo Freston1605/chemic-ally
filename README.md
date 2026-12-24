@@ -143,7 +143,7 @@ To run the project on your machine, follow the steps below. All project commands
 - **Django Settings:**
   - `config/settings/base.py` — shared config; requires `SECRET_KEY` (fails fast with `ImproperlyConfigured`) and loads the project-root `.env` without overriding existing environment variables.
   - `config/settings/development.py` — local SQLite, `DEBUG=True`, local staticfiles storage.
-  - `config/settings/production.py` — production defaults: `DEBUG=False`, `DATABASE_URL` PostgreSQL parsing with `CONN_MAX_AGE=0`, WhiteNoise middleware/storage, HTTPS/HSTS/secure cookies, proxy scheme header, environment-configurable hosts, CSRF origins, and throttle rates.
+  - `config/settings/production.py` — production defaults: `DEBUG=False` (overridable via the `DEBUG` env var, which must be a boolean), `DATABASE_URL` PostgreSQL parsing with `CONN_MAX_AGE=0`, WhiteNoise middleware/storage, HTTPS/HSTS/secure cookies, proxy scheme header, environment-configurable hosts, CSRF origins, and throttle rates.
   - `config/settings/ci.py` — CI-only deploy-check/dummy-database settings; never deployed.
   - The container image defaults to `config.settings.production` (`Dockerfile` sets `ENV DJANGO_SETTINGS_MODULE=config.settings.production`, and `compose.yaml` sets it explicitly), so operators do not need to supply it. `manage.py` and `config/wsgi.py` default to `config.settings.development`; set `DJANGO_SETTINGS_MODULE` only to override the selected module explicitly.
 
@@ -164,6 +164,7 @@ ChemicAlly's production contract is provider-neutral and entirely environment-ba
 |---|---|
 | `SECRET_KEY` | Django's secret key for cryptographic signing (sessions, CSRF, Result tokens). Missing or blank fails fast with `ImproperlyConfigured`. |
 | `DATABASE_URL` | PostgreSQL connection URL, e.g. `postgresql://user:password@host:5432/chemically`. Parsed by `dj-database-url` with `CONN_MAX_AGE=0`; missing or blank fails fast with `ImproperlyConfigured`. A reachable database is required for migrations, cache-table bootstrap, seed data, and HPLC API/Run recording persistence. |
+| `DEBUG` | Boolean production debug flag (`false` by default; fail-fast on malformed values). Keep `False` in production. |
 
 ### Optional Deployment Knobs
 
@@ -176,7 +177,7 @@ ChemicAlly's production contract is provider-neutral and entirely environment-ba
 | `THROTTLE_RATE_SCORES` | DRF scores throttle rate (requests/period), default `30/min`. Malformed values fail production boot fast. |
 | `DJANGO_SETTINGS_MODULE` | Container image and `compose.yaml` default to `config.settings.production`; local `manage.py` defaults to `config.settings.development`. Override only when intentionally selecting another settings module. |
 
-`DEBUG` is not an environment variable: `config.settings.production` hard-codes `DEBUG=False` and `config.settings.development` hard-codes `DEBUG=True`.
+`DEBUG` is a boolean environment flag honored by production settings (defaults `False`, malformed values fail fast); keep it `False` in production. `config.settings.development` still defaults to `DEBUG=True` for local work.
 
 Local development uses SQLite via `config.settings.development`; the portable container requires a reachable PostgreSQL database for the HPLC simulator and throttles. Signed-cookie sessions keep calculator requests database-free, while the HPLC API, Run recording, cache table, and throttle state use the configured database. The database cache table uses the existing configured database (shared across workers) and is created idempotently at container startup.
 
@@ -255,7 +256,7 @@ uv run python scripts/live_probe.py
 CHEMICALLY_PROBE_BASE_URL=https://your-host.example uv run python scripts/live_probe.py
 ```
 
-The probe checks the apex and `/hplc/` pages, the DB-backed `/hplc/api/levels/` endpoint (expects HTTP 200 JSON with a usable active level id; a 503 or unseeded database is a failure, not a skip), calculator form round trips with CSRF tokens, and the Result-token flow: simulate returns a server-signed Result token; submitting it through Run recording yields HTTP 201 ("Run recorded") when the Run is persisted, or under the production signed-cookie sessions the Result token is accepted but HTTP 400 with only `session_key` validation errors means the Run is not persisted; a tampered Result token is refused with the uniform non-disclosing 400. Each check prints PASS/FAIL with the observed outcome and the process exits non-zero on any failure.
+The probe checks the apex and `/hplc/` pages, the DB-backed `/hplc/api/levels/` endpoint (expects HTTP 200 JSON with a usable active level id; a 503 or unseeded database is a failure, not a skip), calculator form round trips with CSRF tokens, and the Result-token flow: simulate returns a server-signed Result token; submitting it through Run recording must yield HTTP 201 ("Run recorded"), and the probe fails if the Run is not persisted (for example the HTTP 400 `session_key` validation under signed-cookie sessions); a tampered Result token is refused with the uniform non-disclosing 400. Each check prints PASS/FAIL with the observed outcome and the process exits non-zero on any failure.
 
 ## Deferred Follow-ups
 

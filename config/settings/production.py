@@ -33,11 +33,27 @@ def _required_env(key: str) -> str:
     return value
 
 
+def _env_bool(key: str, default: bool = False) -> bool:
+    """Parse a boolean environment setting, failing fast on malformed values."""
+    raw = os.environ.get(key)
+    if raw is None or not raw.strip():
+        return default
+    value = raw.strip().lower()
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    if value in {"0", "false", "no", "off"}:
+        return False
+    raise ImproperlyConfigured(
+        f"Production setting {key} must be a boolean value "
+        f"(true/false); got {raw!r}."
+    )
+
+
 # ---------------------------------------------------------------------------
 # Core Django settings
 # ---------------------------------------------------------------------------
 
-DEBUG = False
+DEBUG = _env_bool("DEBUG", False)
 
 SECRET_KEY = _required_env("SECRET_KEY")
 

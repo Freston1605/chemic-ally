@@ -551,6 +551,7 @@ def _env_example_errors(text):
     errors = []
     required_keys = (
         "SECRET_KEY",
+        "DEBUG",
         "ALLOWED_HOSTS",
         "CSRF_TRUSTED_ORIGINS",
         "DATABASE_URL",
@@ -563,10 +564,10 @@ def _env_example_errors(text):
             errors.append(
                 f".env.example must define generic variable {key}"
             )
-    if re.search(r"(?m)^[ \t]*DEBUG[ \t]*=", text):
+    if not re.search(r"(?m)^DEBUG=False$", text):
         errors.append(
-            ".env.example must not advertise DEBUG as an environment knob; "
-            "the selected settings module determines DEBUG"
+            ".env.example must default DEBUG=False (production honors the "
+            "boolean DEBUG knob; never advertise debug on by default)"
         )
     if not re.search(r"(?m)^PORT=8000$", text):
         errors.append(".env.example must default PORT=8000")
@@ -784,6 +785,7 @@ class PortableContainerContractTests(SimpleTestCase):
         self.assertEqual(_env_example_errors(text), [])
         for key in (
             "SECRET_KEY",
+            "DEBUG",
             "ALLOWED_HOSTS",
             "CSRF_TRUSTED_ORIGINS",
             "DATABASE_URL",
@@ -793,15 +795,10 @@ class PortableContainerContractTests(SimpleTestCase):
         ):
             with self.subTest(variable=key):
                 self.assertRegex(text, rf"(?m)^{key}=.+$")
-        self.assertNotRegex(
+        self.assertRegex(
             text,
-            r"(?m)^DEBUG=",
-            ".env.example must not set DEBUG; settings modules determine it.",
-        )
-        self.assertIn(
-            "DEBUG",
-            text,
-            ".env.example should note that settings modules determine DEBUG.",
+            r"(?m)^DEBUG=False$",
+            ".env.example must default DEBUG=False.",
         )
 
 
@@ -1265,9 +1262,9 @@ class PortableContainerContractNegativeTests(SimpleTestCase):
                 "PORT=9000",
             ),
             (
-                "dead-debug-knob-restored",
-                "PORT=8000",
-                "PORT=8000\nDEBUG=False",
+                "debug-enabled-by-default",
+                "DEBUG=False",
+                "DEBUG=True",
             ),
             (
                 "aws-variable-added",

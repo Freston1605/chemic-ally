@@ -16,11 +16,11 @@ from django.test import SimpleTestCase
 
 from tests.settings_probe import (
     DUMMY_PRODUCTION_SECRET_KEY as DUMMY_SECRET_KEY,
+    REPO_ROOT,
     booted_settings as _booted_settings,
     run_settings_probe,
 )
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
 PRODUCTION_SETTINGS_PATH = REPO_ROOT / "config" / "settings" / "production.py"
 
 DUMMY_DATABASE_URL = (
@@ -163,6 +163,16 @@ class ProductionEnvironmentTests(SimpleTestCase):
         rates = data["rest_framework"]["DEFAULT_THROTTLE_RATES"]
         self.assertEqual(rates["simulate"], "60/min")
         self.assertEqual(rates["scores"], "30/min")
+
+    def test_debug_env_knob_is_parsed_and_invalid_values_fail_fast(self):
+        data = _booted_production(_production_env(DEBUG="true"))
+        self.assertTrue(data["debug"])
+
+        result = _settings_probe(_production_env(DEBUG="maybe"))
+        self.assertNotEqual(result.returncode, 0)
+        combined = (result.stdout or "") + (result.stderr or "")
+        self.assertIn("ImproperlyConfigured", combined)
+        self.assertIn("DEBUG", combined)
 
     def test_allowed_hosts_and_csrf_origins_are_environment_configurable(self):
         data = _booted_production(

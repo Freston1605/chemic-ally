@@ -24,12 +24,11 @@ line; the process exits non-zero if any check fails.
 The live Result token tamper check (R013/R014) mints a real token from
 ``POST /hplc/api/simulate/`` using a level id harvested from the DB-backed
 ``GET /hplc/api/levels/``, submits it through ``POST /hplc/api/scores/``
-(Run recording), then submits a single-character-tampered copy that must be
-refused with the uniform non-disclosing 400. A 201 means the Run was
-recorded. Under the retained production signed-cookie sessions the valid
-Result token reaches model validation and is refused with HTTP 400
-``{"errors": {"session_key": ...}}`` without persisting a Run; the probe
-reports that outcome explicitly rather than claiming the Run was recorded.
+(Run recording), and requires HTTP 201 so the Run was actually recorded.
+It then submits a single-character-tampered copy that must be refused with
+the uniform non-disclosing 400. A 400 ``session_key`` validation response
+(which signed-cookie sessions produce because no Run is persisted) is a
+failure, not a pass.
 """
 
 import http.cookiejar
@@ -188,7 +187,8 @@ def _usable_levels(payload):
     ]
 
 
-def _validate_db_api(status, body):
+def _validate_levels_response(status, body):
+    """Validate a levels response, returning (ok, detail, usable_levels)."""
     problems = []
     if status != 200:
         problems.append("status={} (want 200)".format(status))
@@ -214,7 +214,12 @@ def _validate_db_api(status, body):
         detail += ", usable level id={}".format(usable_levels[0]["id"])
     if problems:
         detail += "; " + "; ".join(problems)
-    return not problems, detail
+    return not problems, detail, usable_levels
+
+
+def _validate_db_api(status, body):
+    ok, detail, _usable = _validate_levels_response(status, body)
+    return ok, detail
 
 
 def _validate_balanced(status, body):
@@ -325,32 +330,18 @@ def _validate_valid_recording(status, body):
     """Assert the valid Result token was accepted by Run recording.
 
     A deployment with DB-backed sessions records the Run and answers 201
-    ("Run recorded"). The production settings keep signed-cookie sessions: a
-    fresh or persisted signed cookie cannot supply a storable 40-character
-    session key, so Run recording accepts the Result token and reaches model
-    validation, answering 400 with only ``session_key`` errors and no Run
-    persisted. Accept that validation shape but report it truthfully, and
-    never accept the uniform token rejection or a 5xx.
+    ("Run recorded"). Any other response, including the legacy HTTP 400
+    ``session_key`` validation under signed-cookie sessions, means the Run was
+    not persisted and is a failure.
     """
     if status == 201:
         return True, "Run recorded (201)"
-    if status == 400:
-        try:
-            payload = json.loads(body)
-        except ValueError:
-            payload = None
-        if (
-            isinstance(payload, dict)
-            and set(payload) == {"errors"}
-            and isinstance(payload["errors"], dict)
-            and set(payload["errors"]) == {"session_key"}
-        ):
-            return (
-                True,
-                "Result token accepted; Run not persisted under "
-                "signed-cookie sessions (400 session_key validation)",
-            )
-    return False, "status={} body={!r}".format(status, body[:200])
+    return (
+        False,
+        "status={} body={!r} (want 201 Run recorded)".format(
+            status, body[:200]
+        ),
+    )
 
 
 def _validate_token_rejection(status, body, token):
@@ -386,10 +377,8 @@ def _live_result_token_tamper_check():
     """Live proof of the Result token flow and forgery refusal.
 
     Returns True (PASS) or False (FAIL). There is no skip path: a deployment
-    whose DB-backed ``/hplc/api/levels/`` endpoint is not a usable 200 fails.
-    A valid Result token must be accepted by Run recording: HTTP 201 records
-    the Run; HTTP 400 with only ``session_key`` errors means the Result token
-    was accepted but the Run was not persisted under signed-cookie sessions.
+    whose DB-backed ``/hplc/api/levels/`` endpoint is not a usable 200 fails,
+    and the valid Result token must actually be recorded (HTTP 201).
     """
     try:
         # 1. A level id from the real, DB-backed levels endpoint. Never
@@ -398,27 +387,13 @@ def _live_result_token_tamper_check():
         levels_status, levels_body = _request(
             "/hplc/api/levels/", origin=ORIGIN
         )
-        if levels_status != 200:
-            print(
-                "FAIL: live Result token tamper check (levels endpoint "
-                "returned status={} body={!r})".format(
-                    levels_status, levels_body[:200]
-                )
-            )
-            return False
-        try:
-            levels_payload = json.loads(levels_body)
-        except ValueError:
-            levels_payload = None
-        usable_levels = (
-            _usable_levels(levels_payload)
-            if levels_payload is not None
-            else None
+        levels_ok, levels_detail, usable_levels = _validate_levels_response(
+            levels_status, levels_body
         )
-        if not usable_levels:
+        if not levels_ok:
             print(
                 "FAIL: live Result token tamper check (levels endpoint "
-                "returned status=200 with no usable active level id)"
+                "returned {})".format(levels_detail)
             )
             return False
         level_id = usable_levels[0]["id"]

@@ -44,14 +44,13 @@ No deployment secrets are committed to the repository and CI uses no repository 
 
 | Variable | Default | Notes |
 |---|---|---|
+| `DEBUG` | `False` | Boolean (`true/false`, `1/0`, `yes/no`, `on/off`); malformed values fail boot fast. Keep `False` in production. |
 | `ALLOWED_HOSTS` | `.chemic-ally.xyz` (plus base localhost entries) | Space-separated host list; configure for the chosen domain. |
 | `CSRF_TRUSTED_ORIGINS` | `https://chemic-ally.xyz https://www.chemic-ally.xyz` | Space/comma-separated trusted HTTPS origins. |
 | `PORT` | `8000` | Port gunicorn binds on `0.0.0.0` in the container; Compose publishes `${PORT:-8000}:${PORT:-8000}`. |
 | `THROTTLE_RATE_SIMULATE` | `60/min` | DRF simulate throttle rate (`<requests>/<period>`). Malformed values fail boot fast. |
 | `THROTTLE_RATE_SCORES` | `30/min` | DRF scores throttle rate (`<requests>/<period>`). Malformed values fail boot fast. |
 | `DJANGO_SETTINGS_MODULE` | `config.settings.production` in the image/Compose | Defaulted by `Dockerfile` `ENV` and set explicitly in `compose.yaml`; local `manage.py` defaults to `config.settings.development`. Override only to intentionally select another settings module. |
-
-`DEBUG` is not an environment variable: the selected settings module determines it (`config.settings.production` hard-codes `DEBUG=False`; `config.settings.development` hard-codes `DEBUG=True`).
 
 Local development continues to use SQLite through `config.settings.development`. Production uses PostgreSQL and `config.settings.production`. If `.env` is used, keep it out of version control; `.env.example` is the generic template only.
 
@@ -191,7 +190,7 @@ uv run python scripts/live_probe.py
 CHEMICALLY_PROBE_BASE_URL=https://your-host.example uv run python scripts/live_probe.py
 ```
 
-The probe verifies the apex and `/hplc/` pages return 200, the DB-backed `/hplc/api/levels/` returns 200 JSON with a usable active level id (503 or unseeded data fails, never skips), calculator forms round-trip with CSRF and origin headers, and the Result-token flow: simulate returns a server-signed Result token; submitting it through Run recording reports HTTP 201 ("Run recorded") when the Run is persisted, while under the production signed-cookie sessions the Result token is accepted but HTTP 400 with only `session_key` validation errors means the Run is not persisted; a tampered Result token is refused with the uniform non-disclosing 400. Run it against a seeded PostgreSQL deployment; each check prints PASS/FAIL with the observed outcome and the process exits non-zero on failure.
+The probe verifies the apex and `/hplc/` pages return 200, the DB-backed `/hplc/api/levels/` returns 200 JSON with a usable active level id (503 or unseeded data fails, never skips), calculator forms round-trip with CSRF and origin headers, and the Result-token flow: simulate returns a server-signed Result token; submitting it through Run recording must return HTTP 201 ("Run recorded"), and the probe fails when the Run is not persisted (for example HTTP 400 `session_key` validation under signed-cookie sessions); a tampered Result token is refused with the uniform non-disclosing 400. Run it against a seeded PostgreSQL deployment; each check prints PASS/FAIL with the observed outcome and the process exits non-zero on failure.
 
 ### Troubleshooting Checklist
 

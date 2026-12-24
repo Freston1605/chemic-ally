@@ -8,7 +8,8 @@ from pathlib import Path
 
 from django.test import SimpleTestCase
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+from tests.settings_probe import REPO_ROOT
+
 ENTRYPOINT = REPO_ROOT / "entrypoint.sh"
 
 
@@ -20,7 +21,7 @@ def _write_executable(path, text):
 class EntrypointTests(SimpleTestCase):
     """Entrypoint migrates, creates the cache table, then execs gunicorn."""
 
-    def _run_entrypoint(self, extra_env=None, fail_command=None):
+    def _run_entrypoint(self, extra_env=None, fail_command=None, args=()):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             bin_dir = tmp_path / "bin"
@@ -51,7 +52,7 @@ class EntrypointTests(SimpleTestCase):
             if extra_env:
                 env.update(extra_env)
             result = subprocess.run(
-                [str(ENTRYPOINT)],
+                [str(ENTRYPOINT), *args],
                 cwd=REPO_ROOT,
                 env=env,
                 capture_output=True,
@@ -83,6 +84,13 @@ class EntrypointTests(SimpleTestCase):
                 "gunicorn config.wsgi:application --bind 0.0.0.0:8000",
             ],
         )
+
+    def test_explicit_command_passthrough_skips_default_bootstrap(self):
+        result, log = self._run_entrypoint(
+            args=("python", "manage.py", "seed_hplc_data")
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(log, ["python manage.py seed_hplc_data"])
 
     def test_custom_port_is_honored(self):
         result, log = self._run_entrypoint(extra_env={"PORT": "8080"})
