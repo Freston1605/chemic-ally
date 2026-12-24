@@ -226,7 +226,7 @@ Any host that runs a container and can reach PostgreSQL works: run the image wit
 
 ## Continuous Integration
 
-Automated checks run via one checks-only GitHub Actions workflow, `.github/workflows/ci.yml`, triggered on pull requests and pushes to `main` with concurrency cancellation for superseded runs. CI installs dependencies from `uv.lock` with locked `uv sync --locked` and runs all commands through `uv run --locked`. Parallel independent jobs are:
+Automated checks run via one checks-only GitHub Actions workflow, `.github/workflows/ci.yml`, triggered on pull requests and pushes to `main` with concurrency cancellation for superseded runs. CI installs dependencies from `uv.lock`: lint, typecheck, and test jobs use locked `uv sync --locked` and run commands through `uv run --locked`; the security scan exports an ephemeral production requirement set with `uv export --locked` and runs its scan tools through `uv tool run`. Parallel independent jobs are:
 
 - **Lint:** `uv run --locked ruff check .`
 - **typecheck:** `uv run --locked ty check`

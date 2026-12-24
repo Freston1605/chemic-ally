@@ -40,7 +40,8 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, NamedTuple
+from dataclasses import dataclass, field
+from typing import Any
 
 BASE_URL = os.environ.get(
     "CHEMICALLY_PROBE_BASE_URL", "https://chemic-ally.xyz"
@@ -138,11 +139,23 @@ def _post(path, data, origin=ORIGIN):
     return _send(request)
 
 
-class ValidationResult(NamedTuple):
+@dataclass(frozen=True)
+class ValidationResult:
     """Common outcome returned by probe response validators."""
 
     ok: bool
     detail: str
+
+    def __iter__(self):
+        yield self.ok
+        yield self.detail
+
+
+@dataclass(frozen=True)
+class LevelsValidation(ValidationResult):
+    """Validated levels response with the extracted usable level mappings."""
+
+    usable_levels: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _run(label, fn, validate):
@@ -210,21 +223,6 @@ def _json_or_none(text):
         return None
 
 
-class LevelsValidation(NamedTuple):
-    """Validated levels response embedding the common validation result."""
-
-    result: ValidationResult
-    usable_levels: list[dict[str, Any]]
-
-    @property
-    def ok(self) -> bool:
-        return self.result.ok
-
-    @property
-    def detail(self) -> str:
-        return self.result.detail
-
-
 def _validate_levels_response(status, body) -> LevelsValidation:
     """Validate a levels response and carry usable level mappings."""
     problems = []
@@ -250,9 +248,7 @@ def _validate_levels_response(status, body) -> LevelsValidation:
         detail += ", usable level id={}".format(usable_levels[0]["id"])
     if problems:
         detail += "; " + "; ".join(problems)
-    return LevelsValidation(
-        ValidationResult(not problems, detail), usable_levels
-    )
+    return LevelsValidation(not problems, detail, usable_levels)
 
 
 def _validate_balanced(status, body):

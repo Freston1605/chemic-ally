@@ -49,11 +49,9 @@ def _env_bool(key: str, default: bool = False) -> bool:
     )
 
 
-def _env_list(key: str, default: str, *, comma_separated: bool = False):
+def _env_list(key: str, default: str):
     """Parse a whitespace-separated environment setting into a list."""
     raw = os.environ.get(key, default)
-    if comma_separated:
-        raw = raw.replace(",", " ")
     return [part.strip() for part in raw.split() if part.strip()]
 
 
@@ -70,11 +68,15 @@ ALLOWED_HOSTS = [
     *BASE_ALLOWED_HOSTS,
     *_env_list("ALLOWED_HOSTS", ".chemic-ally.xyz"),
 ]
-CSRF_TRUSTED_ORIGINS = _env_list(
-    "CSRF_TRUSTED_ORIGINS",
-    "https://chemic-ally.xyz https://www.chemic-ally.xyz",
-    comma_separated=True,
-)
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip()
+    for item in _env_list(
+        "CSRF_TRUSTED_ORIGINS",
+        "https://chemic-ally.xyz https://www.chemic-ally.xyz",
+    )
+    for origin in item.split(",")
+    if origin.strip()
+]
 
 
 # ---------------------------------------------------------------------------
