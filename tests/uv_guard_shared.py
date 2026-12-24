@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 
 UV_VERSION = "0.14.0"
-SETUP_UV_ACTION = "astral-sh/setup-uv@v10"
+SETUP_UV_ACTION = "astral-sh/setup-uv@v10.4.2"
 LOCKED_SYNC_COMMAND = "uv sync --locked"
 PIP_INSTALL_RE = re.compile(
     r"(?i)\bpip3?[ \t]+install\b|\bpython3?[ \t]+-m[ \t]+pip\b"
