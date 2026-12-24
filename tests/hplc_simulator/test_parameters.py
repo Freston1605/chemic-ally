@@ -34,3 +34,23 @@ def test_contract_rules():
     assert validate_column_mobile_phase_compatibility(chemistry='C18', ph=8.0) == {
         'ph': 'pH 8.0 exceeds safe range for C18 silica columns (max ~7.5)'
     }
+
+from django.urls import reverse
+from rest_framework.test import APIClient
+
+
+def test_pressure_estimate_endpoint():
+    client = APIClient()
+    response = client.post(
+        reverse('hplc_simulator:api-pressure-estimate'),
+        {
+            'column_length_mm': 150,
+            'column_id_mm': 4.6,
+            'particle_size_um': 5.0,
+            'flow_rate_ml_min': 1.0,
+            'temperature_c': 30.0,
+        },
+        format='json',
+    )
+    assert response.status_code == 200
+    assert abs(response.json()['pressure_bar'] - 120.0) < 5.0
