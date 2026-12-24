@@ -228,7 +228,7 @@ Automated checks run via one checks-only GitHub Actions workflow, `.github/workf
 - **Lint:** `uv run --locked ruff check .`
 - **typecheck:** `uv run --locked ty check`
 - **Test:** copies `.env.example` to `.env`, runs Django deploy checks under `config.settings.ci` (`uv run --locked python manage.py check --deploy --fail-level WARNING`), runs the missing-migration check (`uv run --locked python manage.py makemigrations --check --dry-run`), and runs pytest with scoped coverage (`--cov=hplc_simulator.views --cov=hplc_simulator.serializers --cov=hplc_simulator.exceptions --cov-report=term-missing --cov-fail-under=90`).
-- **Security Scan:** exports an ephemeral production dependency set from the lockfile (`uv export --locked --no-dev --extra production --no-hashes --no-emit-project`), runs blocking exact-pinned `pip-audit` via `uv tool run` with the two documented DRF advisory ignores, runs advisory unpinned `safety`, and uploads `security-scan-results`.
+- **Security Scan:** exports an ephemeral production dependency set from the lockfile (`uv export --locked --no-dev --extra production --no-hashes --no-emit-project`), runs blocking exact-pinned `pip-audit` via `uv tool run` with the documented unfixable Pillow advisory ignore (`CVE-2026-137940`), runs advisory unpinned `safety`, and uploads `security-scan-results`.
 
 CI never builds or pushes container images, never deploys, never runs the live production probe, and requires no cloud credentials. The security scan audits the production ship set rather than development tools; `pip-audit` is the blocking dependency gate and `safety` is advisory only.
 

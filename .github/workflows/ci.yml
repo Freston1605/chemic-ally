@@ -168,15 +168,12 @@ jobs:
       # (the lock-derived export); env mode would also audit the scan tools'
       # own deps (pip, nltk).
       #
-      # --ignore-vuln PYSEC-2026-3827: djangorestframework request.data bypasses
-      #   DATA_UPLOAD_MAX_MEMORY_SIZE for large multipart uploads.
-      # --ignore-vuln PYSEC-2026-3828: djangorestframework AdminRenderer
-      #   information leak on HTTP 400 responses.
-      # The DRF pin at 3.15.2 is deliberate (R020/D015). Neither advisory
-      # applies here: this API is JSON-only, accepts no file uploads, and never
-      # renders AdminRenderer.
+      # --ignore-vuln CVE-2026-137940: Pillow ImageMath integer division/modulo
+      #   by -1 on an untrusted mode-I image. Pillow is pulled transitively by
+      #   ChemPy via matplotlib, has no fixed release, and this app never uses
+      #   ImageMath or processes uploaded images.
       - name: pip-audit (blocking dependency gate)
-        run: uv tool run --from pip-audit==2.10.1 pip-audit -r "${{ runner.temp }}/requirements-production.txt" --format json --output pip-audit-results.json --ignore-vuln PYSEC-2026-3827 --ignore-vuln PYSEC-2026-3828
+        run: uv tool run --from pip-audit==2.10.1 pip-audit -r "${{ runner.temp }}/requirements-production.txt" --format json --output pip-audit-results.json --ignore-vuln CVE-2026-137940
 
       # safety check is deprecated and exits 64; it is kept explicitly
       # non-blocking and advisory only. It runs unpinned via uv tool execution

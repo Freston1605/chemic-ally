@@ -88,7 +88,7 @@ CI pipeline order (parallel jobs): Lint (ruff), Typecheck (ty), Test (deploy che
 - **Lint:** `uv run --locked ruff check .`
 - **Typecheck:** `uv run --locked ty check`
 - **Test:** deploys checks under `config.settings.ci` with `uv run --locked python manage.py check --deploy --fail-level WARNING`; missing-migration check with `uv run --locked python manage.py makemigrations --check --dry-run`; full pytest suite with scoped coverage (`hplc_simulator.views`, `hplc_simulator.serializers`, `hplc_simulator.exceptions`) and a 90% floor.
-- **Security Scan:** exports the locked production ship set to an ephemeral runner temp file (`uv export --locked --no-dev --extra production --no-hashes --no-emit-project`), runs exact-pinned blocking `pip-audit` via `uv tool run` with the two documented DRF advisory ignores (`PYSEC-2026-3827`, `PYSEC-2026-3828`), runs advisory unpinned `safety` via `uv tool run`, and uploads `pip-audit-results.json` and `safety-results.json` as `security-scan-results` for 30 days.
+- **Security Scan:** exports the locked production ship set to an ephemeral runner temp file (`uv export --locked --no-dev --extra production --no-hashes --no-emit-project`), runs exact-pinned blocking `pip-audit` via `uv tool run` with the single documented Pillow advisory ignore (`CVE-2026-137940`), runs advisory unpinned `safety` via `uv tool run`, and uploads `pip-audit-results.json` and `safety-results.json` as `security-scan-results` for 30 days.
 
 There is no build, push, deploy, live-probe, or cloud-credential step in CI. The live production probe is manual only.
 

@@ -58,12 +58,12 @@ from tests.uv_guard_shared import (
 
 BASE_DEPENDENCIES = (
     "chempy==0.9.0",
-    "Django==5.2.18",
+    "Django==5.2.20",
     "Pint==0.24.4",
     "pyparsing==3.2.3",
     "python-dotenv==1.2.4",
     "whitenoise==6.12.0",
-    "djangorestframework==3.15.2",
+    "djangorestframework==3.18.2",
     "numpy>=2.1.0,<3",
     "scipy>=1.14.0,<2",
 )
@@ -164,9 +164,10 @@ SCOPED_COV_MODULES = (
     "hplc_simulator.exceptions",
 )
 
-# The two djangorestframework advisories that are deliberately allowlisted
-# under the R020/D015 DRF pin (PYSEC-2026-3827, PYSEC-2026-3828).
-DRF_ADVISORY_IGNORES = ("PYSEC-2026-3827", "PYSEC-2026-3828")
+# The Pillow advisory allowlisted because it has no fixed release and the
+# app never uses ImageMath or untrusted images (Pillow arrives via ChemPy).
+PIP_AUDIT_IGNORES = ("CVE-2026-137940",)
+PIP_AUDIT_IGNORE_COUNT = len(PIP_AUDIT_IGNORES)
 
 # The single-line `run:` for the blocking pip-audit step (uv tool run).
 PIP_AUDIT_RUN_RE = re.compile(
@@ -1151,16 +1152,17 @@ def _security_scan_job_errors(workflow_text):
                 errors.append(
                     "pip-audit must keep writing pip-audit-results.json"
                 )
-            for advisory in DRF_ADVISORY_IGNORES:
+            for advisory in PIP_AUDIT_IGNORES:
                 if f"--ignore-vuln {advisory}" not in run:
                     errors.append(
-                        f"pip-audit must allowlist {advisory} (deliberate "
-                        "DRF pin, R020/D015)"
+                        f"pip-audit must allowlist {advisory} "
+                        "(unfixable Pillow advisory, unused code path)"
                     )
-            if run.count("--ignore-vuln") != 2:
+            if run.count("--ignore-vuln") != PIP_AUDIT_IGNORE_COUNT:
                 errors.append(
-                    "the pip-audit allowlist must stay exactly the two DRF "
-                    "advisories; widening it weakens R008"
+                    "the pip-audit allowlist must stay exactly the "
+                    "documented unapplicable advisories; widening it "
+                    "weakens R008"
                 )
 
     safety_step = _step_block(workflow_text, SECURITY_SCAN_SAFETY_STEP)
@@ -1671,8 +1673,8 @@ class ProjectManifestNegativeTests(SimpleTestCase):
             ("package-true", "package = false", "package = true"),
             (
                 "base-pin-drift",
-                '"Django==5.2.18"',
-                '"Django==5.2.19"',
+                '"Django==5.2.20"',
+                '"Django==5.2.21"',
             ),
             (
                 "base-relaxed-constraint",
@@ -1703,7 +1705,7 @@ class ProjectManifestNegativeTests(SimpleTestCase):
             (
                 "dev-duplicates-base",
                 '    "pytest==8.4.0",\n',
-                '    "pytest==8.4.0",\n    "Django==5.2.18",\n',
+                '    "pytest==8.4.0",\n    "Django==5.2.20",\n',
             ),
             (
                 "build-system-added",
@@ -1797,8 +1799,8 @@ class UVLockfileNegativeTests(SimpleTestCase):
             ),
             (
                 "django-drift",
-                'name = "django"\nversion = "5.2.18"',
-                'name = "django"\nversion = "5.2.19"',
+                'name = "django"\nversion = "5.2.20"',
+                'name = "django"\nversion = "5.2.21"',
             ),
             (
                 "ruff-drift",
@@ -2046,7 +2048,7 @@ class FinalUVContractNegativeTests(SimpleTestCase):
             (root / "README.txt").write_text("notes\n", encoding="utf-8")
             self.assertEqual(_requirements_cleanup_errors(root), [])
             generated = root / "requirements-production.txt"
-            generated.write_text("Django==5.2.18\n", encoding="utf-8")
+            generated.write_text("Django==5.2.20\n", encoding="utf-8")
             self.assertTrue(_requirements_cleanup_errors(root))
             generated.unlink()
             legacy_dir = root / "requirements"
@@ -2403,15 +2405,15 @@ class CoverageGateWiringTests(SimpleTestCase):
 
 
 class DependencyPinTests(SimpleTestCase):
-    """R020: DRF is pinned and must not drift."""
+    """DRF is pinned and must not drift."""
 
     def test_djangorestframework_stays_pinned(self):
         data = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
         self.assertIn(
-            "djangorestframework==3.15.2",
+            "djangorestframework==3.18.2",
             data["project"]["dependencies"],
-            "pyproject.toml must keep djangorestframework==3.15.2 "
-            "(R020 pin guard).",
+            "pyproject.toml must keep djangorestframework==3.18.2 "
+            "(security-upgraded pin guard).",
         )
 
 
@@ -2455,21 +2457,21 @@ class DependencyAuditGateTests(SimpleTestCase):
             "pip-audit must not scan a legacy requirements path.",
         )
 
-    def test_pip_audit_allowlist_is_exactly_the_two_drf_advisories(self):
+    def test_pip_audit_allowlist_is_exactly_the_pillow_advisory(self):
         run = self._pip_audit_run()
-        for advisory in DRF_ADVISORY_IGNORES:
+        for advisory in PIP_AUDIT_IGNORES:
             self.assertIn(
                 f"--ignore-vuln {advisory}",
                 run,
-                f"pip-audit must allowlist {advisory} (deliberate DRF pin, "
-                "R020/D015) or the blocking gate goes red for an unused code "
-                "path (AdminRenderer / multipart uploads).",
+                f"pip-audit must allowlist {advisory} (unfixable Pillow "
+                "advisory, unused ImageMath/image path) or the blocking "
+                "gate goes red for an unapplicable code path.",
             )
         self.assertEqual(
             run.count("--ignore-vuln"),
-            2,
-            "the pip-audit allowlist must stay minimal (only the two DRF "
-            "advisories); widening it silently weakens R008.",
+            PIP_AUDIT_IGNORE_COUNT,
+            "the pip-audit allowlist must stay minimal (only the documented "
+            "unapplicable advisory); widening it silently weakens R008.",
         )
 
     def test_pip_audit_tool_is_pinned(self):
@@ -2622,8 +2624,8 @@ class SecurityScanWorkflowNegativeTests(SimpleTestCase):
                 ),
                 (
                     "pip-audit-nonblocking",
-                    "--ignore-vuln PYSEC-2026-3828\n",
-                    "--ignore-vuln PYSEC-2026-3828 || true\n",
+                    "--ignore-vuln CVE-2026-137940\n",
+                    "--ignore-vuln CVE-2026-137940 || true\n",
                 ),
                 (
                     "pip-audit-continue-on-error",
@@ -2633,13 +2635,13 @@ class SecurityScanWorkflowNegativeTests(SimpleTestCase):
                 ),
                 (
                     "pip-audit-extra-ignore",
-                    "--ignore-vuln PYSEC-2026-3828\n",
-                    "--ignore-vuln PYSEC-2026-3828 "
-                    "--ignore-vuln PYSEC-2026-9999\n",
+                    "--ignore-vuln CVE-2026-137940\n",
+                    "--ignore-vuln CVE-2026-137940 "
+                    "--ignore-vuln CVE-2026-9999\n",
                 ),
                 (
                     "pip-audit-missing-ignore",
-                    " --ignore-vuln PYSEC-2026-3828\n",
+                    " --ignore-vuln CVE-2026-137940\n",
                     "\n",
                 ),
                 (
@@ -2881,11 +2883,11 @@ class CalibrationPinsTests(SimpleTestCase):
     def test_django_pin_matches_pip_audit_calibration(self):
         data = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
         self.assertIn(
-            "Django==5.2.18",
+            "Django==5.2.20",
             data["project"]["dependencies"],
-            "pyproject.toml must pin Django==5.2.18 (the pip-audit "
-            "calibration): drift re-opens advisories the allowlist does not "
-            "cover and turns the blocking scan red.",
+            "pyproject.toml must pin Django==5.2.20 (security-upgraded "
+            "pip-audit calibration): drift re-opens advisories and turns "
+            "the blocking scan red.",
         )
 
     def test_python_dotenv_pin_matches_pip_audit_calibration(self):
