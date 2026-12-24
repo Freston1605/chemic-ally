@@ -4,14 +4,15 @@
 # seed_hplc_data is intentionally manual and never run on startup.
 set -eu
 
-# Allow explicit one-off commands (for example a management command passed
-# with `docker run ... python manage.py ...`) to bypass the default bootstrap.
+python manage.py migrate --noinput
+python manage.py createcachetable
+
+# Bootstrap always runs first; an explicit command (for example a one-off
+# management command passed to `docker run ... python manage.py ...`) replaces
+# only the default gunicorn process.
 if [ "$#" -gt 0 ]; then
   exec "$@"
 fi
-
-python manage.py migrate --noinput
-python manage.py createcachetable
 
 exec gunicorn config.wsgi:application \
   --bind "0.0.0.0:${PORT:-8000}"

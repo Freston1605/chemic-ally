@@ -15,6 +15,7 @@ from pathlib import Path
 from django.test import SimpleTestCase
 
 from tests.settings_probe import (
+    DUMMY_PRODUCTION_ENV,
     DUMMY_PRODUCTION_SECRET_KEY as DUMMY_SECRET_KEY,
     REPO_ROOT,
     booted_settings as _booted_settings,
@@ -91,9 +92,11 @@ def _booted_production(extra_env=None, settings_module="config.settings.producti
 
 
 def _production_env(**overrides):
-    env = {"SECRET_KEY": DUMMY_SECRET_KEY, "DATABASE_URL": DUMMY_DATABASE_URL}
-    env.update(overrides)
-    return env
+    return {
+        **DUMMY_PRODUCTION_ENV,
+        "DATABASE_URL": DUMMY_DATABASE_URL,
+        **overrides,
+    }
 
 
 class ProductionDatabaseConfigTests(SimpleTestCase):
@@ -128,6 +131,19 @@ class ProductionDatabaseConfigTests(SimpleTestCase):
         combined = (result.stdout or "") + (result.stderr or "")
         self.assertIn("ImproperlyConfigured", combined)
         self.assertIn("DATABASE_URL", combined)
+
+    def test_non_postgres_database_url_fails_fast(self):
+        for url in (
+            "sqlite:///db.sqlite3",
+            "mysql://user:pass@db.example.com:3306/chemically",
+        ):
+            with self.subTest(url=url):
+                result = _settings_probe(_production_env(DATABASE_URL=url))
+                self.assertNotEqual(result.returncode, 0)
+                combined = (result.stdout or "") + (result.stderr or "")
+                self.assertIn("ImproperlyConfigured", combined)
+                self.assertIn("DATABASE_URL", combined)
+                self.assertIn("PostgreSQL", combined)
 
 
 class ProductionEnvironmentTests(SimpleTestCase):

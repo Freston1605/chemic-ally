@@ -103,12 +103,14 @@ X_FRAME_OPTIONS = "DENY"
 # Database  (PostgreSQL via generic DATABASE_URL)
 # ---------------------------------------------------------------------------
 
-DATABASES = {
-    "default": dj_database_url.parse(
-        _required_env("DATABASE_URL"),
-        conn_max_age=0,
+_database_url = _required_env("DATABASE_URL")
+_database_config = dj_database_url.parse(_database_url, conn_max_age=0)
+if _database_config.get("ENGINE") != "django.db.backends.postgresql":
+    raise ImproperlyConfigured(
+        "Production setting DATABASE_URL must be a PostgreSQL connection URL "
+        "(postgres:// or postgresql://)."
     )
-}
+DATABASES = {"default": _database_config}
 
 
 # ---------------------------------------------------------------------------

@@ -7,11 +7,11 @@ the settings module is imported -- DRF parses the rate lazily, at request
 time, so a typo would otherwise surface as a 500 on the first throttled
 request instead of a failed deploy.
 
-Each case boots the real production settings module in a subprocess with an
-explicitly built, hermetic environment (same pattern as
-``tests/test_settings_matrix.py``): the parent's environment minus
-``SECRET_KEY``, plus the ``DATABASE_URL`` variable production requires, and
-``DOTENV_PATH=""`` so a stray ``.env`` cannot supply a value.
+Each case boots the real production settings module in a subprocess with the
+shared hermetic harness in ``tests/settings_probe.py``: inherited
+settings/database/debug variables are scrubbed, explicit test environment
+values are supplied, and ``DOTENV_PATH=""`` prevents a stray ``.env`` from
+supplying values.
 
 ``SimpleTestCase`` is used deliberately: these checks never touch the
 database.

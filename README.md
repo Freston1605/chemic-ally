@@ -47,7 +47,7 @@ chemic-ally/
 ├── uv.lock                 # Committed universal lockfile
 ├── Dockerfile              # Portable multi-stage image (python:3.14-slim + pinned uv)
 ├── compose.yaml            # Single-service Docker Compose definition
-├── entrypoint.sh           # Container startup: migrate, createcachetable, exec gunicorn
+├── entrypoint.sh           # Container startup: migrate, createcachetable, exec command or gunicorn
 ├── .env.example            # Generic environment variable template
 ├── scripts/
 │   └── live_probe.py       # Manual stdlib-only live production smoke probe
@@ -186,7 +186,7 @@ Local development uses SQLite via `config.settings.development`; the portable co
 The container contract is deliberately host-agnostic:
 
 - **Build:** `Dockerfile` uses `python:3.14-slim` with a pinned multi-stage uv binary, copies `pyproject.toml`/`uv.lock` before app source for layer caching, installs only the locked production extra with `uv sync --locked --no-dev --extra production`, then runs `collectstatic --noinput` under `config.settings.production` with build-only placeholder values.
-- **Startup:** `entrypoint.sh` runs `python manage.py migrate --noinput` and then `python manage.py createcachetable` idempotently before `exec gunicorn config.wsgi:application --bind 0.0.0.0:${PORT:-8000}`. If either bootstrap command fails, the container exits non-zero before gunicorn starts. `seed_hplc_data` is never automatic.
+- **Startup:** `entrypoint.sh` runs `python manage.py migrate --noinput` and then `python manage.py createcachetable` idempotently before starting the app. If a bootstrap command fails, the container exits non-zero. With no arguments it `exec`s gunicorn on `0.0.0.0:${PORT:-8000}`; with an explicit command argument it `exec`s that command after the same bootstrap (so one-off container commands still get a migrated schema/cache table). `seed_hplc_data` is never automatic.
 - **Static assets:** WhiteNoise serves collected, compressed, manifest-versioned assets from the image; no CDN or sidecar web server is required.
 - **Scaling caveat:** startup migrations and cache-table creation assume a single container instance. Multi-replica migration races are a documented caveat for future scaling work.
 
@@ -256,7 +256,7 @@ uv run python scripts/live_probe.py
 CHEMICALLY_PROBE_BASE_URL=https://your-host.example uv run python scripts/live_probe.py
 ```
 
-The probe checks the apex and `/hplc/` pages, the DB-backed `/hplc/api/levels/` endpoint (expects HTTP 200 JSON with a usable active level id; a 503 or unseeded database is a failure, not a skip), calculator form round trips with CSRF tokens, and the Result-token flow: simulate returns a server-signed Result token; submitting it through Run recording must yield HTTP 201 ("Run recorded"), and the probe fails if the Run is not persisted (for example the HTTP 400 `session_key` validation under signed-cookie sessions); a tampered Result token is refused with the uniform non-disclosing 400. Each check prints PASS/FAIL with the observed outcome and the process exits non-zero on any failure.
+The probe checks the apex and `/hplc/` pages, the DB-backed `/hplc/api/levels/` endpoint (expects HTTP 200 JSON with a usable active level id; a 503 or unseeded database is a failure, not a skip), calculator form round trips with CSRF tokens, and the Result-token flow: simulate returns a server-signed Result token; submitting it through Run recording yields HTTP 201 ("Run recorded") when the Run is persisted, or under the production signed-cookie sessions the Result token is accepted but HTTP 400 `session_key` validation means the Run is not persisted (reported truthfully, never claimed as recorded); a tampered Result token is refused with the uniform non-disclosing 400. Each check prints PASS/FAIL with the observed outcome and the process exits non-zero on any failure.
 
 ## Deferred Follow-ups
 

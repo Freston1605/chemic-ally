@@ -85,12 +85,19 @@ class EntrypointTests(SimpleTestCase):
             ],
         )
 
-    def test_explicit_command_passthrough_skips_default_bootstrap(self):
+    def test_explicit_command_runs_after_default_bootstrap(self):
         result, log = self._run_entrypoint(
             args=("python", "manage.py", "seed_hplc_data")
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(log, ["python manage.py seed_hplc_data"])
+        self.assertEqual(
+            log,
+            [
+                "python manage.py migrate --noinput",
+                "python manage.py createcachetable",
+                "python manage.py seed_hplc_data",
+            ],
+        )
 
     def test_custom_port_is_honored(self):
         result, log = self._run_entrypoint(extra_env={"PORT": "8080"})

@@ -26,11 +26,11 @@ failure rather than an importlib cache artifact:
   ImproperlyConfigured (the settings-level fail-fast proof for R016,
   complementing the manage.py-level test from S05-T01).
 
-The child environment is built explicitly -- the parent environment minus
-SECRET_KEY, plus PYTHONPATH/PATH, with DOTENV_PATH="" so base.py's
-``load_dotenv`` cannot read a stray ``.env`` from an ancestor directory --
-so a developer's shell exports or pytest-env injection cannot make a case
-pass for the wrong reason.
+The child environment is built explicitly with the shared hermetic harness in
+``tests/settings_probe.py``: inherited settings/database/debug variables are
+scrubbed, ``PYTHONPATH``/``PATH`` are set, and ``DOTENV_PATH=""`` disables
+base.py's ``load_dotenv`` so a stray ``.env`` cannot supply values and make a
+case pass for the wrong reason.
 
 ``SimpleTestCase`` is used deliberately: none of these checks touch the
 database.

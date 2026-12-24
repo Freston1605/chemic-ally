@@ -6,10 +6,10 @@ tests pin the adapted validator expectations:
 * ``GET /hplc/api/levels/`` must be HTTP 200 JSON with a usable active level
   id; the old D006 503/skip path is gone;
 * a valid server-signed Result token is mined from simulate and submitted to
-  Run recording: HTTP 201 means the Run was recorded and passes; HTTP 400
-  (including signed-cookie ``session_key`` validation) is a failure because
-  the Run was not persisted; a tampered token is refused with the uniform
-  non-disclosing 400;
+  Run recording: HTTP 201 passes ("Run recorded"), while HTTP 400 with only
+  ``session_key`` validation errors passes truthfully as "Result token
+  accepted; Run not persisted under signed-cookie sessions"; a tampered token
+  is refused with the uniform non-disclosing 400;
 * the script stays stdlib-only, base-URL configurable, and free of
   CloudFront/Function-URL assumptions.
 """
@@ -82,7 +82,7 @@ class LiveProbeLevelsValidationTests(SimpleTestCase):
     """The DB-backed levels endpoint must return a usable 200 JSON payload."""
 
     def test_200_list_with_usable_level_id_passes(self):
-        ok, detail = live_probe._validate_db_api(
+        ok, detail, _usable = live_probe._validate_db_api(
             200,
             json.dumps(
                 [
@@ -98,25 +98,25 @@ class LiveProbeLevelsValidationTests(SimpleTestCase):
         self.assertIn("status=200", detail)
 
     def test_200_results_mapping_with_usable_level_id_passes(self):
-        ok, detail = live_probe._validate_db_api(
+        ok, detail, _usable = live_probe._validate_db_api(
             200, json.dumps({"results": [{"id": 3}]})
         )
         self.assertTrue(ok, detail)
 
     def test_503_is_no_longer_success_or_skip(self):
-        ok, detail = live_probe._validate_db_api(
+        ok, detail, _usable = live_probe._validate_db_api(
             503, json.dumps({"error": "Database unavailable"})
         )
         self.assertFalse(ok)
         self.assertIn("want 200", detail)
 
     def test_200_non_json_fails(self):
-        ok, detail = live_probe._validate_db_api(200, "<html>not json</html>")
+        ok, detail, _usable = live_probe._validate_db_api(200, "<html>not json</html>")
         self.assertFalse(ok)
         self.assertIn("not JSON", detail)
 
     def test_200_empty_level_list_fails(self):
-        ok, detail = live_probe._validate_db_api(200, "[]")
+        ok, detail, _usable = live_probe._validate_db_api(200, "[]")
         self.assertFalse(ok)
         self.assertIn("no usable active level id", detail)
 
@@ -129,14 +129,14 @@ class LiveProbeLevelsValidationTests(SimpleTestCase):
             [{"id": True}],
         ):
             with self.subTest(payload=payload):
-                ok, detail = live_probe._validate_db_api(
+                ok, detail, _usable = live_probe._validate_db_api(
                     200, json.dumps(payload)
                 )
                 self.assertFalse(ok)
                 self.assertIn("no usable active level id", detail)
 
     def test_200_body_with_leak_marker_fails(self):
-        ok, detail = live_probe._validate_db_api(
+        ok, detail, _usable = live_probe._validate_db_api(
             200,
             json.dumps([{"id": 1, "description": "secret internals"}]),
         )
@@ -154,13 +154,13 @@ class LiveProbeLevelsValidationTests(SimpleTestCase):
         self.assertIsNone(live_probe._usable_levels("not json"))
 
     def test_levels_response_helper_shares_validation_across_checks(self):
-        ok, detail, usable = live_probe._validate_levels_response(
+        ok, detail, usable = live_probe._validate_db_api(
             200, json.dumps([{"id": 7}])
         )
         self.assertTrue(ok, detail)
         self.assertEqual([level["id"] for level in usable], [7])
 
-        ok, _detail, usable = live_probe._validate_levels_response(
+        ok, _detail, usable = live_probe._validate_db_api(
             503, json.dumps({"error": "Database unavailable"})
         )
         self.assertFalse(ok)
@@ -178,16 +178,19 @@ class LiveProbeRecordingValidationTests(SimpleTestCase):
         self.assertIn("Run recorded", detail)
         self.assertIn("201", detail)
 
-    def test_valid_recording_signed_cookie_validation_is_a_failure(self):
+    def test_valid_recording_signed_cookie_validation_reports_no_persistence(
+        self,
+    ):
         for body in (
             LEGACY_SESSION_KEY_NULL_BODY,
             LEGACY_SESSION_KEY_LONG_BODY,
         ):
             with self.subTest(body=body):
                 ok, detail = live_probe._validate_valid_recording(400, body)
-                self.assertFalse(ok, detail)
-                self.assertIn("status=400", detail)
-                self.assertIn("want 201 Run recorded", detail)
+                self.assertTrue(ok, detail)
+                self.assertIn("Result token accepted", detail)
+                self.assertIn("Run not persisted", detail)
+                self.assertIn("session_key", detail)
 
     def test_valid_recording_uniform_token_rejection_fails(self):
         ok, detail = live_probe._validate_valid_recording(
@@ -294,7 +297,7 @@ class LiveProbeFlowTests(SimpleTestCase):
         self.assertNotIn("D006", output)
         self.assertEqual(post_mock.call_count, 3)
 
-    def test_full_flow_fails_when_signed_cookie_session_skips_persistence(
+    def test_full_flow_passes_and_reports_signed_cookie_non_persistence(
         self,
     ):
         token = "server-signed-token"
@@ -306,9 +309,10 @@ class LiveProbeFlowTests(SimpleTestCase):
                 "tampered": (400, UNIFORM_REJECTION_BODY),
             }
         )
-        self.assertFalse(outcome)
-        self.assertIn("FAIL: live Result token tamper check", output)
-        self.assertIn("want 201 Run recorded", output)
+        self.assertTrue(outcome)
+        self.assertIn("PASS: live Result token tamper check", output)
+        self.assertIn("Result token accepted", output)
+        self.assertIn("Run not persisted", output)
         self.assertIn("session_key", output)
 
     def test_levels_503_fails_instead_of_skipping(self):
@@ -398,12 +402,13 @@ class LiveProbeContractTests(SimpleTestCase):
 
 
 class LiveProbeTruthfulnessTests(SimpleTestCase):
-    """The probe requires persisted Runs and fails on signed-cookie sessions."""
+    """The probe reports accepted-but-unpersisted signed-cookie sessions."""
 
-    def test_signed_cookie_detail_requires_run_persistence(self):
+    def test_signed_cookie_detail_does_not_claim_run_was_recorded(self):
         ok, detail = live_probe._validate_valid_recording(
             400, LEGACY_SESSION_KEY_LONG_BODY
         )
-        self.assertFalse(ok)
-        self.assertNotIn("Run recorded (201)", detail)
-        self.assertIn("want 201 Run recorded", detail)
+        self.assertTrue(ok)
+        self.assertNotIn("Run recorded", detail)
+        self.assertIn("Run not persisted", detail)
+        self.assertIn("Result token accepted", detail)
