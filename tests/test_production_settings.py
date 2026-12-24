@@ -78,8 +78,10 @@ print(json.dumps({
 """
 
 
-def _settings_probe(extra_env=None, settings_module="config.settings.production"):
-    return run_settings_probe(SETTINGS_SNIPPET, settings_module, extra_env)
+def _settings_probe(extra_env=None):
+    return run_settings_probe(
+        SETTINGS_SNIPPET, "config.settings.production", extra_env
+    )
 
 
 def _booted_production(extra_env=None, settings_module="config.settings.production"):

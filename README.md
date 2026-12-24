@@ -170,7 +170,7 @@ ChemicAlly's production contract is provider-neutral and entirely environment-ba
 | Variable | Default / Behavior |
 |---|---|
 | `DEBUG` | Boolean production debug flag (`false` by default; fail-fast on malformed values). Keep `False` in production. |
-| `ALLOWED_HOSTS` | Space-separated hosts; production default `.chemic-ally.xyz`. |
+| `ALLOWED_HOSTS` | Space-separated hosts; production default `.chemic-ally.xyz` plus the base loopback entries (`localhost`, `127.0.0.1`). |
 | `CSRF_TRUSTED_ORIGINS` | Space/comma-separated HTTPS origins; production default `https://chemic-ally.xyz https://www.chemic-ally.xyz`. |
 | `PORT` | Port gunicorn binds on `0.0.0.0` in the container; default `8000`. Compose maps `${PORT:-8000}` on both sides. |
 | `THROTTLE_RATE_SIMULATE` | DRF simulate throttle rate (requests/period), default `60/min`. Malformed values fail production boot fast. |

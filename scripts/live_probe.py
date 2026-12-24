@@ -211,11 +211,18 @@ def _json_or_none(text):
 
 
 class LevelsValidation(NamedTuple):
-    """Validated levels response outcome and usable level mappings."""
+    """Validated levels response embedding the common validation result."""
 
-    ok: bool
-    detail: str
+    result: ValidationResult
     usable_levels: list[dict[str, Any]]
+
+    @property
+    def ok(self) -> bool:
+        return self.result.ok
+
+    @property
+    def detail(self) -> str:
+        return self.result.detail
 
 
 def _validate_levels_response(status, body) -> LevelsValidation:
@@ -243,7 +250,9 @@ def _validate_levels_response(status, body) -> LevelsValidation:
         detail += ", usable level id={}".format(usable_levels[0]["id"])
     if problems:
         detail += "; " + "; ".join(problems)
-    return LevelsValidation(not problems, detail, usable_levels)
+    return LevelsValidation(
+        ValidationResult(not problems, detail), usable_levels
+    )
 
 
 def _validate_balanced(status, body):

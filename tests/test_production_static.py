@@ -21,16 +21,14 @@ from tests.settings_probe import (
     load_production_settings_module,
 )
 
-PROJECT_ROOT = REPO_ROOT
+PRODUCTION_MODULE_NAME = "config.settings.production_static_under_test"
 
 
 class ProductionStaticServingTests(SimpleTestCase):
     """A collected static asset is served with DEBUG=False and manifest URLs."""
 
     def test_collected_manifest_asset_is_served_through_middleware_stack(self):
-        production = load_production_settings_module(
-            "config.settings.production_static_under_test"
-        )
+        production = load_production_settings_module(PRODUCTION_MODULE_NAME)
         with tempfile.TemporaryDirectory() as static_root:
             with self.settings(
                 DEBUG=False,
@@ -62,7 +60,7 @@ class ProductionStaticServingTests(SimpleTestCase):
         body = b"".join(
             cast(Any, response).streaming_content
         ).decode("utf-8")
-        expected = (PROJECT_ROOT / "static" / "css" / "style.css").read_text(
+        expected = (REPO_ROOT / "static" / "css" / "style.css").read_text(
             encoding="utf-8"
         )
         self.assertEqual(body, expected)
@@ -75,7 +73,5 @@ class ProductionStaticServingTests(SimpleTestCase):
         from config.settings import base as base_settings
 
         before = list(base_settings.ALLOWED_HOSTS)
-        load_production_settings_module(
-            "config.settings.production_static_under_test"
-        )
+        load_production_settings_module(PRODUCTION_MODULE_NAME)
         self.assertEqual(base_settings.ALLOWED_HOSTS, before)

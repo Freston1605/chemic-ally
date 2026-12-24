@@ -29,12 +29,20 @@ from tests.uv_guard_shared import (
 )
 
 
+class DockerStage(NamedTuple):
+    """One parsed Dockerfile FROM stage."""
+
+    position: int
+    image: str
+    alias: str | None
+
+
 class DockerStageResult(NamedTuple):
     """Validated Dockerfile stage boundary and uv source stage."""
 
     errors: list[str]
     final_pos: int | None
-    uv_stage: tuple[int, str, str | None] | None
+    uv_stage: DockerStage | None
 
 
 def _docker_instructions(dockerfile_text):
@@ -70,12 +78,14 @@ def _dockerfile_stage_errors(dockerfile_text, instructions, canonical_uv):
         )
         if match:
             from_entries.append(
-                (position, match.group(1), match.group(2))
+                DockerStage(position, match.group(1), match.group(2))
             )
     if not from_entries:
         return DockerStageResult(errors, None, None)
 
-    final_pos, final_image, _final_alias = from_entries[-1]
+    final_stage = from_entries[-1]
+    final_pos = final_stage.position
+    final_image = final_stage.image
     if final_image != PORTABLE_BASE_IMAGE:
         errors.append(
             "Dockerfile final runtime image must be the portable Python "
@@ -86,9 +96,9 @@ def _dockerfile_stage_errors(dockerfile_text, instructions, canonical_uv):
     uv_stages = [
         entry
         for entry in from_entries
-        if entry[1] == UV_SOURCE_IMAGE_REPO
-        or entry[1].startswith(UV_SOURCE_IMAGE_REPO + ":")
-        or entry[1].startswith(UV_SOURCE_IMAGE_REPO + "@")
+        if entry.image == UV_SOURCE_IMAGE_REPO
+        or entry.image.startswith(UV_SOURCE_IMAGE_REPO + ":")
+        or entry.image.startswith(UV_SOURCE_IMAGE_REPO + "@")
     ]
     if len(uv_stages) != 1:
         errors.append(
@@ -97,7 +107,9 @@ def _dockerfile_stage_errors(dockerfile_text, instructions, canonical_uv):
         )
     uv_stage = uv_stages[0] if len(uv_stages) == 1 else None
     if uv_stage is not None:
-        uv_pos, uv_image, uv_alias = uv_stage
+        uv_pos = uv_stage.position
+        uv_image = uv_stage.image
+        uv_alias = uv_stage.alias
         if uv_pos >= final_pos:
             errors.append(
                 "the pinned uv source must be a multi-stage build stage "
@@ -165,8 +177,8 @@ def _dockerfile_runtime_env_errors(final_lines, uv_stage):
                 f"config.settings.production (found {line!r})"
             )
 
-    if uv_stage is not None and uv_stage[2]:
-        alias = re.escape(uv_stage[2])
+    if uv_stage is not None and uv_stage.alias:
+        alias = re.escape(uv_stage.alias)
         copy_uv_pattern = re.compile(
             r"(?i)^COPY[ \t]+--from="
             + alias

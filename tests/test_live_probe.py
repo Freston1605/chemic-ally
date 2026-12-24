@@ -244,8 +244,18 @@ class LiveProbeRecordingValidationTests(SimpleTestCase):
 class LiveProbeFlowTests(SimpleTestCase):
     """The tamper flow runs end to end without D006 503/skip behavior."""
 
-    def _run_flow(self, responses):
-        """Drive the check with patched request helpers, capturing stdout."""
+    def _run_flow(self, overrides=None):
+        """Drive the check with patched helpers, merging canonical responses."""
+        responses = {
+            "levels": (200, json.dumps([{"id": 9}])),
+            "simulate": (200, _simulate_body()),
+            "valid": (
+                201,
+                json.dumps({"status": "score recorded", "score_id": 1}),
+            ),
+            "tampered": (400, UNIFORM_REJECTION_BODY),
+        }
+        responses.update(overrides or {})
         request_responses = {
             "/hplc/api/levels/": responses["levels"],
             "/hplc/api/simulate/": (405, ""),
@@ -275,18 +285,7 @@ class LiveProbeFlowTests(SimpleTestCase):
         return outcome, output.getvalue(), request_mock, post_mock
 
     def test_full_flow_passes_when_run_recorded_201(self):
-        token = "server-signed-token"
-        outcome, output, _request_mock, post_mock = self._run_flow(
-            {
-                "levels": (200, json.dumps([{"id": 9}])),
-                "simulate": (200, _simulate_body(token)),
-                "valid": (
-                    201,
-                    json.dumps({"status": "score recorded", "score_id": 1}),
-                ),
-                "tampered": (400, UNIFORM_REJECTION_BODY),
-            }
-        )
+        outcome, output, _request_mock, post_mock = self._run_flow()
         self.assertTrue(outcome)
         self.assertIn("PASS: live Result token tamper check", output)
         self.assertIn("Run recorded", output)
@@ -297,14 +296,8 @@ class LiveProbeFlowTests(SimpleTestCase):
     def test_full_flow_passes_and_reports_signed_cookie_non_persistence(
         self,
     ):
-        token = "server-signed-token"
         outcome, output, _request_mock, _post_mock = self._run_flow(
-            {
-                "levels": (200, json.dumps([{"id": 9}])),
-                "simulate": (200, _simulate_body(token)),
-                "valid": (400, LEGACY_SESSION_KEY_LONG_BODY),
-                "tampered": (400, UNIFORM_REJECTION_BODY),
-            }
+            {"valid": (400, LEGACY_SESSION_KEY_LONG_BODY)}
         )
         self.assertTrue(outcome)
         self.assertIn("PASS: live Result token tamper check", output)
@@ -314,12 +307,7 @@ class LiveProbeFlowTests(SimpleTestCase):
 
     def test_levels_503_fails_instead_of_skipping(self):
         outcome, output, _request_mock, post_mock = self._run_flow(
-            {
-                "levels": (503, json.dumps({"error": "Database unavailable"})),
-                "simulate": (200, _simulate_body()),
-                "valid": (201, "{}"),
-                "tampered": (400, UNIFORM_REJECTION_BODY),
-            }
+            {"levels": (503, json.dumps({"error": "Database unavailable"}))}
         )
         self.assertFalse(outcome)
         self.assertIn("FAIL: live Result token tamper check", output)
@@ -327,27 +315,15 @@ class LiveProbeFlowTests(SimpleTestCase):
         self.assertEqual(post_mock.call_count, 0)
 
     def test_valid_token_uniform_rejection_fails_flow(self):
-        token = "server-signed-token"
         outcome, output, _request_mock, _post_mock = self._run_flow(
-            {
-                "levels": (200, json.dumps([{"id": 9}])),
-                "simulate": (200, _simulate_body(token)),
-                "valid": (400, UNIFORM_REJECTION_BODY),
-                "tampered": (400, UNIFORM_REJECTION_BODY),
-            }
+            {"valid": (400, UNIFORM_REJECTION_BODY)}
         )
         self.assertFalse(outcome)
         self.assertIn("FAIL: live Result token tamper check", output)
 
     def test_tampered_token_503_fails_flow(self):
-        token = "server-signed-token"
         outcome, output, _request_mock, _post_mock = self._run_flow(
-            {
-                "levels": (200, json.dumps([{"id": 9}])),
-                "simulate": (200, _simulate_body(token)),
-                "valid": (201, json.dumps({"status": "score recorded"})),
-                "tampered": (503, json.dumps({"error": "Database unavailable"})),
-            }
+            {"tampered": (503, json.dumps({"error": "Database unavailable"}))}
         )
         self.assertFalse(outcome)
         self.assertIn("FAIL: live Result token tamper check", output)
