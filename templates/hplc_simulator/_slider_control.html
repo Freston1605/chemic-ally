@@ -1,0 +1,8 @@
+              <div class="ca-slider-group">
+                <div class="ca-slider-header">
+                  <label for="{{ control_id }}" data-validation-field="{{ field }}">{{ label }}</label>
+                  <span class="value" x-text="{{ value_expression|safe }}"></span>
+                </div>
+                <input type="range" class="ca-slider" id="{{ control_id }}" min="{{ bounds.min }}" max="{{ bounds.max }}" step="{{ step }}" x-model.number="params.{{ field }}" @input="updateSliderFill($event)">
+                <div class="ca-slider-extremes"><span>{{ bounds.min }}</span><span>{{ bounds.max }}</span></div>
+              </div>
