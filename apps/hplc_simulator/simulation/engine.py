@@ -241,27 +241,15 @@ def calculate_column_pressure(
     Returns:
         Pressure in bar
     """
-    viscosity = _calculate_viscosity(operation.temperature_c)
-    reference_viscosity = _calculate_viscosity(30.0)
+    from .pressure import calculate_column_pressure as _pressure
 
-    length_factor = column.length_mm / 150.0
-    flow_factor = operation.flow_rate_ml_min / 1.0
-    particle_factor = (5.0 / column.particle_size_um) ** 2
-    id_factor = (4.6 / column.id_mm) ** 2
-    viscosity_factor = viscosity / reference_viscosity
-
-    reference_pressure = 120.0
-
-    pressure = (
-        reference_pressure
-        * length_factor
-        * flow_factor
-        * particle_factor
-        * id_factor
-        * viscosity_factor
+    return _pressure(
+        length_mm=column.length_mm,
+        id_mm=column.id_mm,
+        particle_size_um=column.particle_size_um,
+        flow_rate_ml_min=operation.flow_rate_ml_min,
+        temperature_c=operation.temperature_c,
     )
-
-    return max(0.0, pressure)
 
 
 def _calculate_viscosity(temperature_c: float) -> float:
@@ -274,11 +262,9 @@ def _calculate_viscosity(temperature_c: float) -> float:
     Returns:
         Viscosity in Pa*s
     """
-    temp_k = temperature_c + 273.15
-    reference_viscosity = 0.001
-    viscosity = reference_viscosity * math.exp(1800 * (1.0 / temp_k - 1.0 / 298.15))
+    from .pressure import calculate_viscosity
 
-    return viscosity
+    return calculate_viscosity(temperature_c)
 
 
 def calculate_peak_width(

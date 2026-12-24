@@ -126,18 +126,30 @@ function hplcSimulator() {
             el.style.setProperty('--fill', pct + '%');
         },
 
-        estimatePressure() {
+        async estimatePressure() {
             const p = this.params;
-            const tempK = p.temperature_c + 273.15;
-            const refVisc = 0.001 * Math.exp(1800 * (1 / tempK - 1 / 298.15));
-            const refVisc30 = 0.001 * Math.exp(1800 * (1 / 303.15 - 1 / 298.15));
-            return 120 * (p.column_length_mm / 150) * (p.flow_rate_ml_min / 1.0)
-                * Math.pow(5.0 / p.particle_size_um, 2)
-                * Math.pow(4.6 / p.column_id_mm, 2)
-                * (refVisc / refVisc30);
+            const response = await fetch('/hplc/api/pressure-estimate/', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': getCsrfToken(),
+                },
+                body: JSON.stringify({
+                    column_length_mm: parseFloat(p.column_length_mm),
+                    column_id_mm: parseFloat(p.column_id_mm),
+                    particle_size_um: parseFloat(p.particle_size_um),
+                    flow_rate_ml_min: parseFloat(p.flow_rate_ml_min),
+                    temperature_c: parseFloat(p.temperature_c),
+                }),
+            });
+            if (!response.ok) {
+                throw new Error('Pressure estimate unavailable');
+            }
+            const data = await response.json();
+            return data.pressure_bar;
         },
 
-        validateParams() {
+        async validateParams() {
             const errors = {};
             const p = this.params;
 
@@ -156,10 +168,14 @@ function hplcSimulator() {
             }
 
             if (p.particle_size_um < 2.0) {
-                const estPressure = this.estimatePressure();
-                const limit = this.level.max_pressure_bar || 400;
-                if (estPressure > limit) {
-                    errors.pressure_warning = 'Estimated pressure ' + estPressure.toFixed(0) + ' bar exceeds ' + limit + ' bar limit';
+                try {
+                    const estPressure = await this.estimatePressure();
+                    const limit = this.level.max_pressure_bar || 400;
+                    if (estPressure > limit) {
+                        errors.pressure_warning = 'Estimated pressure ' + estPressure.toFixed(0) + ' bar exceeds ' + limit + ' bar limit';
+                    }
+                } catch (e) {
+                    // Fall through: simulation endpoint will enforce pressure limits.
                 }
             }
 
@@ -168,7 +184,7 @@ function hplcSimulator() {
 
         async runSimulation() {
             this.fieldErrors = {};
-            const errors = this.validateParams();
+            const errors = await this.validateParams();
             if (Object.keys(errors).length > 0) {
                 this.fieldErrors = errors;
                 this.errorMessage = Object.values(errors).join('; ');

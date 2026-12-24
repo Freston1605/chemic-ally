@@ -21,6 +21,7 @@ from .simulation.engine import (
     AnalyteProperties,
     generate_chromatogram,
 )
+from .simulation.pressure import calculate_column_pressure
 from .simulation.parameters import (
     build_column_config,
     build_mobile_phase_config,
@@ -241,6 +242,27 @@ class ScoreSubmissionView(APIView):
             )
 
         raise TypeError(f'Unhandled recording result: {result!r}')
+
+
+class PressureEstimateView(APIView):
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        try:
+            pressure = calculate_column_pressure(
+                length_mm=float(data['column_length_mm']),
+                id_mm=float(data['column_id_mm']),
+                particle_size_um=float(data['particle_size_um']),
+                flow_rate_ml_min=float(data['flow_rate_ml_min']),
+                temperature_c=float(data['temperature_c']),
+            )
+        except Exception:
+            return Response(
+                {'error': 'Invalid pressure estimate input'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response({'pressure_bar': pressure})
 
 
 class UserScoresView(APIView):
