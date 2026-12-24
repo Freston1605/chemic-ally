@@ -1,5 +1,33 @@
 from rest_framework import serializers
+
 from .models import Analyte, Level, LevelProgress, UserScore
+from .simulation.parameters import (
+    BUFFER_CONCENTRATION_MAX_MM,
+    BUFFER_CONCENTRATION_MIN_MM,
+    COLUMN_IDS_MM,
+    COLUMN_LENGTHS_MM,
+    DWELL_TIME_MAX,
+    DWELL_TIME_MIN,
+    END_B_MAX,
+    END_B_MIN,
+    FLOW_RATE_MAX,
+    FLOW_RATE_MIN,
+    INJECTION_VOLUME_MAX_UL,
+    INJECTION_VOLUME_MIN_UL,
+    PARTICLE_SIZES_UM,
+    PH_MAX,
+    PH_MIN,
+    RAMP_TIME_MAX,
+    RAMP_TIME_MIN,
+    START_B_MAX,
+    START_B_MIN,
+    TEMPERATURE_MAX_C,
+    TEMPERATURE_MIN_C,
+    validate_column_config,
+    validate_column_mobile_phase_compatibility,
+    validate_mobile_phase,
+    validate_operation_config,
+)
 
 
 class AnalyteSerializer(serializers.ModelSerializer):
@@ -47,18 +75,21 @@ class LevelDetailSerializer(serializers.ModelSerializer):
 
 
 class MobilePhaseSerializer(serializers.Serializer):
-    start_b = serializers.FloatField(min_value=0, max_value=100)
-    end_b = serializers.FloatField(min_value=0, max_value=100)
-    ramp_time = serializers.FloatField(min_value=0.5, max_value=60)
-    ph = serializers.FloatField(min_value=2.0, max_value=8.0)
-    buffer_concentration_mm = serializers.FloatField(min_value=1, max_value=100)
+    start_b = serializers.FloatField(min_value=START_B_MIN, max_value=START_B_MAX)
+    end_b = serializers.FloatField(min_value=END_B_MIN, max_value=END_B_MAX)
+    ramp_time = serializers.FloatField(min_value=RAMP_TIME_MIN, max_value=RAMP_TIME_MAX)
+    ph = serializers.FloatField(min_value=PH_MIN, max_value=PH_MAX)
+    buffer_concentration_mm = serializers.FloatField(
+        min_value=BUFFER_CONCENTRATION_MIN_MM,
+        max_value=BUFFER_CONCENTRATION_MAX_MM,
+    )
     is_gradient = serializers.BooleanField(required=False, default=True)
 
     def validate(self, attrs):
-        if attrs['end_b'] < attrs['start_b']:
-            raise serializers.ValidationError(
-                "end_b must be greater than or equal to start_b"
-            )
+        errors = validate_mobile_phase(attrs)
+        if errors:
+            # Preserve existing non-field error shape.
+            raise serializers.ValidationError(next(iter(errors.values())))
         return attrs
 
 
@@ -70,52 +101,58 @@ class ColumnConfigSerializer(serializers.Serializer):
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
-        if attrs['chemistry'] in ('HILIC', 'NP'):
-            raise serializers.ValidationError(
-                f"{attrs['chemistry']} retention model is not implemented. "
-                "Only reversed-phase (C18, C8, C4, Phenyl) is supported."
-            )
+        errors = validate_column_config(attrs)
+        chemistry_error = errors.get('chemistry')
+        if chemistry_error:
+            # Preserve existing non-field error shape.
+            raise serializers.ValidationError(chemistry_error)
+        if errors:
+            raise serializers.ValidationError(errors)
         return attrs
 
     def validate_length_mm(self, value):
-        valid = [50, 100, 150, 250]
-        if value not in valid:
+        if not any(float(value) == choice for choice in COLUMN_LENGTHS_MM):
             raise serializers.ValidationError(
-                f"Invalid column length. Choose from {valid}"
+                "Invalid column length. Choose from "
+                f"{[int(c) for c in COLUMN_LENGTHS_MM]}"
             )
         return value
 
     def validate_id_mm(self, value):
-        valid = [2.1, 3.0, 4.6]
-        if value not in valid:
+        if not any(float(value) == choice for choice in COLUMN_IDS_MM):
             raise serializers.ValidationError(
-                f"Invalid column ID. Choose from {valid}"
+                f"Invalid column ID. Choose from {list(COLUMN_IDS_MM)}"
             )
         return value
 
     def validate_particle_size_um(self, value):
-        valid = [1.8, 3.0, 5.0]
-        if value not in valid:
+        if not any(float(value) == choice for choice in PARTICLE_SIZES_UM):
             raise serializers.ValidationError(
-                f"Invalid particle size. Choose from {valid}"
+                f"Invalid particle size. Choose from {list(PARTICLE_SIZES_UM)}"
             )
         return value
 
 
 class OperationConfigSerializer(serializers.Serializer):
-    flow_rate_ml_min = serializers.FloatField(min_value=0.1, max_value=5.0)
-    temperature_c = serializers.FloatField(min_value=20, max_value=80)
-    injection_volume_ul = serializers.FloatField(min_value=1, max_value=100)
+    flow_rate_ml_min = serializers.FloatField(
+        min_value=FLOW_RATE_MIN, max_value=FLOW_RATE_MAX
+    )
+    temperature_c = serializers.FloatField(
+        min_value=TEMPERATURE_MIN_C, max_value=TEMPERATURE_MAX_C
+    )
+    injection_volume_ul = serializers.FloatField(
+        min_value=INJECTION_VOLUME_MIN_UL, max_value=INJECTION_VOLUME_MAX_UL
+    )
     dwell_time_min = serializers.FloatField(
-        min_value=0.1, max_value=10.0, default=1.0, required=False,
+        min_value=DWELL_TIME_MIN, max_value=DWELL_TIME_MAX, default=1.0, required=False,
     )
 
-    def validate_flow_rate_ml_min(self, value):
-        if value <= 0:
-            raise serializers.ValidationError(
-                "Flow rate must be strictly positive"
-            )
-        return value
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        errors = validate_operation_config(attrs)
+        if errors:
+            raise serializers.ValidationError(errors)
+        return attrs
 
 
 class SimulationRequestSerializer(serializers.Serializer):
@@ -126,17 +163,12 @@ class SimulationRequestSerializer(serializers.Serializer):
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
-        ph = attrs['mobile_phase']['ph']
-        chemistry = attrs['column']['chemistry']
-        if chemistry in ('C18', 'C8', 'C4') and ph > 7.5:
-            raise serializers.ValidationError({
-                'mobile_phase': {
-                    'ph': (
-                        f"pH {ph} exceeds safe range for {chemistry} "
-                        f"silica columns (max ~7.5)"
-                    )
-                }
-            })
+        errors = validate_column_mobile_phase_compatibility(
+            chemistry=attrs['column']['chemistry'],
+            ph=attrs['mobile_phase']['ph'],
+        )
+        if errors:
+            raise serializers.ValidationError({'mobile_phase': errors})
         return attrs
 
 
@@ -169,9 +201,7 @@ class SimulationResponseSerializer(serializers.Serializer):
     order stays additive for existing clients.
     """
 
-    chromatogram = serializers.DictField(
-        child=serializers.ListField(child=serializers.FloatField())
-    )
+    chromatogram = serializers.DictField()
     peaks = PeakSerializer(many=True)
     metrics = MetricsSerializer()
     score = serializers.FloatField()

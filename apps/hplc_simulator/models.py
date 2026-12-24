@@ -216,27 +216,20 @@ class UserScore(models.Model):
             raise ValidationError(errors)
 
     def _validate_operation_config(self, errors):
+        from .simulation.parameters import validate_operation_config
+
         op = self.operation_config or {}
-        flow = op.get('flow_rate_ml_min')
-        if flow is not None and flow <= 0:
-            errors['operation_config'] = 'Flow rate must be strictly positive'
-        temp = op.get('temperature_c')
-        if temp is not None and (temp < 20 or temp > 80):
-            errors.setdefault('operation_config', '')
-            errors['operation_config'] += ' Temperature must be 20-80 C'
-        inj = op.get('injection_volume_ul')
-        if inj is not None and (inj < 1 or inj > 100):
-            errors.setdefault('operation_config', '')
-            errors['operation_config'] += ' Injection volume must be 1-100 uL'
+        config_errors = validate_operation_config(op)
+        if config_errors:
+            errors['operation_config'] = ' '.join(config_errors.values())
 
     def _validate_column_config(self, errors):
+        from .simulation.parameters import validate_column_config
+
         col = self.column_config or {}
-        chemistry = col.get('chemistry', '')
-        if chemistry in ('HILIC', 'NP'):
-            errors['column_config'] = (
-                f'{chemistry} retention model is not implemented. '
-                'Only reversed-phase (C18, C8, C4, Phenyl) is supported.'
-            )
+        config_errors = validate_column_config(col)
+        if config_errors:
+            errors['column_config'] = ' '.join(config_errors.values())
 
 
 class LevelProgress(models.Model):

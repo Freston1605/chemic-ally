@@ -19,10 +19,12 @@ from .serializers import (
 )
 from .simulation.engine import (
     AnalyteProperties,
-    ColumnConfig,
-    MobilePhaseConfig,
-    OperationConfig,
     generate_chromatogram,
+)
+from .simulation.parameters import (
+    build_column_config,
+    build_mobile_phase_config,
+    build_operation_config,
 )
 from .simulation.scoring import calculate_score
 from .tokens import sign_result_token
@@ -107,28 +109,9 @@ class SimulateView(APIView):
                 extinction_coefficient=analyte.extinction_coefficient,
             ))
 
-        mobile_config = MobilePhaseConfig(
-            start_b=data['mobile_phase']['start_b'],
-            end_b=data['mobile_phase']['end_b'],
-            ramp_time=data['mobile_phase']['ramp_time'],
-            ph=data['mobile_phase']['ph'],
-            buffer_concentration_mm=data['mobile_phase']['buffer_concentration_mm'],
-            is_gradient=data['mobile_phase'].get('is_gradient', True),
-        )
-
-        column_config = ColumnConfig(
-            chemistry=data['column']['chemistry'],
-            length_mm=data['column']['length_mm'],
-            id_mm=data['column']['id_mm'],
-            particle_size_um=data['column']['particle_size_um'],
-        )
-
-        operation_config = OperationConfig(
-            flow_rate_ml_min=data['operation']['flow_rate_ml_min'],
-            temperature_c=data['operation']['temperature_c'],
-            injection_volume_ul=data['operation']['injection_volume_ul'],
-            dwell_time_min=data['operation'].get('dwell_time_min', 1.0),
-        )
+        mobile_config = build_mobile_phase_config(data['mobile_phase'])
+        column_config = build_column_config(data['column'])
+        operation_config = build_operation_config(data['operation'])
 
         try:
             result = generate_chromatogram(
