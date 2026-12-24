@@ -71,7 +71,6 @@ INSTALLED_APPS = [
     'django.contrib.messages',
     'django.contrib.staticfiles',
     # Third-party apps
-    'storages',
     'rest_framework',
     # Project apps
     'chemistry_calculators',
@@ -79,10 +78,6 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
-    # M006/S03 (R029 / THROT-04): the origin header guard runs FIRST so a
-    # request that did not come through CloudFront is refused before any
-    # session, CSRF, or view work happens.
-    'chemically.middleware.OriginHeaderGuardMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -129,10 +124,10 @@ DATABASES = {
 # Cache (M006/S02 -- the DRF scoped throttle backstop)
 #
 # Django's DatabaseCache on the existing default database. The throttle state
-# MUST be shared by every Lambda container: Django's default LocMemCache is
-# per-process, so with N warm containers the effective limit would be N times
-# the configured rate and a burst would never be throttled at all (the
-# per-container-in-memory pitfall).
+# MUST be shared by every worker: Django's default LocMemCache is per-process,
+# so with N workers the effective limit would be N times the configured rate
+# and a burst would never be throttled at all (the per-process in-memory
+# pitfall).
 #
 # The cache table is NOT created by ``migrate`` -- Django ships it as the
 # ``createcachetable`` management command. It is created by:
@@ -211,27 +206,6 @@ STATICFILES_DIRS = [
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 
-# Origin header guard  (M006/S03 -- R029 / THROT-04)
-#
-# The Lambda Function URL is public (AuthType: NONE, with
-# lambda:InvokeFunctionUrl granted to Principal "*"), so anybody who learns the
-# Function URL can call the app directly and skip CloudFront -- and with it
-# every CloudFront WAF rule. CloudFront therefore stamps every origin request
-# with a custom header carrying a shared secret, and this middleware refuses
-# any request that does not carry it.
-#
-# The secret is NEVER committed: it lives in CloudFormation (the NoEcho
-# ``OriginSecret`` SAM parameter) and reaches Lambda as an environment
-# variable. Only the parameter NAME appears in the repository.
-#
-# The guard is INERT when the variable is absent (development, the test
-# suite, a local runserver) -- only a deployed environment enforces it.
-ORIGIN_HEADER_NAME = os.environ.get(
-    "ORIGIN_HEADER_NAME", "X-ChemicAlly-Origin"
-)
-ORIGIN_HEADER_SECRET = os.environ.get("ORIGIN_HEADER_SECRET", "")
-
-
 # Score result tokens (R013, D021)
 #
 # Lifetime of the HMAC-signed ``result_token`` that POST /hplc/api/simulate/
@@ -252,12 +226,11 @@ REST_FRAMEWORK = {
         'rest_framework.renderers.JSONRenderer',
         'rest_framework.renderers.BrowsableAPIRenderer',
     ],
-    # M006/S02 (R027/R028): the in-app backstop that bounds abuse when the
-    # CloudFront WAF rule is bypassed. ScopedRateThrottle is a NO-OP on views
-    # without a ``throttle_scope`` attribute, so only the views that opt in
-    # are throttled: SimulateView ('simulate') and ScoreSubmissionView
-    # ('scores'). The cheap read-only endpoints (levels, score history,
-    # progress) stay unthrottled on purpose.
+    # M006/S02 (R027/R028): the in-app backstop that bounds abuse.
+    # ScopedRateThrottle is a NO-OP on views without a ``throttle_scope``
+    # attribute, so only the views that opt in are throttled: SimulateView
+    # ('simulate') and ScoreSubmissionView ('scores'). The cheap read-only
+    # endpoints (levels, score history, progress) stay unthrottled on purpose.
     'DEFAULT_THROTTLE_CLASSES': [
         'rest_framework.throttling.ScopedRateThrottle',
     ],
@@ -271,10 +244,10 @@ REST_FRAMEWORK = {
         'scores': '30/min',
     },
     # NUM_PROXIES=1 makes DRF's get_ident() use the LAST X-Forwarded-For
-    # entry -- the address CloudFront appends for the viewer hop. Without it
-    # DRF falls back to REMOTE_ADDR, which behind CloudFront/Lambda is the
-    # edge address, and every visitor on the planet would share one bucket
-    # (and one counter) instead of getting their own allowance.
+    # entry -- the address the reverse proxy appends for the viewer hop.
+    # Without it DRF falls back to REMOTE_ADDR, which behind a proxy is the
+    # proxy address, and every visitor would share one bucket (and one
+    # counter) instead of getting their own allowance.
     'NUM_PROXIES': 1,
 }
 
@@ -282,7 +255,7 @@ REST_FRAMEWORK = {
 # Logging configuration
 # Uses a console handler with a verbose formatter so logs go to
 # stdout/stderr and are visible both in development (terminal) and
-# production (e.g. CloudWatch, container logs).
+# production (container logs).
 
 LOGGING = {
     'version': 1,

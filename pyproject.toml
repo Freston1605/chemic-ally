@@ -9,19 +9,12 @@ dependencies = [
     "pyparsing==3.2.3",
     "python-dotenv==1.2.4",
     "whitenoise==6.12.0",
-    "boto3==1.38.7",
-    "django-storages==1.14.5",
     "djangorestframework==3.15.2",
     "numpy>=2.1.0,<3",
     "scipy>=1.14.0,<2",
 ]
 
 [project.optional-dependencies]
-# Lambda ship set used by the container image and security scan.
-lambda = [
-    "psycopg2-binary",
-    "mangum>=0.19",
-]
 # Production/gunicorn dependency set, layered on the base runtime deps.
 production = [
     "gunicorn==22.0.0",
@@ -47,13 +40,10 @@ dev = [
     # pinned ruff/ty commands and ignores pre-commit). Pinned exactly so the
     # framework matches the developer environment.
     "pre-commit==4.7.0",
-    # Needed so tests can import config.asgi (the Lambda handler seam).
-    "mangum>=0.19",
     # S05-T06 settings matrix: booting config.settings.production in a subprocess
     # imports the PostgreSQL backend (models import creates a connection), so the
-    # dev/CI environment needs the driver too. Mirrors the Lambda ship set
-    # (the lambda and production project extras), which already carries
-    # psycopg2-binary; pinned here so CI cannot drift.
+    # dev/CI environment needs the driver too. Mirrors the production project
+    # extra, which carries psycopg2-binary; pinned here so CI cannot drift.
     "psycopg2-binary==2.9.13",
     # Production configuration parses DATABASE_URL with dj-database-url.
     # Mirrored here for the settings matrix subprocess, pinned like
