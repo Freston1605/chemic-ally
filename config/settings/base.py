@@ -136,9 +136,8 @@ DATABASES = {
 #
 # The cache table is NOT created by ``migrate`` -- Django ships it as the
 # ``createcachetable`` management command. It is created by:
-#   * the deploy migrator (config/migrate.py runs ``createcachetable`` right
-#     after ``migrate``; scripts/run_migrator.py fails the deploy if the
-#     migrator does not report that bootstrap), and
+#   * the container entrypoint (entrypoint.sh runs ``createcachetable`` right
+#     after ``migrate``), and
 #   * the test suite (tests/hplc_simulator/conftest.py creates it in the test
 #     database, which is built from migrations and therefore has no cache
 #     table either).

@@ -2,9 +2,8 @@
 
 Django's ``DatabaseCache`` -- the state behind the DRF scoped throttles --
 reads and writes a table that ``migrate`` does NOT create; Django ships it as
-the ``createcachetable`` management command. The deploy migrator runs it
-(``config/migrate.py``) and the deploy gate fails when the migrator does not
-report it (``scripts/run_migrator.py``).
+the ``createcachetable`` management command. The container entrypoint runs it
+at startup (``entrypoint.sh``).
 
 This test proves the RUNTIME half of that contract: if the table is missing
 anyway, a throttled endpoint must fail CLOSED -- the request is refused with

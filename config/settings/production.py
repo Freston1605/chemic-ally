@@ -121,11 +121,9 @@ STORAGES = {
 # limit would be N times the configured rate and a burst would never be
 # throttled.
 #
-# The cache table is created by ``createcachetable`` during startup
-# (config/migrate.py runs it right after ``migrate``), and
-# scripts/run_migrator.py fails the deploy when the migrator does not report
-# that bootstrap -- a fresh environment must never serve traffic with the
-# throttle's table missing.
+# The cache table is created by ``createcachetable`` during container startup
+# (entrypoint.sh runs it right after ``migrate``); a fresh environment must
+# never serve traffic with the throttle's table missing.
 
 
 # ---------------------------------------------------------------------------
