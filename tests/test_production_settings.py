@@ -173,16 +173,6 @@ class ProductionEnvironmentTests(SimpleTestCase):
         self.assertEqual(rates["simulate"], "60/min")
         self.assertEqual(rates["scores"], "30/min")
 
-    def test_debug_env_knob_is_parsed_and_invalid_values_fail_fast(self):
-        data = _booted_production(_production_env(DEBUG="true"))
-        self.assertTrue(data["debug"])
-
-        result = _settings_probe(_production_env(DEBUG="maybe"))
-        self.assertNotEqual(result.returncode, 0)
-        combined = (result.stdout or "") + (result.stderr or "")
-        self.assertIn("ImproperlyConfigured", combined)
-        self.assertIn("DEBUG", combined)
-
     def test_allowed_hosts_and_csrf_origins_are_environment_configurable(self):
         data = _booted_production(
             _production_env(

@@ -606,7 +606,6 @@ def _env_example_errors(text):
     errors = []
     required_keys = (
         "SECRET_KEY",
-        "DEBUG",
         "ALLOWED_HOSTS",
         "CSRF_TRUSTED_ORIGINS",
         "DATABASE_URL",
@@ -619,10 +618,10 @@ def _env_example_errors(text):
             errors.append(
                 f".env.example must define generic variable {key}"
             )
-    if not re.search(r"(?m)^DEBUG=False$", text):
+    if re.search(r"(?m)^[ \t]*DEBUG[ \t]*=", text):
         errors.append(
-            ".env.example must default DEBUG=False (production honors the "
-            "boolean DEBUG knob; never advertise debug on by default)"
+            ".env.example must not advertise DEBUG as an environment knob; "
+            "the selected settings module determines DEBUG"
         )
     if not re.search(r"(?m)^PORT=8000$", text):
         errors.append(".env.example must default PORT=8000")
@@ -1157,9 +1156,9 @@ class PortableContainerContractNegativeTests(SimpleTestCase):
                 "PORT=9000",
             ),
             (
-                "debug-enabled-by-default",
-                "DEBUG=False",
-                "DEBUG=True",
+                "debug-knob-added",
+                "PORT=8000",
+                "PORT=8000\nDEBUG=False",
             ),
             (
                 "aws-variable-added",

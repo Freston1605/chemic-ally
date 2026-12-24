@@ -9,6 +9,7 @@ def assert_mutations_rejected(
     message,
     *,
     replace_all=False,
+    post_mutate=None,
 ):
     """Assert every source mutation makes *guard* report an error."""
     for label, old, new in mutations:
@@ -19,6 +20,8 @@ def assert_mutations_rejected(
             else:
                 mutated = source_text.replace(old, new, 1)
             test_case.assertNotEqual(mutated, source_text)
+            if post_mutate is not None:
+                post_mutate(mutated)
             test_case.assertTrue(
                 guard(mutated),
                 f"{message}: {label}",

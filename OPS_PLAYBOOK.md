@@ -44,7 +44,6 @@ No deployment secrets are committed to the repository and CI uses no repository 
 
 | Variable | Default | Notes |
 |---|---|---|
-| `DEBUG` | `False` | Boolean (`true/false`, `1/0`, `yes/no`, `on/off`); malformed values fail boot fast. Keep `False` in production. |
 | `ALLOWED_HOSTS` | `.chemic-ally.xyz` (plus base localhost entries) | Space-separated host list; configure for the chosen domain. |
 | `CSRF_TRUSTED_ORIGINS` | `https://chemic-ally.xyz https://www.chemic-ally.xyz` | Space/comma-separated trusted HTTPS origins. |
 | `PORT` | `8000` | Port gunicorn binds on `0.0.0.0` in the container; Compose publishes `${PORT:-8000}:${PORT:-8000}`. |

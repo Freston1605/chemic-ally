@@ -143,7 +143,7 @@ To run the project on your machine, follow the steps below. All project commands
 - **Django Settings:**
   - `config/settings/base.py` — shared config; requires `SECRET_KEY` (fails fast with `ImproperlyConfigured`) and loads the project-root `.env` without overriding existing environment variables.
   - `config/settings/development.py` — local SQLite, `DEBUG=True`, local staticfiles storage.
-  - `config/settings/production.py` — production defaults: `DEBUG=False` (overridable via the `DEBUG` env var, which must be a boolean), `DATABASE_URL` PostgreSQL parsing with `CONN_MAX_AGE=0`, WhiteNoise middleware/storage, HTTPS/HSTS/secure cookies, proxy scheme header, environment-configurable hosts, CSRF origins, and throttle rates.
+  - `config/settings/production.py` — production defaults: `DEBUG=False` (hardcoded), `DATABASE_URL` PostgreSQL parsing with `CONN_MAX_AGE=0`, WhiteNoise middleware/storage, HTTPS/HSTS/secure cookies, proxy scheme header, environment-configurable hosts, CSRF origins, and throttle rates.
   - `config/settings/ci.py` — CI-only deploy-check/dummy-database settings; never deployed.
   - The container image defaults to `config.settings.production` (`Dockerfile` sets `ENV DJANGO_SETTINGS_MODULE=config.settings.production`, and `compose.yaml` sets it explicitly), so operators do not need to supply it. `manage.py` and `config/wsgi.py` default to `config.settings.development`; `config/asgi.py` defaults to `config.settings.production`. Set `DJANGO_SETTINGS_MODULE` only to override the selected module explicitly.
 
@@ -169,7 +169,6 @@ ChemicAlly's production contract is provider-neutral and entirely environment-ba
 
 | Variable | Default / Behavior |
 |---|---|
-| `DEBUG` | Boolean production debug flag (`false` by default; fail-fast on malformed values). Keep `False` in production. |
 | `ALLOWED_HOSTS` | Space-separated hosts; production default `.chemic-ally.xyz` plus the base loopback entries (`localhost`, `127.0.0.1`). |
 | `CSRF_TRUSTED_ORIGINS` | Space/comma-separated HTTPS origins; production default `https://chemic-ally.xyz https://www.chemic-ally.xyz`. |
 | `PORT` | Port gunicorn binds on `0.0.0.0` in the container; default `8000`. Compose maps `${PORT:-8000}` on both sides. |
@@ -177,7 +176,7 @@ ChemicAlly's production contract is provider-neutral and entirely environment-ba
 | `THROTTLE_RATE_SCORES` | DRF scores throttle rate (requests/period), default `30/min`. Malformed values fail production boot fast. |
 | `DJANGO_SETTINGS_MODULE` | Container image and `compose.yaml` default to `config.settings.production`; local `manage.py`/`config/wsgi.py` default to `config.settings.development`, while `config/asgi.py` defaults to `config.settings.production`. Override only when intentionally selecting another settings module. |
 
-`DEBUG` is a boolean environment flag honored by production settings (defaults `False`, malformed values fail fast); keep it `False` in production. `config.settings.development` still defaults to `DEBUG=True` for local work.
+`DEBUG` is not an environment variable: `config.settings.production` hardcodes `DEBUG=False` and `config.settings.development` hardcodes `DEBUG=True`.
 
 Local development uses SQLite via `config.settings.development`; the portable container requires a reachable PostgreSQL database for the HPLC simulator and throttles. Signed-cookie sessions keep calculator requests database-free, while the HPLC API, Run recording, cache table, and throttle state use the configured database. The database cache table uses the existing configured database (shared across workers) and is created idempotently at container startup.
 

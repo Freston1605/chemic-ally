@@ -51,10 +51,10 @@ live_probe = _load_probe_module()
 UNIFORM_REJECTION_BODY = json.dumps(
     {"error": "Invalid or expired result token"}
 )
-LEGACY_SESSION_KEY_NULL_BODY = json.dumps(
+SIGNED_COOKIE_SESSION_KEY_NULL_BODY = json.dumps(
     {"errors": {"session_key": ["This field cannot be null."]}}
 )
-LEGACY_SESSION_KEY_LONG_BODY = json.dumps(
+SIGNED_COOKIE_SESSION_KEY_LONG_BODY = json.dumps(
     {
         "errors": {
             "session_key": [
@@ -179,8 +179,8 @@ class LiveProbeRecordingValidationTests(SimpleTestCase):
         self,
     ):
         for body in (
-            LEGACY_SESSION_KEY_NULL_BODY,
-            LEGACY_SESSION_KEY_LONG_BODY,
+            SIGNED_COOKIE_SESSION_KEY_NULL_BODY,
+            SIGNED_COOKIE_SESSION_KEY_LONG_BODY,
         ):
             with self.subTest(body=body):
                 ok, detail = live_probe._validate_valid_recording(400, body)
@@ -297,7 +297,7 @@ class LiveProbeFlowTests(SimpleTestCase):
         self,
     ):
         outcome, output, _request_mock, _post_mock = self._run_flow(
-            {"valid": (400, LEGACY_SESSION_KEY_LONG_BODY)}
+            {"valid": (400, SIGNED_COOKIE_SESSION_KEY_LONG_BODY)}
         )
         self.assertTrue(outcome)
         self.assertIn("PASS: live Result token tamper check", output)
@@ -379,7 +379,7 @@ class LiveProbeTruthfulnessTests(SimpleTestCase):
 
     def test_signed_cookie_detail_does_not_claim_run_was_recorded(self):
         ok, detail = live_probe._validate_valid_recording(
-            400, LEGACY_SESSION_KEY_LONG_BODY
+            400, SIGNED_COOKIE_SESSION_KEY_LONG_BODY
         )
         self.assertTrue(ok)
         self.assertNotIn("Run recorded", detail)

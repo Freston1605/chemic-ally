@@ -1715,16 +1715,14 @@ class ProjectManifestNegativeTests(SimpleTestCase):
                 '[build-system]\nrequires = ["setuptools"]\n\n[project]\n',
             ),
         )
-        for label, old, new in mutations:
-            with self.subTest(mutation=label):
-                self.assertIn(old, text)
-                mutated = text.replace(old, new, 1)
-                self.assertNotEqual(mutated, text)
-                tomllib.loads(mutated)
-                self.assertTrue(
-                    _manifest_contract_errors(mutated),
-                    f"manifest contract guard missed mutation: {label}",
-                )
+        assert_mutations_rejected(
+            self,
+            text,
+            mutations,
+            _manifest_contract_errors,
+            "manifest contract guard missed mutation",
+            post_mutate=tomllib.loads,
+        )
 
 
 class UVLockfileTests(SimpleTestCase):
@@ -1815,16 +1813,14 @@ class UVLockfileNegativeTests(SimpleTestCase):
                 "provides-extras = []",
             ),
         )
-        for label, old, new in mutations:
-            with self.subTest(mutation=label):
-                self.assertIn(old, text)
-                mutated = text.replace(old, new, 1)
-                self.assertNotEqual(mutated, text)
-                tomllib.loads(mutated)
-                self.assertTrue(
-                    _lockfile_errors(mutated),
-                    f"lockfile guard missed mutation: {label}",
-                )
+        assert_mutations_rejected(
+            self,
+            text,
+            mutations,
+            _lockfile_errors,
+            "lockfile guard missed mutation",
+            post_mutate=tomllib.loads,
+        )
 
     def test_removed_cloud_packages_in_lock_are_detected(self):
         text = UV_LOCK.read_text(encoding="utf-8")
@@ -1932,16 +1928,14 @@ class UVLocalWorkflowDocsNegativeTests(SimpleTestCase):
         )
         for doc in (AGENTS_DOC, README, OPS_PLAYBOOK):
             text = doc.read_text(encoding="utf-8")
-            for label, old, new in mutations:
-                with self.subTest(doc=doc.name, mutation=label):
-                    self.assertIn(old, text)
-                    mutated = text.replace(old, new)
-                    self.assertNotEqual(mutated, text)
-                    self.assertTrue(
-                        _uv_workflow_doc_errors(mutated),
-                        f"{doc.name} uv workflow guard missed mutation: "
-                        f"{label}",
-                    )
+            assert_mutations_rejected(
+                self,
+                text,
+                mutations,
+                _uv_workflow_doc_errors,
+                f"{doc.name} uv workflow guard missed mutation",
+                replace_all=True,
+            )
 
 
 class FinalUVContractTests(SimpleTestCase):
@@ -3054,15 +3048,13 @@ class TyTypecheckGateNegativeTests(SimpleTestCase):
                 "error-on-warning = true",
             ),
         )
-        for label, old, new in mutations:
-            with self.subTest(mutation=label):
-                self.assertIn(old, text)
-                mutated = text.replace(old, new, 1)
-                self.assertNotEqual(mutated, text)
-                self.assertTrue(
-                    _ty_config_errors(mutated),
-                    f"ty contract guard missed mutation: {label}",
-                )
+        assert_mutations_rejected(
+            self,
+            text,
+            mutations,
+            _ty_config_errors,
+            "ty contract guard missed mutation",
+        )
 
     def test_ty_config_vendored_exclusion_mutations_are_detected(self):
         text = PYPROJECT.read_text(encoding="utf-8")
@@ -3132,15 +3124,14 @@ class TyTypecheckGateNegativeTests(SimpleTestCase):
                 "  typecheck-removed:\n    name: Typecheck\n",
             ),
         )
-        for label, old, new in mutations:
-            with self.subTest(mutation=label):
-                self.assertIn(old, text)
-                mutated = text.replace(old, new)
-                self.assertNotEqual(mutated, text)
-                self.assertTrue(
-                    _typecheck_job_errors(mutated),
-                    f"typecheck wiring guard missed mutation: {label}",
-                )
+        assert_mutations_rejected(
+            self,
+            text,
+            mutations,
+            _typecheck_job_errors,
+            "typecheck wiring guard missed mutation",
+            replace_all=True,
+        )
 
 
 class TyTypecheckDocsGuardTests(SimpleTestCase):
@@ -3159,15 +3150,14 @@ class TyTypecheckDocsNegativeTests(SimpleTestCase):
     """Mutation negatives prove the ty documentation guards are not vacuous."""
 
     def _assert_mutations_rejected(self, text, mutations, guard):
-        for label, old, new in mutations:
-            with self.subTest(mutation=label):
-                self.assertIn(old, text)
-                mutated = text.replace(old, new)
-                self.assertNotEqual(mutated, text)
-                self.assertTrue(
-                    guard(mutated),
-                    f"docs guard missed mutation: {label}",
-                )
+        assert_mutations_rejected(
+            self,
+            text,
+            mutations,
+            guard,
+            "docs guard missed mutation",
+            replace_all=True,
+        )
 
     def test_agents_docs_ty_guards(self):
         text = AGENTS_DOC.read_text(encoding="utf-8")
@@ -3299,15 +3289,13 @@ class RuffLintGateNegativeTests(SimpleTestCase):
                 "line-length =",
             ),
         )
-        for label, old, new in mutations:
-            with self.subTest(mutation=label):
-                self.assertIn(old, text)
-                mutated = text.replace(old, new, 1)
-                self.assertNotEqual(mutated, text)
-                self.assertTrue(
-                    _ruff_config_errors(mutated),
-                    f"ruff contract guard missed mutation: {label}",
-                )
+        assert_mutations_rejected(
+            self,
+            text,
+            mutations,
+            _ruff_config_errors,
+            "ruff contract guard missed mutation",
+        )
 
     def test_flake8_step_reintroduction_is_rejected(self):
         text = CI_WORKFLOW.read_text(encoding="utf-8")
@@ -3383,15 +3371,13 @@ class RuffLintGateNegativeTests(SimpleTestCase):
                 "- Python 3.11/3.12 in CI",
             ),
         )
-        for label, old, new in mutations:
-            with self.subTest(mutation=label):
-                self.assertIn(old, text)
-                mutated = text.replace(old, new, 1)
-                self.assertNotEqual(mutated, text)
-                self.assertTrue(
-                    _agents_doc_errors(mutated),
-                    f"docs guard missed mutation: {label}",
-                )
+        assert_mutations_rejected(
+            self,
+            text,
+            mutations,
+            _agents_doc_errors,
+            "docs guard missed mutation",
+        )
         ci_line = next(
             line for line in text.splitlines() if "CI order" in line
         )
@@ -3527,15 +3513,13 @@ class PreCommitHooksNegativeTests(SimpleTestCase):
                 "- id: not-ty-check",
             ),
         )
-        for label, old, new in mutations:
-            with self.subTest(mutation=label):
-                self.assertIn(old, text)
-                mutated = text.replace(old, new, 1)
-                self.assertNotEqual(mutated, text)
-                self.assertTrue(
-                    _precommit_config_errors(mutated),
-                    f"pre-commit config guard missed mutation: {label}",
-                )
+        assert_mutations_rejected(
+            self,
+            text,
+            mutations,
+            _precommit_config_errors,
+            "pre-commit config guard missed mutation",
+        )
 
     def test_workflow_precommit_reference_is_rejected(self):
         text = CI_WORKFLOW.read_text(encoding="utf-8")
@@ -3567,12 +3551,11 @@ class PreCommitHooksNegativeTests(SimpleTestCase):
         )
         for doc in (AGENTS_DOC, README, OPS_PLAYBOOK):
             text = doc.read_text(encoding="utf-8")
-            for label, old, new in mutations:
-                with self.subTest(doc=doc.name, mutation=label):
-                    self.assertIn(old, text)
-                    mutated = text.replace(old, new)
-                    self.assertNotEqual(mutated, text)
-                    self.assertTrue(
-                        _precommit_doc_errors(mutated),
-                        f"{doc.name} docs guard missed mutation: {label}",
-                    )
+            assert_mutations_rejected(
+                self,
+                text,
+                mutations,
+                _precommit_doc_errors,
+                f"{doc.name} docs guard missed mutation",
+                replace_all=True,
+            )
