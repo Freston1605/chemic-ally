@@ -690,7 +690,7 @@ def _ops_runbook_command_errors(text):
         prefix = line[: match.start()]
         if "uv run " in prefix:
             continue
-        if re.search(r"\bdocker (?:compose (?:exec|run)|run)\b", prefix):
+        if re.search(r"\bdocker (?:compose (?:exec|run)|run|exec)\b", prefix):
             continue
         errors.append(
             "OPS_PLAYBOOK.md Python commands must run through uv or "
@@ -1840,27 +1840,19 @@ class UVLockfileNegativeTests(SimpleTestCase):
 class UVLocalWorkflowDocsTests(SimpleTestCase):
     """Ticket #106: active developer docs use the uv local workflow."""
 
+    SHARED_README_AGENTS_COMMANDS = (
+        "uv sync",
+        "uv run python manage.py migrate",
+        "uv run python manage.py runserver",
+        "uv run pytest -v",
+        "uv run ruff check .",
+        "uv run ty check",
+        "uv run pre-commit install",
+        "uv run pre-commit run --all-files",
+    )
     COMMANDS_BY_DOC = {
-        AGENTS_DOC: (
-            "uv sync",
-            "uv run python manage.py migrate",
-            "uv run python manage.py runserver",
-            "uv run pytest -v",
-            "uv run ruff check .",
-            "uv run ty check",
-            "uv run pre-commit install",
-            "uv run pre-commit run --all-files",
-        ),
-        README: (
-            "uv sync",
-            "uv run python manage.py migrate",
-            "uv run python manage.py runserver",
-            "uv run pytest -v",
-            "uv run ruff check .",
-            "uv run ty check",
-            "uv run pre-commit install",
-            "uv run pre-commit run --all-files",
-        ),
+        AGENTS_DOC: SHARED_README_AGENTS_COMMANDS,
+        README: SHARED_README_AGENTS_COMMANDS,
         OPS_PLAYBOOK: (
             "uv sync",
             "uv run pytest -v",

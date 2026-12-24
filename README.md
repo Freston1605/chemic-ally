@@ -47,7 +47,7 @@ chemic-ally/
 ├── uv.lock                 # Committed universal lockfile
 ├── Dockerfile              # Portable multi-stage image (python:3.14-slim + pinned uv)
 ├── compose.yaml            # Single-service Docker Compose definition
-├── entrypoint.sh           # Container startup: migrate, createcachetable, exec command or gunicorn
+├── entrypoint.sh           # Container startup: migrate, createcachetable, exec gunicorn
 ├── .env.example            # Generic environment variable template
 ├── scripts/
 │   └── live_probe.py       # Manual stdlib-only live production smoke probe
@@ -198,11 +198,13 @@ docker build -t chemically .
 docker run --env-file .env -p 8000:8000 -e PORT=8000 chemically
 ```
 
-Then seed HPLC data once against this database from a running stack:
+Then seed HPLC data once in the running standalone container:
 
 ```bash
-docker compose exec web python manage.py seed_hplc_data
+docker exec <container> python manage.py seed_hplc_data
 ```
+
+If you are using Docker Compose, use `docker compose exec web python manage.py seed_hplc_data` instead.
 
 ### Run with Docker Compose
 
@@ -256,7 +258,7 @@ uv run python scripts/live_probe.py
 CHEMICALLY_PROBE_BASE_URL=https://your-host.example uv run python scripts/live_probe.py
 ```
 
-The probe checks the apex and `/hplc/` pages, the DB-backed `/hplc/api/levels/` endpoint (expects HTTP 200 JSON with a usable active level id; a 503 or unseeded database is a failure, not a skip), calculator form round trips with CSRF tokens, and the Result-token flow: simulate returns a server-signed Result token; submitting it through Run recording yields HTTP 201 ("Run recorded") when the Run is persisted, or under the production signed-cookie sessions the Result token is accepted but HTTP 400 `session_key` validation means the Run is not persisted (reported truthfully, never claimed as recorded); a tampered Result token is refused with the uniform non-disclosing 400. Each check prints PASS/FAIL with the observed outcome and the process exits non-zero on any failure.
+The probe checks the apex and `/hplc/` pages, the DB-backed `/hplc/api/levels/` endpoint (expects HTTP 200 JSON with a usable active level id; a 503 or unseeded database is a failure, not a skip), calculator form round trips with CSRF tokens, and the Result-token flow: simulate returns a server-signed Result token; submitting it through Run recording yields HTTP 201 (Run recorded; API response status "score recorded") when the Run is persisted, or under the production signed-cookie sessions the Result token is accepted but HTTP 400 `session_key` validation means the Run is not persisted (reported truthfully, never claimed as recorded); a tampered Result token is refused with the uniform non-disclosing 400. Each check prints PASS/FAIL with the observed outcome and the process exits non-zero on any failure.
 
 ## Deferred Follow-ups
 

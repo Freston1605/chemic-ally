@@ -103,11 +103,13 @@ docker build -t chemically .
 docker run --env-file .env -p 8000:8000 -e PORT=8000 chemically
 ```
 
-Seed HPLC data once against a fresh database from a running stack:
+Seed HPLC data once against a fresh database in the running standalone container:
 
 ```bash
-docker compose exec web python manage.py seed_hplc_data
+docker exec <container> python manage.py seed_hplc_data
 ```
+
+If you are using Docker Compose, use `docker compose exec web python manage.py seed_hplc_data` instead.
 
 ### Docker Compose
 
@@ -190,7 +192,7 @@ uv run python scripts/live_probe.py
 CHEMICALLY_PROBE_BASE_URL=https://your-host.example uv run python scripts/live_probe.py
 ```
 
-The probe verifies the apex and `/hplc/` pages return 200, the DB-backed `/hplc/api/levels/` returns 200 JSON with a usable active level id (503 or unseeded data fails, never skips), calculator forms round-trip with CSRF and origin headers, and the Result-token flow: simulate returns a server-signed Result token; submitting it through Run recording reports HTTP 201 ("Run recorded") when the Run is persisted, while under the production signed-cookie sessions HTTP 400 with only `session_key` validation errors is reported truthfully as "Result token accepted; Run not persisted under signed-cookie sessions"; a tampered Result token is refused with the uniform non-disclosing 400. Run it against a seeded PostgreSQL deployment; each check prints PASS/FAIL with the observed outcome and the process exits non-zero on failure.
+The probe verifies the apex and `/hplc/` pages return 200, the DB-backed `/hplc/api/levels/` returns 200 JSON with a usable active level id (503 or unseeded data fails, never skips), calculator forms round-trip with CSRF and origin headers, and the Result-token flow: simulate returns a server-signed Result token; submitting it through Run recording reports HTTP 201 (Run recorded; API response status "score recorded") when the Run is persisted, while under the production signed-cookie sessions HTTP 400 with only `session_key` validation errors is reported truthfully as "Result token accepted; Run not persisted under signed-cookie sessions"; a tampered Result token is refused with the uniform non-disclosing 400. Run it against a seeded PostgreSQL deployment; each check prints PASS/FAIL with the observed outcome and the process exits non-zero on failure.
 
 ### Troubleshooting Checklist
 

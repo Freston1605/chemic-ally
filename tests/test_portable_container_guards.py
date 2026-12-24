@@ -8,6 +8,7 @@ mutation-negative tests proving the guards bite.
 """
 
 import re
+from typing import NamedTuple
 
 import yaml
 from django.test import SimpleTestCase
@@ -26,6 +27,14 @@ from tests.uv_guard_shared import (
     UV_VERSION,
     canonical_workflow_uv_version as _canonical_workflow_uv_version,
 )
+
+
+class DockerStageResult(NamedTuple):
+    """Validated Dockerfile stage boundary and uv source stage."""
+
+    errors: list[str]
+    final_pos: int | None
+    uv_stage: tuple[int, str, str | None] | None
 
 
 def _docker_instructions(dockerfile_text):
@@ -64,7 +73,7 @@ def _dockerfile_stage_errors(dockerfile_text, instructions, canonical_uv):
                 (position, match.group(1), match.group(2))
             )
     if not from_entries:
-        return errors, None, [], None
+        return DockerStageResult(errors, None, None)
 
     final_pos, final_image, _final_alias = from_entries[-1]
     if final_image != PORTABLE_BASE_IMAGE:
@@ -126,7 +135,7 @@ def _dockerfile_stage_errors(dockerfile_text, instructions, canonical_uv):
     if re.search(r"(?i):latest\b", dockerfile_text):
         errors.append("Dockerfile must not use a floating :latest tag")
 
-    return errors, final_pos, instructions, uv_stage
+    return DockerStageResult(errors, final_pos, uv_stage)
 
 
 def _dockerfile_runtime_env_errors(final_lines, uv_stage):
@@ -444,14 +453,14 @@ def _dockerfile_errors(dockerfile_text, workflow_text):
     if not instructions:
         return errors + ["Dockerfile must define container instructions"]
 
-    stage_errors, final_pos, _instructions, uv_stage = _dockerfile_stage_errors(
+    stage = _dockerfile_stage_errors(
         dockerfile_text, instructions, canonical_uv
     )
-    errors.extend(stage_errors)
-    if final_pos is None:
+    errors.extend(stage.errors)
+    if stage.final_pos is None:
         return errors
-    final_lines = instructions[final_pos + 1:]
-    errors.extend(_dockerfile_runtime_env_errors(final_lines, uv_stage))
+    final_lines = instructions[stage.final_pos + 1:]
+    errors.extend(_dockerfile_runtime_env_errors(final_lines, stage.uv_stage))
     errors.extend(_dockerfile_install_errors(final_lines))
     errors.extend(
         _dockerfile_hygiene_errors(dockerfile_text, instructions, final_lines)

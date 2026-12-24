@@ -49,6 +49,14 @@ def _env_bool(key: str, default: bool = False) -> bool:
     )
 
 
+def _env_list(key: str, default: str, *, comma_separated: bool = False):
+    """Parse a whitespace-separated environment setting into a list."""
+    raw = os.environ.get(key, default)
+    if comma_separated:
+        raw = raw.replace(",", " ")
+    return [part.strip() for part in raw.split() if part.strip()]
+
+
 # ---------------------------------------------------------------------------
 # Core Django settings
 # ---------------------------------------------------------------------------
@@ -57,22 +65,16 @@ DEBUG = _env_bool("DEBUG", False)
 
 SECRET_KEY = _required_env("SECRET_KEY")
 
-_allowed = os.environ.get("ALLOWED_HOSTS", ".chemic-ally.xyz")
 # Build a new list instead of mutating the list imported from base.py.
 ALLOWED_HOSTS = [
     *BASE_ALLOWED_HOSTS,
-    *(h.strip() for h in _allowed.split() if h.strip()),
+    *_env_list("ALLOWED_HOSTS", ".chemic-ally.xyz"),
 ]
-
-_csrf_trusted_origins = os.environ.get(
+CSRF_TRUSTED_ORIGINS = _env_list(
     "CSRF_TRUSTED_ORIGINS",
     "https://chemic-ally.xyz https://www.chemic-ally.xyz",
+    comma_separated=True,
 )
-CSRF_TRUSTED_ORIGINS = [
-    origin.strip()
-    for origin in _csrf_trusted_origins.replace(",", " ").split()
-    if origin.strip()
-]
 
 
 # ---------------------------------------------------------------------------

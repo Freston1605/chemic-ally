@@ -138,6 +138,13 @@ def _post(path, data, origin=ORIGIN):
     return _send(request)
 
 
+class ValidationResult(NamedTuple):
+    """Common outcome returned by probe response validators."""
+
+    ok: bool
+    detail: str
+
+
 def _run(label, fn, validate):
     """Run one probe, print a PASS/FAIL line, and return its verdict."""
     try:
@@ -146,17 +153,19 @@ def _run(label, fn, validate):
         print("FAIL: {} (transport error: {!r})".format(label, exc))
         return False
     verdict = validate(status, body)
-    if isinstance(verdict, LevelsValidation):
-        ok, detail = verdict.ok, verdict.detail
-    else:
-        ok, detail = verdict
-    print("{}: {} ({})".format("PASS" if ok else "FAIL", label, detail))
-    return ok
+    print(
+        "{}: {} ({})".format(
+            "PASS" if verdict.ok else "FAIL", label, verdict.detail
+        )
+    )
+    return verdict.ok
 
 
 def _status_is(expected):
     def validate(status, body):
-        return status == expected, "status={}".format(status)
+        return ValidationResult(
+            status == expected, "status={}".format(status)
+        )
 
     return validate
 
@@ -245,7 +254,9 @@ def _validate_balanced(status, body):
         problems.append("result card LaTeX ('ce{') missing")
     if "Calculation Failed" in body:
         problems.append("'Calculation Failed' shown for a valid reaction")
-    return not problems, "; ".join(problems) or "status=200, result card present"
+    return ValidationResult(
+        not problems, "; ".join(problems) or "status=200, result card present"
+    )
 
 
 def _validate_calculation_failed(status, body):
@@ -257,7 +268,9 @@ def _validate_calculation_failed(status, body):
     leaked = [marker for marker in LEAK_MARKERS if marker in body]
     if leaked:
         problems.append("leaked marker(s): " + ", ".join(leaked))
-    return not problems, "; ".join(problems) or "status=200, error card present"
+    return ValidationResult(
+        not problems, "; ".join(problems) or "status=200, error card present"
+    )
 
 
 def _validate_equilibria(status, body):
@@ -268,7 +281,9 @@ def _validate_equilibria(status, body):
         problems.append("solved pH result missing")
     if "Calculation Failed" in body:
         problems.append("'Calculation Failed' shown for a valid system")
-    return not problems, "; ".join(problems) or "status=200, pH solved"
+    return ValidationResult(
+        not problems, "; ".join(problems) or "status=200, pH solved"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -353,7 +368,7 @@ def _validate_valid_recording(status, body):
     truthfully; never accept the uniform token rejection or a 5xx.
     """
     if status == 201:
-        return True, "Run recorded (201)"
+        return ValidationResult(True, "Run recorded (201)")
     if status == 400:
         payload = _json_or_none(body)
         if (
@@ -362,12 +377,14 @@ def _validate_valid_recording(status, body):
             and isinstance(payload["errors"], dict)
             and set(payload["errors"]) == {"session_key"}
         ):
-            return (
+            return ValidationResult(
                 True,
                 "Result token accepted; Run not persisted under "
                 "signed-cookie sessions (400 session_key validation)",
             )
-    return False, "status={} body={!r}".format(status, body[:200])
+    return ValidationResult(
+        False, "status={} body={!r}".format(status, body[:200])
+    )
 
 
 def _validate_token_rejection(status, body, token):
@@ -394,7 +411,9 @@ def _validate_token_rejection(status, body, token):
     leaked = [marker for marker in LEAK_MARKERS if marker in body]
     if leaked:
         problems.append("leaked marker(s): " + ", ".join(leaked))
-    return not problems, "; ".join(problems) or "uniform non-disclosing 400"
+    return ValidationResult(
+        not problems, "; ".join(problems) or "uniform non-disclosing 400"
+    )
 
 
 def _live_result_token_tamper_check():
