@@ -61,6 +61,7 @@ print(json.dumps({
     "allowed_hosts": settings.ALLOWED_HOSTS,
     "csrf_trusted_origins": settings.CSRF_TRUSTED_ORIGINS,
     "databases": settings.DATABASES,
+    "installed_apps": settings.INSTALLED_APPS,
     "middleware": settings.MIDDLEWARE,
     "storages": settings.STORAGES,
     "static_root": str(settings.STATIC_ROOT),
@@ -77,6 +78,11 @@ print(json.dumps({
     "x_frame_options": settings.X_FRAME_OPTIONS,
     "rest_framework": settings.REST_FRAMEWORK,
     "aws_settings": [name for name in aws_names if hasattr(settings, name)],
+    "origin_settings": [
+        name
+        for name in ("ORIGIN_HEADER_NAME", "ORIGIN_HEADER_SECRET")
+        if hasattr(settings, name)
+    ],
 }))
 """
 
@@ -244,6 +250,7 @@ class ProductionEnvironmentTests(SimpleTestCase):
     def test_s3_and_aws_settings_are_absent(self):
         data = _booted_settings(_production_env())
         self.assertEqual(data["aws_settings"], [])
+        self.assertNotIn("storages", data["installed_apps"])
         source = PRODUCTION_SETTINGS_PATH.read_text(encoding="utf-8")
         for removed in (
             "RDS_",
@@ -251,6 +258,7 @@ class ProductionEnvironmentTests(SimpleTestCase):
             "AWS_ACCESS_KEY_ID",
             "storage_backends",
             "S3Boto3Storage",
+            "storages",
         ):
             self.assertNotIn(
                 removed,
@@ -258,6 +266,20 @@ class ProductionEnvironmentTests(SimpleTestCase):
                 f"production.py must not configure removed cloud setting "
                 f"{removed!r}",
             )
+
+    def test_origin_guard_middleware_and_settings_are_absent(self):
+        data = _booted_settings(_production_env())
+        self.assertNotIn(
+            "chemically.middleware.OriginHeaderGuardMiddleware",
+            data["middleware"],
+        )
+        self.assertEqual(data["origin_settings"], [])
+        base_source = (REPO_ROOT / "config" / "settings" / "base.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("OriginHeaderGuardMiddleware", base_source)
+        self.assertNotIn("ORIGIN_HEADER_", base_source)
+        self.assertNotIn("'storages'", base_source)
 
 
 class CiSettingsDatabaseTests(SimpleTestCase):

@@ -91,6 +91,12 @@ REMOVED_AWS_EDGE_ARTIFACTS = (
     "scripts/verify_origin_guard.py",
 )
 REMOVED_EDGE_DIRECTORIES = (".ebextensions", ".platform")
+REMOVED_RUNTIME_MODULES = (
+    "chemically/chemically/middleware.py",
+    "chemically/chemically/metrics.py",
+    "config/storage_backends.py",
+)
+REMOVED_CLOUD_DEPENDENCIES = ("boto3", "django-storages", "mangum")
 
 BASE_DEPENDENCIES = (
     "chempy==0.9.0",
@@ -99,15 +105,9 @@ BASE_DEPENDENCIES = (
     "pyparsing==3.2.3",
     "python-dotenv==1.2.4",
     "whitenoise==6.12.0",
-    "boto3==1.38.7",
-    "django-storages==1.14.5",
     "djangorestframework==3.15.2",
     "numpy>=2.1.0,<3",
     "scipy>=1.14.0,<2",
-)
-LAMBDA_EXTRA = (
-    "psycopg2-binary",
-    "mangum>=0.19",
 )
 PRODUCTION_EXTRA = (
     "gunicorn==22.0.0",
@@ -123,7 +123,6 @@ DEV_DEPENDENCIES = (
     "ty==1.5.0",
     "django-stubs==6.1.3",
     "pre-commit==4.7.0",
-    "mangum>=0.19",
     "psycopg2-binary==2.9.13",
     "dj-database-url==3.2.0",
     "pyyaml>=6.0.1",
@@ -182,9 +181,26 @@ PRECOMMIT_PIN = _pinned_requirement(DEV_DEPENDENCIES, "pre-commit")
 PYTEST_COV_PIN = _pinned_requirement(DEV_DEPENDENCIES, "pytest-cov")
 LOCKED_EXACT_VERSIONS, LOCKED_RANGES = _lock_expectations(
     BASE_DEPENDENCIES,
-    LAMBDA_EXTRA,
     PRODUCTION_EXTRA,
     DEV_DEPENDENCIES,
+)
+FORBIDDEN_RUNTIME_PATTERNS = (
+    (r"\bmangum\b", "Mangum"),
+    (r"\bboto3\b", "boto3"),
+    (
+        r"(?:['\"]storages['\"]|\b(?:from|import)[ \t]+storages\b|"
+        r"S3Boto3Storage|storage_backends)",
+        "S3 storage",
+    ),
+    (
+        r"chemically\.middleware|chemically\.metrics|"
+        r"OriginHeaderGuardMiddleware|ORIGIN_HEADER_",
+        "origin guard",
+    ),
+    (
+        r"\b(?:AWS[A-Z0-9_]*|RDS_[A-Z0-9_]+|CloudFront|CloudWatch|Lambda|S3)\b",
+        "AWS/edge coupling",
+    ),
 )
 MANUAL_VENV_ONLY_RE = re.compile(
     r"python3?[ \t]+-m[ \t]+venv|source [^\n]*bin/activate"
@@ -364,6 +380,44 @@ def _legacy_dependency_reference_errors(text):
     return errors
 
 
+def _runtime_coupling_errors(repo_root):
+    """Return violations of the ticket #123 provider-neutral runtime contract."""
+    repo_root = Path(repo_root)
+    errors = []
+    for relative in REMOVED_RUNTIME_MODULES:
+        if (repo_root / relative).exists():
+            errors.append(
+                f"{relative} must stay removed from the runtime package"
+            )
+    for source_dir in ("config", "chemically", "apps"):
+        root = repo_root / source_dir
+        if not root.exists():
+            continue
+        for path in sorted(root.rglob("*.py")):
+            if "migrations" in path.parts:
+                continue
+            text = path.read_text(encoding="utf-8")
+            for pattern, label in FORBIDDEN_RUNTIME_PATTERNS:
+                match = re.search(pattern, text)
+                if match is not None:
+                    relative = path.relative_to(repo_root).as_posix()
+                    errors.append(
+                        f"{relative} must not reference {label} "
+                        f"(matched {match.group(0)!r})"
+                    )
+    asgi = repo_root / "config" / "asgi.py"
+    if asgi.exists():
+        text = asgi.read_text(encoding="utf-8")
+        if re.search(
+            r"(?m)^[ \t]*(?:def[ \t]+handler\b|handler[ \t]*=|_mangum\b)",
+            text,
+        ):
+            errors.append(
+                "config/asgi.py must not define a Lambda handler"
+            )
+    return errors
+
+
 def _development_dependencies_errors(pyproject_text):
     """Return violations of the dev dependency-group contract."""
     try:
@@ -451,18 +505,17 @@ def _manifest_contract_errors(pyproject_text):
     if not isinstance(optional, dict):
         errors.append(
             "pyproject.toml must define [project.optional-dependencies] with "
-            "lambda and production extras"
+            "only the production extra"
         )
     else:
-        if set(optional) != {"lambda", "production"}:
+        if set(optional) != {"production"}:
             errors.append(
-                "pyproject.toml optional extras must be exactly lambda and "
-                f"production (found {sorted(optional)})"
+                "pyproject.toml optional extras must be exactly production "
+                f"(found {sorted(optional)})"
             )
-        if optional.get("lambda") != list(LAMBDA_EXTRA):
+        if "lambda" in optional:
             errors.append(
-                "pyproject.toml lambda extra must be "
-                f"{list(LAMBDA_EXTRA)!r} (found {optional.get('lambda')!r})"
+                "pyproject.toml must not retain the removed lambda extra"
             )
         if optional.get("production") != list(PRODUCTION_EXTRA):
             errors.append(
@@ -470,6 +523,17 @@ def _manifest_contract_errors(pyproject_text):
                 f"{list(PRODUCTION_EXTRA)!r} "
                 f"(found {optional.get('production')!r})"
             )
+    forbidden_base = sorted(
+        _requirement_name(dep)
+        for dep in dependencies
+        if isinstance(dep, str)
+        and _requirement_name(dep) in REMOVED_CLOUD_DEPENDENCIES
+    )
+    if forbidden_base:
+        errors.append(
+            "pyproject.toml runtime dependencies must not include removed "
+            f"cloud packages: {forbidden_base}"
+        )
     groups = data.get("dependency-groups")
     dev = groups.get("dev") if isinstance(groups, dict) else None
     if not isinstance(dev, list) or tuple(dev) != DEV_DEPENDENCIES:
@@ -501,6 +565,16 @@ def _manifest_contract_errors(pyproject_text):
             errors.append(
                 "pyproject.toml dev group must not declare duplicate "
                 f"packages: {duplicates}"
+            )
+        forbidden_dev = sorted(
+            name
+            for name in dev_names
+            if name in REMOVED_CLOUD_DEPENDENCIES
+        )
+        if forbidden_dev:
+            errors.append(
+                "pyproject.toml dev group must not include removed cloud "
+                f"packages: {forbidden_dev}"
             )
     tool = data.get("tool", {})
     uv_config = tool.get("uv") if isinstance(tool, dict) else None
@@ -563,13 +637,14 @@ def _lockfile_errors(lock_text):
                 "project"
             )
         optional = root.get("optional-dependencies")
-        if not isinstance(optional, dict) or set(optional) != {
-            "lambda",
-            "production",
-        }:
+        if not isinstance(optional, dict) or set(optional) != {"production"}:
             errors.append(
-                "uv.lock root package must lock the lambda and production "
-                "optional extras"
+                "uv.lock root package must lock only the production "
+                "optional extra"
+            )
+        elif "lambda" in optional:
+            errors.append(
+                "uv.lock root package must not lock the removed lambda extra"
             )
         root_dev = root.get("dev-dependencies")
         if not isinstance(root_dev, dict) or "dev" not in root_dev:
@@ -590,9 +665,7 @@ def _lockfile_errors(lock_text):
                 expected = {
                     _requirement_name(req)
                     for req in (
-                        BASE_DEPENDENCIES
-                        + LAMBDA_EXTRA
-                        + PRODUCTION_EXTRA
+                        BASE_DEPENDENCIES + PRODUCTION_EXTRA
                     )
                 }
                 missing = sorted(expected - declared)
@@ -601,14 +674,21 @@ def _lockfile_errors(lock_text):
                         "uv.lock root metadata requires-dist is missing "
                         f"manifest dependencies: {missing}"
                     )
+                forbidden_declared = sorted(
+                    declared.intersection(REMOVED_CLOUD_DEPENDENCIES)
+                )
+                if forbidden_declared:
+                    errors.append(
+                        "uv.lock root metadata must not declare removed "
+                        f"cloud dependencies: {forbidden_declared}"
+                    )
             provides = metadata.get("provides-extras")
             if not isinstance(provides, list) or set(provides) != {
-                "lambda",
                 "production",
             }:
                 errors.append(
-                    "uv.lock root metadata must declare lambda and production "
-                    "extras"
+                    "uv.lock root metadata must declare only the production "
+                    "extra"
                 )
             requires_dev = metadata.get("requires-dev")
             dev_entries = (
@@ -636,6 +716,16 @@ def _lockfile_errors(lock_text):
                         "uv.lock root metadata requires-dev is missing "
                         f"development dependencies: {missing_dev}"
                     )
+    forbidden_packages = sorted(
+        name
+        for name in packages
+        if name in REMOVED_CLOUD_DEPENDENCIES
+    )
+    if forbidden_packages:
+        errors.append(
+            "uv.lock must not contain removed cloud dependencies: "
+            f"{forbidden_packages}"
+        )
     for name, expected_version in LOCKED_EXACT_VERSIONS.items():
         entry = packages.get(name)
         if entry is None:
@@ -2223,11 +2313,30 @@ class ProjectManifestTests(SimpleTestCase):
                 self.assertIn(requirement, dependencies)
         self.assertEqual(len(dependencies), len(BASE_DEPENDENCIES))
 
-    def test_optional_extras_match_lambda_and_production_sets(self):
+    def test_optional_extras_match_production_set_only(self):
         optional = self._data()["project"]["optional-dependencies"]
-        self.assertEqual(set(optional), {"lambda", "production"})
-        self.assertEqual(optional["lambda"], list(LAMBDA_EXTRA))
+        self.assertEqual(set(optional), {"production"})
+        self.assertNotIn("lambda", optional)
         self.assertEqual(optional["production"], list(PRODUCTION_EXTRA))
+
+    def test_removed_cloud_dependencies_are_absent_from_manifest(self):
+        data = self._data()
+        declared = [
+            _requirement_name(dep)
+            for dep in data["project"]["dependencies"]
+        ]
+        declared += [
+            _requirement_name(dep)
+            for deps in data["project"].get("optional-dependencies", {}).values()
+            for dep in deps
+        ]
+        declared += [
+            _requirement_name(dep)
+            for dep in data["dependency-groups"]["dev"]
+        ]
+        for package in REMOVED_CLOUD_DEPENDENCIES:
+            with self.subTest(package=package):
+                self.assertNotIn(package, declared)
 
     def test_dev_group_preserves_dependencies_without_base_duplicates(self):
         data = self._data()
@@ -2254,8 +2363,6 @@ class ProjectManifestTests(SimpleTestCase):
             "django-stubs supplies",
             "# Local-only commit-stage hooks (optional convenience; CI runs "
             "the direct",
-            "# Needed so tests can import config.asgi (the Lambda handler "
-            "seam).",
             "# S05-T06 settings matrix: booting config.settings.production "
             "in a subprocess",
             "# tests/test_ci_gate.py parses the CI workflow, Compose file, "
@@ -2306,9 +2413,20 @@ class ProjectManifestNegativeTests(SimpleTestCase):
                 '"numpy>=2.1.0"',
             ),
             (
-                "lambda-extra",
-                'lambda = [\n    "psycopg2-binary",\n    "mangum>=0.19",\n]',
-                'lambda = [\n    "psycopg2-binary",\n    "mangum>=0.20",\n]',
+                "base-cloud-dependency",
+                '"whitenoise==6.12.0",\n',
+                '"whitenoise==6.12.0",\n    "boto3==1.38.7",\n',
+            ),
+            (
+                "lambda-extra-restored",
+                'production = [\n',
+                'lambda = [\n    "psycopg2-binary",\n'
+                '    "mangum>=0.19",\n]\nproduction = [\n',
+            ),
+            (
+                "dev-cloud-dependency",
+                '    "pytest==8.4.0",\n',
+                '    "pytest==8.4.0",\n    "mangum>=0.19",\n',
             ),
             (
                 "production-extra",
@@ -2385,9 +2503,7 @@ class UVLockfileTests(SimpleTestCase):
             if entry.get("name") == "chemic-ally"
         )
         self.assertEqual(root["source"], {"virtual": "."})
-        self.assertEqual(
-            set(root["optional-dependencies"]), {"lambda", "production"}
-        )
+        self.assertEqual(set(root["optional-dependencies"]), {"production"})
         self.assertEqual(set(root["dev-dependencies"]), {"dev"})
 
 
@@ -2423,9 +2539,9 @@ class UVLockfileNegativeTests(SimpleTestCase):
                 'name = "ruff"\nversion = "0.17.9"',
             ),
             (
-                "mangum-range",
-                'name = "mangum"\nversion = "0.22.0"',
-                'name = "mangum"\nversion = "0.18.0"',
+                "production-extra-dropped",
+                'provides-extras = ["production"]',
+                "provides-extras = []",
             ),
         )
         for label, old, new in mutations:
@@ -2438,6 +2554,18 @@ class UVLockfileNegativeTests(SimpleTestCase):
                     _lockfile_errors(mutated),
                     f"lockfile guard missed mutation: {label}",
                 )
+
+    def test_removed_cloud_packages_in_lock_are_detected(self):
+        text = UV_LOCK.read_text(encoding="utf-8")
+        for package in REMOVED_CLOUD_DEPENDENCIES:
+            with self.subTest(package=package):
+                injected = (
+                    text
+                    + f'\n[[package]]\nname = "{package}"\n'
+                    + 'version = "1.0.0"\n'
+                )
+                tomllib.loads(injected)
+                self.assertTrue(_lockfile_errors(injected))
 
 
 class UVLocalWorkflowDocsTests(SimpleTestCase):
@@ -2903,6 +3031,105 @@ class RemovedAWSEdgeArtifactTests(SimpleTestCase):
             (REPO_ROOT / "scripts" / "live_probe.py").is_file(),
             "scripts/live_probe.py must stay until the live-probe ticket.",
         )
+
+
+class RemovedRuntimeCouplingTests(SimpleTestCase):
+    """Ticket #123: the runtime has no AWS/Lambda/edge coupling."""
+
+    def test_removed_runtime_modules_are_absent(self):
+        for relative in REMOVED_RUNTIME_MODULES:
+            with self.subTest(module=relative):
+                self.assertFalse(
+                    (REPO_ROOT / relative).exists(),
+                    f"{relative} must stay removed from the runtime package.",
+                )
+
+    def test_runtime_source_has_no_cloud_or_edge_coupling(self):
+        self.assertEqual(_runtime_coupling_errors(REPO_ROOT), [])
+
+    def test_asgi_module_has_no_lambda_handler_or_path_rewrite(self):
+        text = (REPO_ROOT / "config" / "asgi.py").read_text(encoding="utf-8")
+        for token in (
+            "mangum",
+            "Mangum",
+            "_mangum",
+            "def handler",
+            "rawPath",
+            "Lambda",
+            "CloudFront",
+        ):
+            with self.subTest(token=token):
+                self.assertNotIn(token, text)
+
+    def test_removed_cloud_dependencies_are_absent_from_lockfile(self):
+        lock = tomllib.loads(UV_LOCK.read_text(encoding="utf-8"))
+        packages = {
+            entry["name"].lower()
+            for entry in lock["package"]
+            if isinstance(entry, dict)
+            and isinstance(entry.get("name"), str)
+        }
+        for package in REMOVED_CLOUD_DEPENDENCIES:
+            with self.subTest(package=package):
+                self.assertNotIn(package, packages)
+
+
+class RemovedRuntimeCouplingNegativeTests(SimpleTestCase):
+    """Mutation negatives prove the runtime-coupling guard can fail."""
+
+    def _minimal_repo(self, root):
+        (root / "config").mkdir()
+        (root / "config" / "asgi.py").write_text(
+            "from django.core.asgi import get_asgi_application\n"
+            "application = get_asgi_application()\n",
+            encoding="utf-8",
+        )
+
+    def test_runtime_coupling_mutations_are_detected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._minimal_repo(root)
+            self.assertEqual(_runtime_coupling_errors(root), [])
+
+            base = root / "config" / "settings" / "base.py"
+            base.parent.mkdir()
+            base.write_text(
+                "INSTALLED_APPS = ['storages']\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(_runtime_coupling_errors(root))
+            base.unlink()
+
+            removed = root / "chemically" / "chemically" / "middleware.py"
+            removed.parent.mkdir(parents=True)
+            removed.write_text("", encoding="utf-8")
+            self.assertTrue(_runtime_coupling_errors(root))
+            removed.unlink()
+
+            asgi = root / "config" / "asgi.py"
+            for label, content in (
+                (
+                    "mangum-wrapper",
+                    "from mangum import Mangum\n"
+                    "application = object()\n"
+                    "_mangum = Mangum(application)\n",
+                ),
+                (
+                    "origin-setting",
+                    "ORIGIN_HEADER_SECRET = 'x'\n",
+                ),
+                (
+                    "lambda-handler",
+                    "def handler(event, context):\n    return event\n",
+                ),
+                (
+                    "cloud-reference",
+                    "AWS_ACCESS_KEY_ID = 'x'\n",
+                ),
+            ):
+                with self.subTest(mutation=label):
+                    asgi.write_text(content, encoding="utf-8")
+                    self.assertTrue(_runtime_coupling_errors(root))
 
 
 class UVWorkflowWiringTests(SimpleTestCase):
