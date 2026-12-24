@@ -1,5 +1,7 @@
 from django.db import models
 
+from . import parameter_contract as contract
+
 
 class Analyte(models.Model):
     """Chemical analyte with properties affecting chromatographic behavior."""
@@ -209,27 +211,21 @@ class UserScore(models.Model):
                 f'Pressure {self.max_pressure_bar:.0f} bar exceeds level limit '
                 f'{self.level.max_pressure_bar:.0f} bar; overpressure flag must be set'
             )
-        self._validate_operation_config(errors)
-        self._validate_column_config(errors)
+        available_columns_kwargs = (
+            {'available_columns': self.level.available_columns}
+            if self.level_id
+            else {}
+        )
+        issues = contract.validate_stored_metadata(
+            self.mobile_phase,
+            self.column_config,
+            self.operation_config,
+            **available_columns_kwargs,
+        )
+        errors.update(contract.collapsed_errors_from_issues(issues))
         if errors:
             from django.core.exceptions import ValidationError
             raise ValidationError(errors)
-
-    def _validate_operation_config(self, errors):
-        from .simulation.parameters import validate_operation_config
-
-        op = self.operation_config or {}
-        config_errors = validate_operation_config(op)
-        if config_errors:
-            errors['operation_config'] = ' '.join(config_errors.values())
-
-    def _validate_column_config(self, errors):
-        from .simulation.parameters import validate_column_config
-
-        col = self.column_config or {}
-        config_errors = validate_column_config(col)
-        if config_errors:
-            errors['column_config'] = ' '.join(config_errors.values())
 
 
 class LevelProgress(models.Model):

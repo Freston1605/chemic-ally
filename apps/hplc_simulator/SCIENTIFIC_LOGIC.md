@@ -10,13 +10,13 @@
 
 - **Water (H₂O) in the aqueous mobile phase is in constant excess and is NEVER a limiting reagent.** The simulator models a binary solvent system (Solvent A = aqueous, Solvent B = organic). Solvent A is always available in sufficient quantity.
 - **Solvent B (organic modifier, e.g., acetonitrile or methanol)** is modeled as a volume fraction `phi` (φ) ranging from 0.0 to 1.0. The LSS model operates on this fraction.
-- **pH range:** Real silica-based C18/C8 columns degrade below pH ~2 and above pH ~8. The simulator enforces `2.0 <= pH <= 8.0`. Hybrid columns may extend to pH 12, but this simulator does not model those.
+- **pH range:** Real silica-based C18/C8 columns degrade below pH ~2 and above pH ~8. The simulator enforces `2.0 <= pH <= 8.0`. Hybrid columns may extend to pH 12, but this simulator does not model those. In addition, the silica alkyl columns `C18`/`C8`/`C4` enforce a tighter safety sub-limit of `pH <= 7.5` (`SILICA_PH_MAX = 7.5`); `Phenyl` is exempt from that tighter check while still subject to the general `2.0 <= pH <= 8.0` bound.
 - **Buffer concentration:** Typical range 5–50 mM. Values outside 1–100 mM are physically unrealistic for HPLC. Note: buffer concentration is stored for display purposes only and is NOT used in retention or pressure calculations.
 
 ### 1.2 Column (Stationary Phase)
 
 - **Column chemistry codes:** `C18`, `C8`, `C4` (reversed-phase alkyl), `Phenyl` (phenyl-hexyl) are fully modeled. `HILIC` and `NP` (normal phase) are placeholder labels only — the LSS model is calibrated for reversed-phase retention.
-- **Column dimensions:** Length 50–250 mm, ID 2.1–4.6 mm, particle size 1.8–5.0 µm. These are commercially available values.
+- **Column dimensions:** Length 50–250 mm, ID 2.1–4.6 mm, particle size 1.8–5.0 µm. Any finite value inside these bounds is valid; the bounds reflect commercially available values and the simulation uses the continuous physical formulas. Standard column sizes (length 50/100/150/250 mm, ID 2.1/3.0/4.6 mm, particle size 1.8/3.0/5.0 µm) are optional browser snapping targets, not server restrictions. The browser enables snapping to Standard column sizes by default through the “Snap dimensions to standard column sizes” checkbox; turning snapping off allows any in-bounds custom value, and snapping applies only to numeric column dimensions, never to the discrete column-chemistry choice.
 - **Column porosity (ε):** Fixed at 0.7 for packed columns. This is the total porosity (interparticle + intraparticle).
 
 ### 1.3 Analytes
@@ -28,7 +28,7 @@
 
 ### 1.4 Operational Parameters
 
-- **Flow rate:** `0.1 < F <= 5.0` mL/min. Zero or negative flow rates are physically impossible and would cause division-by-zero in dead time calculations.
+- **Flow rate:** `0.1 <= F <= 5.0` mL/min. Zero or negative flow rates are physically impossible and would cause division-by-zero in dead time calculations.
 - **Temperature:** `20 <= T <= 80` °C. Most HPLC columns are rated to 60 °C; some to 90 °C. Below 20 °C, viscosity increases dramatically and the model becomes less accurate.
 - **Injection volume:** `1 <= V_inj <= 100` µL. Overloading (>100 µL) causes peak distortion not modeled here.
 - **Dwell time:** `0.1 <= t_dwell <= 10.0` min. Typical systems range 0.5–5 min. Default is 1.0 min.
@@ -72,7 +72,9 @@ The following quantities MUST be **strictly non-negative** (≥ 0):
 ### 2.3 Pressure Constraints
 
 - System pressure MUST NOT exceed the column's rated maximum (`max_pressure_bar` from Level).
-- Pressure above 80% of limit triggers a warning; above 100% = overpressure failure.
+- Pressure above 80% of limit incurs a Score penalty.
+- Pressure above 100% of limit = overpressure failure (Score 0, unsuccessful).
+- An unsuccessful Run above 90% of limit displays a near-limit pressure warning.
 
 ### 2.4 Resolution Threshold
 
@@ -225,6 +227,13 @@ Height is clamped to `[10, 10000]` mAU.
 
 ### 3.9 Scoring Formula
 
+Scoring is owned by `simulation/scoring.py` through `evaluate_run()`.
+
+Overpressure takes precedence: if $\Delta P_{\text{max}} > \Delta P_{\text{limit}}$, the
+Score is 0, the Run is unsuccessful, and the message names the peak pressure and
+pressure limit. A non-positive total run time also produces Score 0 and an
+unsuccessful Run, with an invalid-run-time message. Otherwise:
+
 $$\text{Base Score} = \frac{\text{BasePoints}}{t_{\text{total}}}$$
 
 $$\text{Pressure Ratio} = \frac{\Delta P_{\text{max}}}{\Delta P_{\text{limit}}}$$
@@ -234,6 +243,11 @@ $$\text{Pressure Penalty} = \begin{cases} (\text{Pressure Ratio} - 0.8) \cdot \t
 $$\text{Rs Bonus} = \begin{cases} (R_s - 1.5) \cdot \text{BasePoints} \cdot 0.1 & \text{if } R_s \geq 1.5 \\ 0 & \text{otherwise} \end{cases}$$
 
 $$\text{Final Score} = \max(0, \text{Base Score} - \text{Pressure Penalty} + \text{Rs Bonus})$$
+
+The resolution target defaults to 1.5 and may be overridden. Outcome messages
+use excellent separation at $R_s \geq 2.0$, baseline resolution achieved when
+successful below that, a near-limit pressure warning for unsuccessful Runs above
+90% pressure ratio, and insufficient resolution showing the target otherwise.
 
 ---
 

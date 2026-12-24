@@ -1,9 +1,9 @@
 """Pytest-only Django settings.
 
-**This module is pytest-only and is never deployed.** The Lambda container sets
-``DJANGO_SETTINGS_MODULE=config.settings.production`` (see ``template.yaml``),
-and local development uses ``config.settings.development``. Nothing outside the
-test suite imports this module.
+**This module is pytest-only and is never deployed.** The container runs
+``DJANGO_SETTINGS_MODULE=config.settings.production``, and local development
+uses ``config.settings.development``. Nothing outside the test suite imports
+this module.
 
 ``base.py`` now requires ``SECRET_KEY`` (R016: no hard-coded fallback), so the
 test suite needs an explicit, obviously-insecure key rather than depending on
