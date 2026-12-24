@@ -22,7 +22,7 @@ ChemicAlly is one portable container built from the repository `Dockerfile` usin
 
 ### Container and Startup Contract
 
-- `Dockerfile` copies `pyproject.toml` and `uv.lock` before application source, installs the locked production extra with `uv sync --locked --no-dev --extra production`, copies the app, and runs build-time `collectstatic --noinput` under `config.settings.production` with build-only placeholder environment values.
+- `Dockerfile` copies `pyproject.toml` and `uv.lock` before application source, installs the locked production extra with `uv sync --locked --no-dev --extra production`, copies the app, runs build-time `collectstatic --noinput` under `config.settings.production` with build-only placeholder environment values, and sets `ENV DJANGO_SETTINGS_MODULE=config.settings.production` so entrypoint/gunicorn default to production settings without operator input.
 - Production static assets are served by WhiteNoise using compressed manifest storage from the application image. No external static host, CDN, or sidecar web server is required.
 - `entrypoint.sh` runs migrations (`migrate --noinput`) and then creates the database cache table (`createcachetable`) idempotently before replacing itself with gunicorn bound to `0.0.0.0:${PORT:-8000}`. If a migration or cache-table step fails, the container exits non-zero before gunicorn starts, so traffic is never served against an incompatible or cache-less schema.
 - `seed_hplc_data` is a manual one-time command after the first deployment or new seed migrations. It never runs automatically on restart.
@@ -49,8 +49,9 @@ No deployment secrets are committed to the repository and CI uses no repository 
 | `PORT` | `8000` | Port gunicorn binds on `0.0.0.0` in the container; Compose publishes `${PORT:-8000}:${PORT:-8000}`. |
 | `THROTTLE_RATE_SIMULATE` | `60/min` | DRF simulate throttle rate (`<requests>/<period>`). Malformed values fail boot fast. |
 | `THROTTLE_RATE_SCORES` | `30/min` | DRF scores throttle rate (`<requests>/<period>`). Malformed values fail boot fast. |
-| `DEBUG` | Template value in `.env.example` | Production hard-codes `DEBUG=False`; local development sets `DEBUG=True`. |
-| `DJANGO_SETTINGS_MODULE` | `config.settings.production` for containers | Set in the host environment (or Compose `.env`) so gunicorn and management commands use production settings rather than the development default. |
+| `DJANGO_SETTINGS_MODULE` | `config.settings.production` in the image/Compose | Defaulted by `Dockerfile` `ENV` and set explicitly in `compose.yaml`; local `manage.py` defaults to `config.settings.development`. Override only to intentionally select another settings module. |
+
+`DEBUG` is not an environment variable: the selected settings module determines it (`config.settings.production` hard-codes `DEBUG=False`; `config.settings.development` hard-codes `DEBUG=True`).
 
 Local development continues to use SQLite through `config.settings.development`. Production uses PostgreSQL and `config.settings.production`. If `.env` is used, keep it out of version control; `.env.example` is the generic template only.
 
@@ -100,20 +101,19 @@ The deployment contract requires a reachable PostgreSQL database. The image carr
 ```bash
 cp .env.example .env   # set SECRET_KEY and DATABASE_URL
 docker build -t chemically .
-docker run --env-file .env -p 8000:8000 -e PORT=8000 \
-  -e DJANGO_SETTINGS_MODULE=config.settings.production chemically
+docker run --env-file .env -p 8000:8000 -e PORT=8000 chemically
 ```
 
 Seed HPLC data once against a fresh database:
 
 ```bash
-docker run --rm --env-file .env -e DJANGO_SETTINGS_MODULE=config.settings.production chemically python manage.py seed_hplc_data
+docker run --rm --env-file .env chemically python manage.py seed_hplc_data
 ```
 
 ### Docker Compose
 
 ```bash
-cp .env.example .env   # set SECRET_KEY, DATABASE_URL, and DJANGO_SETTINGS_MODULE=config.settings.production
+cp .env.example .env   # set SECRET_KEY and DATABASE_URL
 docker compose up --build -d
 docker compose exec web python manage.py seed_hplc_data
 docker compose logs -f web
@@ -154,7 +154,7 @@ Startup migrations and cache-table creation run on every container start and sto
 
 1. Merge reviewed changes to `main`; CI runs the checks-only gates.
 2. Build the container image from the repository `Dockerfile` on the chosen host or local machine.
-3. Supply runtime environment variables (`SECRET_KEY`, `DATABASE_URL`, `ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`, `PORT`, optional throttle rates, and `DJANGO_SETTINGS_MODULE=config.settings.production` where the host does not already set it). Never bake secrets into the image.
+3. Supply runtime environment variables (`SECRET_KEY`, `DATABASE_URL`, `ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`, `PORT`, optional throttle rates). The image defaults to `config.settings.production`; override `DJANGO_SETTINGS_MODULE` only if intentionally selecting another module. Never bake secrets into the image.
 4. Start the container; verify startup logs show migrations and cache-table creation succeeded and gunicorn is listening on the configured `PORT`.
 5. Seed HPLC data once if the target database is new or seed content changed:
    `docker compose exec web python manage.py seed_hplc_data` (or the provider's equivalent one-off container command).
@@ -191,7 +191,7 @@ uv run python scripts/live_probe.py
 CHEMICALLY_PROBE_BASE_URL=https://your-host.example uv run python scripts/live_probe.py
 ```
 
-The probe verifies the apex and `/hplc/` pages return 200, the DB-backed `/hplc/api/levels/` returns 200 JSON with a usable active level id (503 or unseeded data fails, never skips), calculator forms round-trip with CSRF and origin headers, and the Result-token flow works: simulate returns a server-signed token, valid Run recording is accepted, and a tampered token is refused with the uniform non-disclosing 400. Run it against a seeded PostgreSQL deployment; each check prints PASS/FAIL and the process exits non-zero on failure.
+The probe verifies the apex and `/hplc/` pages return 200, the DB-backed `/hplc/api/levels/` returns 200 JSON with a usable active level id (503 or unseeded data fails, never skips), calculator forms round-trip with CSRF and origin headers, and the Result-token flow: simulate returns a server-signed Result token; submitting it through Run recording reports HTTP 201 ("Run recorded") when the Run is persisted, while under the production signed-cookie sessions the Result token is accepted but HTTP 400 with only `session_key` validation errors means the Run is not persisted; a tampered Result token is refused with the uniform non-disclosing 400. Run it against a seeded PostgreSQL deployment; each check prints PASS/FAIL with the observed outcome and the process exits non-zero on failure.
 
 ### Troubleshooting Checklist
 
@@ -199,7 +199,7 @@ The probe verifies the apex and `/hplc/` pages return 200, the DB-backed `/hplc/
 |---|---|
 | Container exits before gunicorn starts | Inspect startup logs: migration or cache-table bootstrap failed; verify `DATABASE_URL` reachability and credentials. |
 | `ImproperlyConfigured` for `SECRET_KEY` or `DATABASE_URL` | Set both required variables in the host environment/Compose `.env`; blank values fail fast. |
-| App runs with development defaults / wrong settings | Ensure `DJANGO_SETTINGS_MODULE=config.settings.production` is present in the runtime environment. |
+| App runs with development defaults / wrong settings | The image defaults to `config.settings.production`; check that an explicit `DJANGO_SETTINGS_MODULE` override was not set to `config.settings.development` or another module. |
 | Static assets 404 or unstyled | Rebuild the image so build-time `collectstatic --noinput` runs; production WhiteNoise serves collected manifest files from the image. |
 | HPLC APIs 503 / missing tables / cache errors | Confirm PostgreSQL connectivity, migrations ran, and the cache table exists (`createcachetable` runs at startup); confirm `seed_hplc_data` was run once for a new database. |
 | CSRF/HTTPS redirect loops or host errors | Match `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS` to the real domain; ensure the TLS-terminating proxy forwards `X-Forwarded-Proto: https`. |

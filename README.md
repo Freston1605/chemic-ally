@@ -145,7 +145,7 @@ To run the project on your machine, follow the steps below. All project commands
   - `config/settings/development.py` — local SQLite, `DEBUG=True`, local staticfiles storage.
   - `config/settings/production.py` — production defaults: `DEBUG=False`, `DATABASE_URL` PostgreSQL parsing with `CONN_MAX_AGE=0`, WhiteNoise middleware/storage, HTTPS/HSTS/secure cookies, proxy scheme header, environment-configurable hosts, CSRF origins, and throttle rates.
   - `config/settings/ci.py` — CI-only deploy-check/dummy-database settings; never deployed.
-  - Use the `DJANGO_SETTINGS_MODULE` environment variable to select a settings module. `manage.py` defaults to `config.settings.development`; production containers must run with `DJANGO_SETTINGS_MODULE=config.settings.production` supplied by the host or `.env` for Compose.
+  - The container image defaults to `config.settings.production` (`Dockerfile` sets `ENV DJANGO_SETTINGS_MODULE=config.settings.production`, and `compose.yaml` sets it explicitly), so operators do not need to supply it. `manage.py` and `config/wsgi.py` default to `config.settings.development`; set `DJANGO_SETTINGS_MODULE` only to override the selected module explicitly.
 
 - **Static Files:**
   - In production, WhiteNoise serves compressed manifest static files from the application image. The `Dockerfile` runs `collectstatic --noinput` at build time with production settings and build-only placeholder environment values, so no build-time secrets or external file host are needed.
@@ -174,8 +174,9 @@ ChemicAlly's production contract is provider-neutral and entirely environment-ba
 | `PORT` | Port gunicorn binds on `0.0.0.0` in the container; default `8000`. Compose maps `${PORT:-8000}` on both sides. |
 | `THROTTLE_RATE_SIMULATE` | DRF simulate throttle rate (requests/period), default `60/min`. Malformed values fail production boot fast. |
 | `THROTTLE_RATE_SCORES` | DRF scores throttle rate (requests/period), default `30/min`. Malformed values fail production boot fast. |
-| `DEBUG` | Template value in `.env.example`; production settings always set `DEBUG=False`, local development always sets `DEBUG=True`. |
-| `DJANGO_SETTINGS_MODULE` | Host/runtime selection knob; production containers must use `config.settings.production`. |
+| `DJANGO_SETTINGS_MODULE` | Container image and `compose.yaml` default to `config.settings.production`; local `manage.py` defaults to `config.settings.development`. Override only when intentionally selecting another settings module. |
+
+`DEBUG` is not an environment variable: `config.settings.production` hard-codes `DEBUG=False` and `config.settings.development` hard-codes `DEBUG=True`.
 
 Local development uses SQLite via `config.settings.development`; the portable container requires a reachable PostgreSQL database for the HPLC simulator and throttles. Signed-cookie sessions keep calculator requests database-free, while the HPLC API, Run recording, cache table, and throttle state use the configured database. The database cache table uses the existing configured database (shared across workers) and is created idempotently at container startup.
 
@@ -193,15 +194,13 @@ The container contract is deliberately host-agnostic:
 ```bash
 cp .env.example .env   # set SECRET_KEY and DATABASE_URL (reachable PostgreSQL)
 docker build -t chemically .
-docker run --env-file .env -p 8000:8000 -e PORT=8000 \
-  -e DJANGO_SETTINGS_MODULE=config.settings.production chemically
+docker run --env-file .env -p 8000:8000 -e PORT=8000 chemically
 ```
 
 Then seed HPLC data once if this database has not been seeded:
 
 ```bash
-docker run --rm --env-file .env -e DJANGO_SETTINGS_MODULE=config.settings.production \
-  chemically python manage.py seed_hplc_data
+docker run --rm --env-file .env chemically python manage.py seed_hplc_data
 ```
 
 ### Run with Docker Compose
@@ -210,7 +209,6 @@ docker run --rm --env-file .env -e DJANGO_SETTINGS_MODULE=config.settings.produc
 
 ```bash
 cp .env.example .env   # set SECRET_KEY and DATABASE_URL
-# Ensure .env also sets DJANGO_SETTINGS_MODULE=config.settings.production for the container runtime.
 docker compose up --build -d
 docker compose exec web python manage.py seed_hplc_data   # once after first start
 docker compose logs -f web
@@ -221,7 +219,7 @@ Custom ports work on both sides, for example `PORT=8080 docker compose up --buil
 
 ### Manual Deployment Notes
 
-Any host that runs a container and can reach PostgreSQL works: run the image with the environment variables above (including `DJANGO_SETTINGS_MODULE=config.settings.production`), route HTTP traffic to `PORT`, and terminate TLS at the host/reverse proxy while forwarding the original scheme in `X-Forwarded-Proto`. Production enables HTTPS redirect, HSTS, secure cookies, and the proxy scheme header. No provider-specific deployment adapter or workflow is included in this repository.
+Any host that runs a container and can reach PostgreSQL works: run the image with the environment variables above (the image already defaults to `config.settings.production`), route HTTP traffic to `PORT`, and terminate TLS at the host/reverse proxy while forwarding the original scheme in `X-Forwarded-Proto`. Production enables HTTPS redirect, HSTS, secure cookies, and the proxy scheme header. No provider-specific deployment adapter or workflow is included in this repository.
 
 ## Continuous Integration
 
@@ -257,7 +255,7 @@ uv run python scripts/live_probe.py
 CHEMICALLY_PROBE_BASE_URL=https://your-host.example uv run python scripts/live_probe.py
 ```
 
-The probe checks the apex and `/hplc/` pages, the DB-backed `/hplc/api/levels/` endpoint (expects HTTP 200 JSON with a usable active level id; a 503 or unseeded database is a failure, not a skip), calculator form round trips with CSRF tokens, and the Result-token flow (simulate, valid Run recording, and tampered-token refusal with the uniform non-disclosing 400). Each check prints PASS/FAIL and the process exits non-zero on any failure.
+The probe checks the apex and `/hplc/` pages, the DB-backed `/hplc/api/levels/` endpoint (expects HTTP 200 JSON with a usable active level id; a 503 or unseeded database is a failure, not a skip), calculator form round trips with CSRF tokens, and the Result-token flow: simulate returns a server-signed Result token; submitting it through Run recording yields HTTP 201 ("Run recorded") when the Run is persisted, or under the production signed-cookie sessions the Result token is accepted but HTTP 400 with only `session_key` validation errors means the Run is not persisted; a tampered Result token is refused with the uniform non-disclosing 400. Each check prints PASS/FAIL with the observed outcome and the process exits non-zero on any failure.
 
 ## Deferred Follow-ups
 

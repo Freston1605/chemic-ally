@@ -11,6 +11,10 @@ ENV UV_COMPILE_BYTECODE=1
 ENV UV_LINK_MODE=copy
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
+# Default the runtime image to production settings so entrypoint/gunicorn
+# never fall back to development SQLite/DEBUG=True when an operator omits the
+# variable. Host/Compose environments may still override it explicitly.
+ENV DJANGO_SETTINGS_MODULE=config.settings.production
 
 COPY --from=uv /uv /usr/local/bin/uv
 
