@@ -90,6 +90,7 @@ jobs:
       # of shipping silently. Runs under the job-level development settings.
       - name: Manage check (missing migrations)
         env:
+          DJANGO_SETTINGS_MODULE: config.settings.ci
           SECRET_KEY: ci-only-insecure-key-0123456789-abcdefghij-ABCDEFGHIJ-xyz
         run: uv run --locked python manage.py makemigrations --check --dry-run
 

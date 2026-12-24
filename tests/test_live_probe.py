@@ -15,7 +15,6 @@ tests pin the adapted validator expectations:
 """
 
 import ast
-import importlib.util
 import io
 import json
 import sys
@@ -24,26 +23,13 @@ from unittest import mock
 
 from django.test import SimpleTestCase
 
-from tests.settings_probe import REPO_ROOT
+from tests.settings_probe import REPO_ROOT, load_module_from_path
 
 MODULE_PATH = REPO_ROOT / "scripts" / "live_probe.py"
 
 def _load_probe_module(module_name="live_probe", env=None):
     """Load a fresh probe module, optionally with extra environment values."""
-
-    def _exec_module():
-        spec = importlib.util.spec_from_file_location(module_name, MODULE_PATH)
-        assert spec is not None
-        assert spec.loader is not None
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[module_name] = module
-        spec.loader.exec_module(module)
-        return module
-
-    if env is None:
-        return _exec_module()
-    with mock.patch.dict("os.environ", env, clear=False):
-        return _exec_module()
+    return load_module_from_path(MODULE_PATH, module_name, env)
 
 
 live_probe = _load_probe_module()
@@ -168,12 +154,25 @@ class LiveProbeRecordingValidationTests(SimpleTestCase):
     """Valid Result token acceptance and uniform tampered-token rejection."""
 
     def test_valid_recording_201_passes_with_run_recorded(self):
-        ok, detail = live_probe._validate_valid_recording(
+        verdict = live_probe._validate_valid_recording(
             201, json.dumps({"status": "score recorded", "score_id": 1})
         )
-        self.assertTrue(ok, detail)
-        self.assertIn("Run recorded", detail)
-        self.assertIn("201", detail)
+        self.assertTrue(verdict.ok, verdict.detail)
+        self.assertIn("Run recorded", verdict.detail)
+        self.assertIn("201", verdict.detail)
+
+    def test_valid_recording_201_requires_expected_response_body(self):
+        for body in (
+            "{}",
+            json.dumps({"status": "score recorded"}),
+            json.dumps({"status": "score recorded", "score_id": 0}),
+            json.dumps({"status": "wrong", "score_id": 1}),
+            "not json",
+        ):
+            with self.subTest(body=body):
+                verdict = live_probe._validate_valid_recording(201, body)
+                self.assertFalse(verdict.ok)
+                self.assertIn("want score recorded response", verdict.detail)
 
     def test_valid_recording_signed_cookie_validation_reports_no_persistence(
         self,
@@ -183,62 +182,62 @@ class LiveProbeRecordingValidationTests(SimpleTestCase):
             SIGNED_COOKIE_SESSION_KEY_LONG_BODY,
         ):
             with self.subTest(body=body):
-                ok, detail = live_probe._validate_valid_recording(400, body)
-                self.assertTrue(ok, detail)
-                self.assertIn("Result token accepted", detail)
-                self.assertIn("Run not persisted", detail)
-                self.assertIn("session_key", detail)
+                verdict = live_probe._validate_valid_recording(400, body)
+                self.assertTrue(verdict.ok, verdict.detail)
+                self.assertIn("Result token accepted", verdict.detail)
+                self.assertIn("Run not persisted", verdict.detail)
+                self.assertIn("session_key", verdict.detail)
 
     def test_valid_recording_uniform_token_rejection_fails(self):
-        ok, detail = live_probe._validate_valid_recording(
+        verdict = live_probe._validate_valid_recording(
             400, UNIFORM_REJECTION_BODY
         )
-        self.assertFalse(ok, detail)
+        self.assertFalse(verdict.ok, verdict.detail)
 
     def test_valid_recording_503_fails(self):
-        ok, detail = live_probe._validate_valid_recording(
+        verdict = live_probe._validate_valid_recording(
             503, json.dumps({"error": "Database unavailable"})
         )
-        self.assertFalse(ok)
-        self.assertIn("503", detail)
+        self.assertFalse(verdict.ok)
+        self.assertIn("503", verdict.detail)
 
     def test_valid_recording_non_session_validation_error_fails(self):
         body = json.dumps({"errors": {"total_run_time": ["Invalid value"]}})
-        ok, _detail = live_probe._validate_valid_recording(400, body)
-        self.assertFalse(ok)
+        verdict = live_probe._validate_valid_recording(400, body)
+        self.assertFalse(verdict.ok)
 
     def test_tampered_token_uniform_400_passes(self):
-        ok, detail = live_probe._validate_token_rejection(
+        verdict = live_probe._validate_token_rejection(
             400, UNIFORM_REJECTION_BODY, "tampered-token"
         )
-        self.assertTrue(ok, detail)
+        self.assertTrue(verdict.ok, verdict.detail)
 
     def test_tampered_token_503_is_not_accepted(self):
-        ok, detail = live_probe._validate_token_rejection(
+        verdict = live_probe._validate_token_rejection(
             503,
             json.dumps({"error": "Invalid or expired result token"}),
             "tampered-token",
         )
-        self.assertFalse(ok)
-        self.assertIn("want 400", detail)
+        self.assertFalse(verdict.ok)
+        self.assertIn("want 400", verdict.detail)
 
     def test_tampered_token_additional_body_keys_fail(self):
         body = json.dumps(
             {"error": "Invalid or expired result token", "detail": "leak"}
         )
-        ok, detail = live_probe._validate_token_rejection(
+        verdict = live_probe._validate_token_rejection(
             400, body, "tampered-token"
         )
-        self.assertFalse(ok)
-        self.assertIn("body keys", detail)
+        self.assertFalse(verdict.ok)
+        self.assertIn("body keys", verdict.detail)
 
     def test_tampered_token_echoed_in_body_fails(self):
         body = json.dumps({"error": "tampered-token"})
-        ok, detail = live_probe._validate_token_rejection(
+        verdict = live_probe._validate_token_rejection(
             400, body, "tampered-token"
         )
-        self.assertFalse(ok)
-        self.assertIn("echoes", detail)
+        self.assertFalse(verdict.ok)
+        self.assertIn("echoes", verdict.detail)
 
 
 class LiveProbeFlowTests(SimpleTestCase):
@@ -378,10 +377,10 @@ class LiveProbeTruthfulnessTests(SimpleTestCase):
     """The probe reports accepted-but-unpersisted signed-cookie sessions."""
 
     def test_signed_cookie_detail_does_not_claim_run_was_recorded(self):
-        ok, detail = live_probe._validate_valid_recording(
+        verdict = live_probe._validate_valid_recording(
             400, SIGNED_COOKIE_SESSION_KEY_LONG_BODY
         )
-        self.assertTrue(ok)
-        self.assertNotIn("Run recorded", detail)
-        self.assertIn("Run not persisted", detail)
-        self.assertIn("Result token accepted", detail)
+        self.assertTrue(verdict.ok)
+        self.assertNotIn("Run recorded", verdict.detail)
+        self.assertIn("Run not persisted", verdict.detail)
+        self.assertIn("Result token accepted", verdict.detail)

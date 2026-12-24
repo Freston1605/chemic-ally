@@ -104,16 +104,26 @@ def booted_settings(snippet, settings_module, extra_env=None):
     return json.loads(result.stdout)
 
 
-def load_production_settings_module(
-    module_name="config.settings.production_under_test", env=None
-):
-    """Execute production.py in-process under a hermetic env for static tests."""
-    with patch.dict(os.environ, env or DUMMY_PRODUCTION_ENV):
+def load_module_from_path(module_path, module_name, env=None):
+    """Load a module by file path under an optional environment overlay."""
+    with patch.dict(os.environ, env or {}, clear=False):
         spec = importlib.util.spec_from_file_location(
-            module_name, PRODUCTION_SETTINGS_PATH
+            module_name, module_path
         )
         assert spec is not None
         assert spec.loader is not None
         module = importlib.util.module_from_spec(spec)
+        sys.modules[module_name] = module
         spec.loader.exec_module(module)
     return module
+
+
+def load_production_settings_module(
+    module_name="config.settings.production_under_test", env=None
+):
+    """Execute production.py in-process under the shared hermetic env."""
+    return load_module_from_path(
+        PRODUCTION_SETTINGS_PATH,
+        module_name,
+        env or DUMMY_PRODUCTION_ENV,
+    )

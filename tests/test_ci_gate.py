@@ -2319,6 +2319,7 @@ class UVWorkflowWiringNegativeTests(_CIGateMutationAssertions, SimpleTestCase):
                 (
                     "migrations-secret-key-removed",
                     "        env:\n"
+                    "          DJANGO_SETTINGS_MODULE: config.settings.ci\n"
                     "          SECRET_KEY: "
                     "ci-only-insecure-key-0123456789-abcdefghij-"
                     "ABCDEFGHIJ-xyz\n"

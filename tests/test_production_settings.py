@@ -20,7 +20,7 @@ from tests.settings_probe import (
     DUMMY_PRODUCTION_SECRET_KEY as DUMMY_SECRET_KEY,
     PRODUCTION_SETTINGS_PATH,
     REPO_ROOT,
-    booted_settings as _booted_settings,
+    booted_settings,
     run_settings_probe,
 )
 
@@ -78,14 +78,8 @@ print(json.dumps({
 """
 
 
-def _settings_probe(extra_env=None):
-    return run_settings_probe(
-        SETTINGS_SNIPPET, "config.settings.production", extra_env
-    )
-
-
 def _booted_production(extra_env=None, settings_module="config.settings.production"):
-    return _booted_settings(SETTINGS_SNIPPET, settings_module, extra_env)
+    return booted_settings(SETTINGS_SNIPPET, settings_module, extra_env)
 
 
 def _production_env(**overrides):
@@ -119,7 +113,10 @@ class ProductionDatabaseConfigTests(SimpleTestCase):
         self.assertEqual(database["CONN_MAX_AGE"], 0)
 
     def test_missing_database_url_fails_fast(self):
-        result = _settings_probe({"SECRET_KEY": DUMMY_SECRET_KEY})
+        result = run_settings_probe(
+            SETTINGS_SNIPPET, "config.settings.production",
+            {"SECRET_KEY": DUMMY_SECRET_KEY},
+        )
         self.assertNotEqual(result.returncode, 0)
         combined = (result.stdout or "") + (result.stderr or "")
         self.assertIn("ImproperlyConfigured", combined)
@@ -129,9 +126,14 @@ class ProductionDatabaseConfigTests(SimpleTestCase):
         for url in (
             "sqlite:///db.sqlite3",
             "mysql://user:pass@db.example.com:3306/chemically",
+            "not-a-url",
         ):
             with self.subTest(url=url):
-                result = _settings_probe(_production_env(DATABASE_URL=url))
+                result = run_settings_probe(
+                    SETTINGS_SNIPPET,
+                    "config.settings.production",
+                    _production_env(DATABASE_URL=url),
+                )
                 self.assertNotEqual(result.returncode, 0)
                 combined = (result.stdout or "") + (result.stderr or "")
                 self.assertIn("ImproperlyConfigured", combined)

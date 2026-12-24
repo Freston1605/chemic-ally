@@ -146,9 +146,6 @@ class ValidationResult:
     ok: bool
     detail: str
 
-    def __iter__(self):
-        yield self.ok
-        yield self.detail
 
 
 @dataclass(frozen=True)
@@ -223,6 +220,14 @@ def _json_or_none(text):
         return None
 
 
+def _leak_problems(body):
+    """Return leak-marker failure messages for *body*."""
+    leaked = [marker for marker in LEAK_MARKERS if marker in body]
+    if leaked:
+        return ["leaked marker(s): " + ", ".join(leaked)]
+    return []
+
+
 def _validate_levels_response(status, body) -> LevelsValidation:
     """Validate a levels response and carry usable level mappings."""
     problems = []
@@ -240,9 +245,7 @@ def _validate_levels_response(status, body) -> LevelsValidation:
             problems.append("no usable active level id in JSON body")
         else:
             usable_levels = levels
-    leaked = [marker for marker in LEAK_MARKERS if marker in body]
-    if leaked:
-        problems.append("leaked marker(s): " + ", ".join(leaked))
+    problems.extend(_leak_problems(body))
     detail = "status={}".format(status)
     if usable_levels:
         detail += ", usable level id={}".format(usable_levels[0]["id"])
@@ -270,9 +273,7 @@ def _validate_calculation_failed(status, body):
         problems.append("status={} (want 200)".format(status))
     if "Calculation Failed" not in body:
         problems.append("'Calculation Failed' card missing")
-    leaked = [marker for marker in LEAK_MARKERS if marker in body]
-    if leaked:
-        problems.append("leaked marker(s): " + ", ".join(leaked))
+    problems.extend(_leak_problems(body))
     return ValidationResult(
         not problems, "; ".join(problems) or "status=200, error card present"
     )
@@ -373,7 +374,21 @@ def _validate_valid_recording(status, body):
     truthfully; never accept the uniform token rejection or a 5xx.
     """
     if status == 201:
-        return ValidationResult(True, "Run recorded (201)")
+        payload = _json_or_none(body)
+        if (
+            isinstance(payload, dict)
+            and payload.get("status") == "score recorded"
+            and isinstance(payload.get("score_id"), int)
+            and not isinstance(payload.get("score_id"), bool)
+            and payload["score_id"] > 0
+        ):
+            return ValidationResult(True, "Run recorded (201)")
+        return ValidationResult(
+            False,
+            "status=201 body={!r} (want score recorded response)".format(
+                body[:200]
+            ),
+        )
     if status == 400:
         payload = _json_or_none(body)
         if (
@@ -413,9 +428,7 @@ def _validate_token_rejection(status, body, token):
             )
     if token and token in body:
         problems.append("rejection body echoes the submitted token")
-    leaked = [marker for marker in LEAK_MARKERS if marker in body]
-    if leaked:
-        problems.append("leaked marker(s): " + ", ".join(leaked))
+    problems.extend(_leak_problems(body))
     return ValidationResult(
         not problems, "; ".join(problems) or "uniform non-disclosing 400"
     )
@@ -490,15 +503,14 @@ def _live_result_token_tamper_check():
         valid_status, valid_body = _post_json(
             "/hplc/api/scores/", recording_request, csrf_token=csrf
         )
-        valid_ok, valid_note = _validate_valid_recording(
-            valid_status, valid_body
-        )
-        if not valid_ok:
+        valid = _validate_valid_recording(valid_status, valid_body)
+        if not valid.ok:
             print(
                 "FAIL: live Result token tamper check (valid Result token "
-                "POST returned {})".format(valid_note)
+                "POST returned {})".format(valid.detail)
             )
             return False
+        valid_note = valid.detail
 
         # 4. The tamper: one flipped character must be refused with the
         #    uniform non-disclosing 400.
@@ -507,9 +519,11 @@ def _live_result_token_tamper_check():
         tampered_status, tampered_body = _post_json(
             "/hplc/api/scores/", recording_request, csrf_token=csrf
         )
-        ok, rejection_detail = _validate_token_rejection(
+        rejection = _validate_token_rejection(
             tampered_status, tampered_body, tampered
         )
+        ok = rejection.ok
+        rejection_detail = rejection.detail
         if csrf:
             csrf_note = (
                 "csrftoken cookie set by /hplc/api/; sent as X-CSRFToken"
