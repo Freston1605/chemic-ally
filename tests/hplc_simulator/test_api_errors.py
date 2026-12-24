@@ -1,4 +1,4 @@
-"""Non-leaking API error handling tests (R005, D006).
+"""Non-leaking API error handling tests (R005).
 
 Covers:
 - the direct ``api_exception_handler`` contract for connection-level

@@ -176,8 +176,8 @@ class ContractSerializer(serializers.Serializer):
         }
         return validator(data, **validation_kwargs)
 
-    def validate(self, data):
-        data = super().validate(data)
+    def validate(self, attrs):
+        data = super().validate(attrs)
         return validate_with_contract(
             data,
             self.contract_validation,
@@ -244,8 +244,8 @@ class SimulationRequestSerializer(LevelIdSerializer):
         SimulationValidationContext.from_context(self.context).resolve(value)
         return value
 
-    def validate(self, data):
-        data = super().validate(data)
+    def validate(self, attrs):
+        data = super().validate(attrs)
         return validate_with_contract(
             data,
             lambda values: contract.validate_silica_ph(

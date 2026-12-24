@@ -3,17 +3,20 @@
 These tests assert the *wiring* -- that the CI test job gates on scoped
 coverage, that the dependency scan is a real blocking gate, that the deploy
 check runs against CI-only settings, that missing migrations fail the test
-job, that the deploy job verifies itself (verify_deploy + live_probe) instead
-of the old wildcard/echo escape, and that the migrator stack and calibrated
-pins stay put -- not the runtime behavior of the endpoints themselves
-(covered by test_endpoints_*).
+job, and that the calibrated pins stay put -- not the runtime behavior of the
+endpoints themselves (covered by test_endpoints_*). The provider-neutral
+workflow, runtime-cleanup, documentation, and portable container/Compose/env
+guard families live in their own focused modules
+(``test_portable_workflow_guards.py`` and
+``test_portable_container_guards.py``); shared paths and constants live in
+``portable_guard_shared.py``.
 
 They read tracked files (``pyproject.toml``, ``uv.lock``,
-``.github/workflows/deploy.yml``, ``config/settings/ci.py``,
-``.pre-commit-config.yaml``, and ``template.yaml``)
-as plain text/regex or TOML, using PyYAML (an existing development
-dependency) to validate the pre-commit hook config. ``SimpleTestCase``
-blocks all DB access; these checks touch only the filesystem.
+``.github/workflows/ci.yml``, ``config/settings/ci.py``,
+``.pre-commit-config.yaml``) as plain text/regex or TOML, using PyYAML (an
+existing development dependency) to validate the workflow and pre-commit hook
+config. ``SimpleTestCase`` blocks all DB access; these checks touch only the
+filesystem.
 """
 
 import re
@@ -21,109 +24,72 @@ import tempfile
 import tomllib
 from pathlib import Path
 
+from tests.mutation_helpers import assert_mutations_rejected
+
 import yaml
 from django.test import SimpleTestCase
 
+from tests.portable_guard_shared import (
+    ACTIVE_DEPENDENCY_FILES,
+    AGENTS_DOC,
+    BASE_SETTINGS,
+    CI_SETTINGS,
+    CI_WORKFLOW,
+    FLAKE8_CONFIG,
+    LEGACY_REQUIREMENTS_DIR,
+    MIGRATED_UV_JOBS,
+    OPS_PLAYBOOK,
+    PRECOMMIT_CONFIG,
+    PYPROJECT,
+    PYTEST_INI,
+    README,
+    REMOVED_CLOUD_DEPENDENCIES,
+    REPO_ROOT,
+    ROOT_REQUIREMENTS,
+    UV_LOCK,
+    WORKFLOWS_DIR,
+)
 from tests.uv_guard_shared import (
-    DEPLOY_SYNC_COMMAND,
     PIP_INSTALL_RE,
     SETUP_UV_ACTION,
     UV_VERSION,
     generated_requirements_exports as _generated_requirements_exports,
-    pinned_uv_step_indices,
     requirements_cleanup_errors as _requirements_cleanup_errors,
 )
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-CI_SETTINGS = REPO_ROOT / "config" / "settings" / "ci.py"
-TEMPLATE = REPO_ROOT / "template.yaml"
-DEPLOY_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "deploy.yml"
-DIAGNOSE_GUARD_WORKFLOW = (
-    REPO_ROOT / ".github" / "workflows" / "diagnose-guard.yml"
-)
-WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
-PYPROJECT = REPO_ROOT / "pyproject.toml"
-UV_LOCK = REPO_ROOT / "uv.lock"
-DOCKERFILE = REPO_ROOT / "Dockerfile"
-PYTEST_INI = REPO_ROOT / "pytest.ini"
-FLAKE8_CONFIG = REPO_ROOT / ".flake8"
-PRECOMMIT_CONFIG = REPO_ROOT / ".pre-commit-config.yaml"
-AGENTS_DOC = REPO_ROOT / "AGENTS.md"
-README = REPO_ROOT / "README.md"
-OPS_PLAYBOOK = REPO_ROOT / "OPS_PLAYBOOK.md"
-LEGACY_REQUIREMENTS_DIR = REPO_ROOT / "requirements"
-ROOT_REQUIREMENTS = REPO_ROOT / "requirements.txt"
-ACTIVE_DEPENDENCY_FILES = (
-    DOCKERFILE,
-    README,
-    AGENTS_DOC,
-    OPS_PLAYBOOK,
-    CI_SETTINGS,
-    PRECOMMIT_CONFIG,
-)
 
-LAMBDA_BASE_IMAGE = "public.ecr.aws/lambda/python:3.14"
-UV_SOURCE_IMAGE_REPO = "ghcr.io/astral-sh/uv"
-MIGRATED_UV_JOBS = (
-    "lint",
-    "test",
-    "typecheck",
-    "security-scan",
-    "build",
-    "deploy",
-)
+class _CIGateMutationAssertions:
+    """Shared mutation-negative assertion for CI workflow guard classes."""
 
-# Ticket #109: the deploy job's helper invocations and the auxiliary
-# diagnostic/observation workflows run in the locked non-dev uv environment.
-DEPLOY_HELPER_COMMAND = "uv run --locked --no-dev python scripts/"
-DEPLOY_HELPER_SCRIPTS = (
-    "cloudflare_deploy.py",
-    "verify_origin_guard.py",
-    "verify_edge.py",
-    "run_migrator.py",
-    "verify_deploy.py",
-    "ensure_origin_header.py",
-    "verify_edge_canary.py",
-    "verify_edge_block.py",
-)
-LIVE_PROBE_RUN_RE = re.compile(
-    r"(?m)^[ \t]*run:[ \t]*python scripts/live_probe\.py[ \t]*$"
-)
-DIAGNOSE_LOCKED_PYTHON = "uv run --locked --no-dev python -c"
-DIAGNOSE_REQUIRED_MARKERS = (
-    "Tail the function log while the guard refuses",
-    "/aws/lambda/chemically-DjangoFunction",
-    "curl -sS",
-    "=== the LIVE web ACL (rule shape) ===",
-    'client.get_web_acl(ARN=os.environ["AWS_ARN"])',
-    "=== the Lambda role's inline policies ===",
-    "list-role-policies",
-    "=== the log (filter-log-events) ===",
-    "filter-log-events",
-    "=== the last plain events ===",
-    "DONE",
-)
+    MUTATION_MESSAGE = "guard missed mutation"
+    DEFAULT_GUARD = None
+
+    def _assert_mutations_rejected(self, mutations, guard=None):
+        assert_mutations_rejected(
+            self,
+            CI_WORKFLOW.read_text(encoding="utf-8"),
+            mutations,
+            guard or self.DEFAULT_GUARD,
+            self.MUTATION_MESSAGE,
+            replace_all=True,
+        )
 
 BASE_DEPENDENCIES = (
     "chempy==0.9.0",
-    "Django==5.2.18",
+    "Django==5.2.20",
     "Pint==0.24.4",
     "pyparsing==3.2.3",
     "python-dotenv==1.2.4",
-    "boto3==1.38.7",
-    "django-storages==1.14.5",
-    "djangorestframework==3.15.2",
+    "whitenoise==6.12.0",
+    "djangorestframework==3.18.2",
     "numpy>=2.1.0,<3",
     "scipy>=1.14.0,<2",
 )
-LAMBDA_EXTRA = (
-    "psycopg2-binary",
-    "mangum>=0.19",
-)
+DJ_DATABASE_URL_PIN = "dj-database-url==3.2.0"
 PRODUCTION_EXTRA = (
     "gunicorn==22.0.0",
     "psycopg2-binary",
-    "mangum>=0.19",
+    DJ_DATABASE_URL_PIN,
 )
 DEV_DEPENDENCIES = (
     "pytest==8.4.0",
@@ -134,9 +100,8 @@ DEV_DEPENDENCIES = (
     "ty==1.5.0",
     "django-stubs==6.1.3",
     "pre-commit==4.7.0",
-    "mangum>=0.19",
     "psycopg2-binary==2.9.13",
-    "cfn-lint==1.58.0",
+    DJ_DATABASE_URL_PIN,
     "pyyaml>=6.0.1",
 )
 def _requirement_name(requirement):
@@ -193,7 +158,6 @@ PRECOMMIT_PIN = _pinned_requirement(DEV_DEPENDENCIES, "pre-commit")
 PYTEST_COV_PIN = _pinned_requirement(DEV_DEPENDENCIES, "pytest-cov")
 LOCKED_EXACT_VERSIONS, LOCKED_RANGES = _lock_expectations(
     BASE_DEPENDENCIES,
-    LAMBDA_EXTRA,
     PRODUCTION_EXTRA,
     DEV_DEPENDENCIES,
 )
@@ -219,9 +183,10 @@ SCOPED_COV_MODULES = (
     "hplc_simulator.exceptions",
 )
 
-# The two djangorestframework advisories that are deliberately allowlisted
-# under the R020/D015 DRF pin (PYSEC-2026-3827, PYSEC-2026-3828).
-DRF_ADVISORY_IGNORES = ("PYSEC-2026-3827", "PYSEC-2026-3828")
+# The Pillow advisory allowlisted because it has no fixed release and the
+# app never uses ImageMath or untrusted images (Pillow arrives via ChemPy).
+PIP_AUDIT_IGNORES = ("CVE-2026-137940",)
+PIP_AUDIT_IGNORE_COUNT = len(PIP_AUDIT_IGNORES)
 
 # The single-line `run:` for the blocking pip-audit step (uv tool run).
 PIP_AUDIT_RUN_RE = re.compile(
@@ -234,20 +199,20 @@ SAFETY_RUN_RE = re.compile(
 )
 
 # Ticket #108: the security-scan job runs against an ephemeral lock-derived
-# Lambda ship-set requirement export and exact-pinned pip-audit via uv tool.
+# production ship-set requirement export and exact-pinned pip-audit via uv tool.
 PIP_AUDIT_PIN = "pip-audit==2.10.1"
-SECURITY_SCAN_EXPORT_STEP = "Export locked Lambda requirements (ephemeral)"
+SECURITY_SCAN_EXPORT_STEP = "Export locked production requirements (ephemeral)"
 SECURITY_SCAN_PIP_AUDIT_STEP = "pip-audit (blocking dependency gate)"
 SECURITY_SCAN_SAFETY_STEP = (
     "Safety check (known vulnerabilities, advisory only)"
 )
 SECURITY_SCAN_UPLOAD_STEP = "Upload scan results"
-LAMBDA_EXPORT_PATH = "${{ runner.temp }}/requirements-lambda.txt"
-LAMBDA_EXPORT_RUN_RE = re.compile(
-    r"(?m)^[ \t]*run:[ \t]*uv export --locked --no-dev --extra lambda "
+PRODUCTION_EXPORT_PATH = "${{ runner.temp }}/requirements-production.txt"
+PRODUCTION_EXPORT_RUN_RE = re.compile(
+    r"(?m)^[ \t]*run:[ \t]*uv export --locked --no-dev --extra production "
     r"--no-hashes --no-emit-project "
     r'--output-file "'
-    + re.escape(LAMBDA_EXPORT_PATH)
+    + re.escape(PRODUCTION_EXPORT_PATH)
     + r'"[ \t]*$'
 )
 
@@ -257,11 +222,10 @@ LAMBDA_EXPORT_RUN_RE = re.compile(
 # self-contained so the CI gate file alone fails if the fallback is restored.
 OLD_SECRET_KEY_FALLBACK = "hg&fx+3xp@0sf2s^#(hi#tqrbim!q473umn#k+i!ov)55dv5v*"
 
-BASE_SETTINGS = REPO_ROOT / "config" / "settings" / "base.py"
 
 
 def _step_env_entries(workflow_text, step_name):
-    """Return the env var names a deploy.yml step declares, or None.
+    """Return the env var names a ci.yml step declares, or None.
 
     Parses the YAML text structurally (step boundary + ``env:`` block) with
     regexes only -- no YAML dependency -- matching the text/regex pattern the
@@ -299,7 +263,7 @@ def _step_env_entries(workflow_text, step_name):
 
 
 def _step_block(workflow_text, step_name):
-    """Return a deploy.yml step block starting at its ``- name:`` line.
+    """Return a ci.yml step block starting at its ``- name:`` line.
 
     Returns None when no step with that exact name exists. The block ends at
     the next list item at the same indentation (the next step) or EOF.
@@ -462,18 +426,17 @@ def _manifest_contract_errors(pyproject_text):
     if not isinstance(optional, dict):
         errors.append(
             "pyproject.toml must define [project.optional-dependencies] with "
-            "lambda and production extras"
+            "only the production extra"
         )
     else:
-        if set(optional) != {"lambda", "production"}:
+        if set(optional) != {"production"}:
             errors.append(
-                "pyproject.toml optional extras must be exactly lambda and "
-                f"production (found {sorted(optional)})"
+                "pyproject.toml optional extras must be exactly production "
+                f"(found {sorted(optional)})"
             )
-        if optional.get("lambda") != list(LAMBDA_EXTRA):
+        if "lambda" in optional:
             errors.append(
-                "pyproject.toml lambda extra must be "
-                f"{list(LAMBDA_EXTRA)!r} (found {optional.get('lambda')!r})"
+                "pyproject.toml must not retain the removed lambda extra"
             )
         if optional.get("production") != list(PRODUCTION_EXTRA):
             errors.append(
@@ -481,6 +444,17 @@ def _manifest_contract_errors(pyproject_text):
                 f"{list(PRODUCTION_EXTRA)!r} "
                 f"(found {optional.get('production')!r})"
             )
+    forbidden_base = sorted(
+        _requirement_name(dep)
+        for dep in dependencies
+        if isinstance(dep, str)
+        and _requirement_name(dep) in REMOVED_CLOUD_DEPENDENCIES
+    )
+    if forbidden_base:
+        errors.append(
+            "pyproject.toml runtime dependencies must not include removed "
+            f"cloud packages: {forbidden_base}"
+        )
     groups = data.get("dependency-groups")
     dev = groups.get("dev") if isinstance(groups, dict) else None
     if not isinstance(dev, list) or tuple(dev) != DEV_DEPENDENCIES:
@@ -512,6 +486,16 @@ def _manifest_contract_errors(pyproject_text):
             errors.append(
                 "pyproject.toml dev group must not declare duplicate "
                 f"packages: {duplicates}"
+            )
+        forbidden_dev = sorted(
+            name
+            for name in dev_names
+            if name in REMOVED_CLOUD_DEPENDENCIES
+        )
+        if forbidden_dev:
+            errors.append(
+                "pyproject.toml dev group must not include removed cloud "
+                f"packages: {forbidden_dev}"
             )
     tool = data.get("tool", {})
     uv_config = tool.get("uv") if isinstance(tool, dict) else None
@@ -574,13 +558,14 @@ def _lockfile_errors(lock_text):
                 "project"
             )
         optional = root.get("optional-dependencies")
-        if not isinstance(optional, dict) or set(optional) != {
-            "lambda",
-            "production",
-        }:
+        if not isinstance(optional, dict) or set(optional) != {"production"}:
             errors.append(
-                "uv.lock root package must lock the lambda and production "
-                "optional extras"
+                "uv.lock root package must lock only the production "
+                "optional extra"
+            )
+        elif "lambda" in optional:
+            errors.append(
+                "uv.lock root package must not lock the removed lambda extra"
             )
         root_dev = root.get("dev-dependencies")
         if not isinstance(root_dev, dict) or "dev" not in root_dev:
@@ -601,9 +586,7 @@ def _lockfile_errors(lock_text):
                 expected = {
                     _requirement_name(req)
                     for req in (
-                        BASE_DEPENDENCIES
-                        + LAMBDA_EXTRA
-                        + PRODUCTION_EXTRA
+                        BASE_DEPENDENCIES + PRODUCTION_EXTRA
                     )
                 }
                 missing = sorted(expected - declared)
@@ -612,14 +595,21 @@ def _lockfile_errors(lock_text):
                         "uv.lock root metadata requires-dist is missing "
                         f"manifest dependencies: {missing}"
                     )
+                forbidden_declared = sorted(
+                    declared.intersection(REMOVED_CLOUD_DEPENDENCIES)
+                )
+                if forbidden_declared:
+                    errors.append(
+                        "uv.lock root metadata must not declare removed "
+                        f"cloud dependencies: {forbidden_declared}"
+                    )
             provides = metadata.get("provides-extras")
             if not isinstance(provides, list) or set(provides) != {
-                "lambda",
                 "production",
             }:
                 errors.append(
-                    "uv.lock root metadata must declare lambda and production "
-                    "extras"
+                    "uv.lock root metadata must declare only the production "
+                    "extra"
                 )
             requires_dev = metadata.get("requires-dev")
             dev_entries = (
@@ -647,6 +637,16 @@ def _lockfile_errors(lock_text):
                         "uv.lock root metadata requires-dev is missing "
                         f"development dependencies: {missing_dev}"
                     )
+    forbidden_packages = sorted(
+        name
+        for name in packages
+        if name in REMOVED_CLOUD_DEPENDENCIES
+    )
+    if forbidden_packages:
+        errors.append(
+            "uv.lock must not contain removed cloud dependencies: "
+            f"{forbidden_packages}"
+        )
     for name, expected_version in LOCKED_EXACT_VERSIONS.items():
         entry = packages.get(name)
         if entry is None:
@@ -698,7 +698,7 @@ def _uv_workflow_doc_errors(text):
 
 
 def _ops_runbook_command_errors(text):
-    """Return OPS_PLAYBOOK.md Python commands that bypass uv."""
+    """Return OPS_PLAYBOOK.md Python commands that bypass uv/container exec."""
     errors = []
     for line in text.splitlines():
         match = re.search(
@@ -707,11 +707,14 @@ def _ops_runbook_command_errors(text):
         if match is None:
             continue
         prefix = line[: match.start()]
-        if "uv run " not in prefix:
-            errors.append(
-                "OPS_PLAYBOOK.md Python commands must run through uv: "
-                f"{line.strip()}"
-            )
+        if "uv run " in prefix:
+            continue
+        if re.search(r"\bdocker (?:compose (?:exec|run)|run|exec)\b", prefix):
+            continue
+        errors.append(
+            "OPS_PLAYBOOK.md Python commands must run through uv or "
+            f"inside the container via docker: {line.strip()}"
+        )
     return errors
 
 
@@ -776,18 +779,19 @@ def _ruff_config_errors(pyproject_text):
     return errors
 
 
+
 def _uv_wiring_errors(workflow_text, job_name):
     """Return violations of the pinned Python 3.14 + uv setup in a job."""
     job = _job_block(workflow_text, job_name)
     if not job:
-        return [f".github/workflows/deploy.yml must define a {job_name} job"]
+        return [f".github/workflows/ci.yml must define a {job_name} job"]
     errors = []
     if not re.search(
         r'(?m)^  PYTHON_VERSION:[ \t]*["\']3\.14["\'][ \t]*$',
         workflow_text,
     ):
         errors.append(
-            'deploy.yml workflow env must keep PYTHON_VERSION: "3.14"'
+            'ci.yml workflow env must keep PYTHON_VERSION: "3.14"'
         )
     if not re.search(
         r'(?m)^  UV_VERSION:[ \t]*["\']'
@@ -796,7 +800,7 @@ def _uv_wiring_errors(workflow_text, job_name):
         workflow_text,
     ):
         errors.append(
-            f'deploy.yml workflow env must pin UV_VERSION: "{UV_VERSION}" '
+            f'ci.yml workflow env must pin UV_VERSION: "{UV_VERSION}" '
             "as the canonical exact uv release"
         )
     setup_python = re.search(
@@ -882,10 +886,10 @@ def _lint_job_errors(workflow_text):
     """Return violations of the blocking uv ruff lint-job wiring."""
     job = _job_block(workflow_text, "lint")
     if not job:
-        return [".github/workflows/deploy.yml must define a lint job"]
+        return [".github/workflows/ci.yml must define a lint job"]
     errors = _uv_wiring_errors(workflow_text, "lint")
     if re.search(r"(?i)flake8", workflow_text):
-        errors.append("deploy.yml must not reference flake8")
+        errors.append("ci.yml must not reference flake8")
     sync_commands = _locked_sync_commands(job)
     if sync_commands != ["uv sync --locked"]:
         errors.append(
@@ -910,19 +914,15 @@ def _lint_job_errors(workflow_text):
         errors.append(
             "lint job commands must not be made non-blocking"
         )
-    cfn_match = re.search(
-        r"(?m)^[ \t]*run:[ \t]*uv run --locked cfn-lint template\.yaml "
-        r"edge-template\.yaml[ \t]*$",
-        job,
-    )
-    if cfn_match is None:
+    if re.search(r"(?i)cfn-lint", job):
         errors.append(
-            "the lint job must keep the cfn-lint template check through "
-            "locked uv"
+            "the lint job must not run cfn-lint now that the "
+            "CloudFormation/SAM templates are removed"
         )
-    if re.search(r"(?m)^[ \t]*run:[ \t]*cfn-lint\b", job):
+    if re.search(r"(?i)template\.yaml|edge-template\.yaml", job):
         errors.append(
-            "the lint job must not keep an unlocked cfn-lint command"
+            "the lint job must not reference the removed "
+            "CloudFormation/SAM templates"
         )
     sync_match = re.search(
         r"(?m)^[ \t]*run:[ \t]*uv sync --locked[ \t]*$", job
@@ -935,14 +935,6 @@ def _lint_job_errors(workflow_text):
         errors.append(
             "the lint job must sync dependencies before running ruff"
         )
-    if (
-        run_match is not None
-        and cfn_match is not None
-        and run_match.start() > cfn_match.start()
-    ):
-        errors.append(
-            "the lint job must keep ruff before the cfn-lint template check"
-        )
     return errors
 
 
@@ -950,7 +942,7 @@ def _test_job_errors(workflow_text):
     """Return violations of the locked uv test-job wiring."""
     job = _job_block(workflow_text, "test")
     if not job:
-        return [".github/workflows/deploy.yml must define a test job"]
+        return [".github/workflows/ci.yml must define a test job"]
     errors = _uv_wiring_errors(workflow_text, "test")
     sync_commands = _locked_sync_commands(job)
     if sync_commands != ["uv sync --locked"]:
@@ -1071,7 +1063,7 @@ def _typecheck_job_errors(workflow_text):
     """Return violations of the blocking uv ty typecheck-job wiring."""
     job = _job_block(workflow_text, "typecheck")
     if not job:
-        return [".github/workflows/deploy.yml must define a typecheck job"]
+        return [".github/workflows/ci.yml must define a typecheck job"]
     errors = _uv_wiring_errors(workflow_text, "typecheck")
     sync_commands = _locked_sync_commands(job)
     if sync_commands != ["uv sync --locked"]:
@@ -1110,603 +1102,6 @@ def _typecheck_job_errors(workflow_text):
         errors.append(
             "typecheck job commands must not be made non-blocking"
         )
-    build = _job_block(workflow_text, "build")
-    if not build:
-        errors.append(".github/workflows/deploy.yml must define a build job")
-    else:
-        needs_match = re.search(
-            r"^[ \t]*needs:[ \t]*\[([^\]]*)\][ \t]*$", build, re.MULTILINE
-        )
-        if needs_match is None:
-            errors.append(
-                "the build job must declare an inline needs list including "
-                "typecheck"
-            )
-        else:
-            needs = [
-                item.strip()
-                for item in needs_match.group(1).split(",")
-                if item.strip()
-            ]
-            for required in ("lint", "test", "typecheck", "security-scan"):
-                if required not in needs:
-                    errors.append(
-                        f"the build job needs list must include {required}"
-                    )
-    return errors
-
-
-def _build_job_errors(workflow_text):
-    """Return violations of the locked uv build-job wiring."""
-    job = _job_block(workflow_text, "build")
-    if not job:
-        return [".github/workflows/deploy.yml must define a build job"]
-    errors = _uv_wiring_errors(workflow_text, "build")
-    expected_sync = "uv sync --locked --no-dev --extra lambda"
-    sync_commands = _locked_sync_commands(job)
-    if sync_commands != [expected_sync]:
-        errors.append(
-            "the build job must install only the locked Lambda ship set with "
-            f"exactly '{expected_sync}' (found {sync_commands!r})"
-        )
-    collect_step = _step_block(workflow_text, "Collect static files")
-    if collect_step is None:
-        errors.append(
-            "the build job must keep the 'Collect static files' step"
-        )
-    else:
-        entries = _step_env_entries(workflow_text, "Collect static files")
-        for env_name in (
-            "SECRET_KEY",
-            "AWS_ACCESS_KEY_ID",
-            "AWS_SECRET_ACCESS_KEY",
-            "AWS_STORAGE_BUCKET_NAME",
-            "AWS_S3_REGION_NAME",
-        ):
-            if entries is None or env_name not in entries:
-                errors.append(
-                    "the collectstatic step must keep its "
-                    f"{env_name} env entry"
-                )
-        if not re.search(
-            r"(?m)^[ \t]*run:[ \t]*uv run --locked --no-dev --extra lambda "
-            r"python manage\.py collectstatic --noinput[ \t]*$",
-            collect_step,
-        ):
-            errors.append(
-                "the collectstatic step must run through "
-                "'uv run --locked --no-dev --extra lambda python manage.py "
-                "collectstatic --noinput'"
-            )
-    if re.search(r"continue-on-error[ \t]*:[ \t]*true", job):
-        errors.append("build job steps must not set continue-on-error: true")
-    return errors
-
-
-def _canonical_workflow_uv_version(workflow_text):
-    """Return the exact UV_VERSION pinned in deploy.yml, or None."""
-    match = re.search(
-        r'(?m)^  UV_VERSION:[ \t]*["\']([^"\']+)["\'][ \t]*$',
-        workflow_text,
-    )
-    return match.group(1) if match else None
-
-
-def _dockerfile_errors(dockerfile_text, workflow_text):
-    """Return violations of the #110 locked-uv Lambda container contract."""
-    errors = []
-    canonical_uv = _canonical_workflow_uv_version(workflow_text)
-    if canonical_uv is None:
-        errors.append(
-            "deploy.yml must pin the canonical UV_VERSION consumed by the "
-            "container's uv source check"
-        )
-
-    instructions = []
-    for raw in dockerfile_text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        instructions.append(line)
-
-    from_entries = []
-    for position, line in enumerate(instructions):
-        match = re.match(
-            r"(?i)^FROM[ \t]+(\S+)(?:[ \t]+AS[ \t]+(\S+))?[ \t]*$",
-            line,
-        )
-        if match:
-            from_entries.append(
-                (position, match.group(1), match.group(2))
-            )
-    if not from_entries:
-        return errors + ["Dockerfile must define a base image with FROM"]
-
-    final_pos, final_image, _final_alias = from_entries[-1]
-    if final_image != LAMBDA_BASE_IMAGE:
-        errors.append(
-            "Dockerfile final runtime image must remain the Lambda Python "
-            f"3.14 base image {LAMBDA_BASE_IMAGE!r} (found "
-            f"{final_image!r})"
-        )
-
-    uv_stages = [
-        entry
-        for entry in from_entries
-        if entry[1] == UV_SOURCE_IMAGE_REPO
-        or entry[1].startswith(UV_SOURCE_IMAGE_REPO + ":")
-        or entry[1].startswith(UV_SOURCE_IMAGE_REPO + "@")
-    ]
-    if len(uv_stages) != 1:
-        errors.append(
-            "Dockerfile must define exactly one multi-stage source from "
-            "the pinned ghcr.io/astral-sh/uv image"
-        )
-    uv_stage = uv_stages[0] if len(uv_stages) == 1 else None
-    if uv_stage is not None:
-        uv_pos, uv_image, uv_alias = uv_stage
-        if uv_pos >= final_pos:
-            errors.append(
-                "the pinned uv source must be a multi-stage build stage "
-                "before the final Lambda runtime stage"
-            )
-        if not uv_alias:
-            errors.append(
-                "the pinned uv FROM stage must be aliased (e.g. AS uv) so "
-                "the final stage can copy the uv binary from it"
-            )
-        if re.search(r"(?i):latest\b", uv_image):
-            errors.append(
-                "the uv source image must be pinned to an exact release "
-                "tag, never a floating :latest tag"
-            )
-        else:
-            last_segment = uv_image.rsplit("/", 1)[-1]
-            tag = (
-                last_segment.split(":", 1)[1]
-                if ":" in last_segment
-                else ""
-            )
-            if not re.fullmatch(r"\d+\.\d+\.\d+", tag):
-                errors.append(
-                    "the uv source image must use an exact x.y.z release "
-                    f"tag (found {uv_image!r})"
-                )
-            elif canonical_uv is not None and tag != canonical_uv:
-                errors.append(
-                    "Dockerfile uv source image must match the workflow "
-                    f"canonical UV_VERSION "
-                    f"({UV_SOURCE_IMAGE_REPO}:{canonical_uv}); found "
-                    f"{uv_image!r}"
-                )
-    if re.search(r"(?i):latest\b", dockerfile_text):
-        errors.append("Dockerfile must not use a floating :latest tag")
-
-    final_lines = instructions[final_pos + 1:]
-
-    if uv_stage is not None and uv_stage[2]:
-        alias = re.escape(uv_stage[2])
-        copy_uv_pattern = re.compile(
-            r"(?i)^COPY[ \t]+--from="
-            + alias
-            + r"[ \t]+/uv[ \t]+/\S+[ \t]*$"
-        )
-        if not any(
-            copy_uv_pattern.match(line) for line in final_lines
-        ):
-            errors.append(
-                "the final stage must copy the pinned /uv binary from the "
-                "uv stage (e.g. COPY --from=uv /uv /usr/local/bin/uv)"
-            )
-
-    if not any(
-        re.match(
-            r"(?i)^ENV[ \t]+UV_PROJECT_ENVIRONMENT(?:=[ \t]*|[ \t]+)"
-            r"/var/lang[ \t]*$",
-            line,
-        )
-        for line in final_lines
-    ):
-        errors.append(
-            "Dockerfile must configure "
-            "ENV UV_PROJECT_ENVIRONMENT=/var/lang so uv installs into the "
-            "Lambda runtime's Python environment"
-        )
-
-    if not any(
-        re.match(r"(?i)^WORKDIR[ \t]+/var/task[ \t]*$", line)
-        for line in final_lines
-    ):
-        errors.append("Dockerfile must keep WORKDIR /var/task")
-
-    metadata_requirements = ("pyproject.toml", "uv.lock")
-    metadata_positions = {
-        name: [] for name in metadata_requirements
-    }
-    app_copy_positions = []
-    sync_positions = []
-    for pos, line in enumerate(final_lines):
-        if re.match(r"(?i)^COPY[ \t]", line):
-            if re.search(r"(?i)--from=", line):
-                continue
-            copied = [
-                name
-                for name in metadata_requirements
-                if re.search(
-                    r"(?<![\w.-])"
-                    + re.escape(name)
-                    + r"(?![\w.-])",
-                    line,
-                )
-            ]
-            if copied:
-                for name in copied:
-                    metadata_positions[name].append(pos)
-            elif re.match(r"(?i)^COPY[ \t]+\.(?:/)?[ \t]+", line):
-                app_copy_positions.append(pos)
-        if re.match(r"(?i)^RUN[ \t]", line) and re.search(
-            r"\buv sync\b", line
-        ):
-            sync_positions.append((pos, line))
-
-    for name, positions in metadata_positions.items():
-        if not positions:
-            errors.append(
-                f"the final stage must COPY {name} before installing "
-                "dependencies and before application source for layer "
-                "caching"
-            )
-    if not app_copy_positions:
-        errors.append(
-            "the final stage must COPY the application source (e.g. "
-            "COPY . .) after the dependency install"
-        )
-    if not sync_positions:
-        errors.append(
-            "the final stage must install dependencies with 'uv sync'"
-        )
-    if len(sync_positions) > 1:
-        errors.append(
-            "the final stage must run a single locked 'uv sync' install"
-        )
-    metadata_all = [
-        pos
-        for positions in metadata_positions.values()
-        for pos in positions
-    ]
-    first_app = min(app_copy_positions) if app_copy_positions else None
-    first_sync = (
-        min(pos for pos, _line in sync_positions)
-        if sync_positions
-        else None
-    )
-    last_sync = (
-        max(pos for pos, _line in sync_positions)
-        if sync_positions
-        else None
-    )
-    if metadata_all and first_sync is not None:
-        if max(metadata_all) > first_sync:
-            errors.append(
-                "the final stage must COPY pyproject.toml and uv.lock "
-                "before running uv sync"
-            )
-    if metadata_all and first_app is not None:
-        if max(metadata_all) > first_app:
-            errors.append(
-                "the final stage must COPY pyproject.toml and uv.lock "
-                "before application source for layer caching"
-            )
-    if last_sync is not None and first_app is not None:
-        if last_sync > first_app:
-            errors.append(
-                "the final stage must install dependencies before copying "
-                "application source for layer caching"
-            )
-
-    for _pos, line in sync_positions:
-        tokens = line.replace("=", " ").split()
-        if "--locked" not in tokens:
-            errors.append(
-                "the container dependency install must use "
-                "'uv sync --locked'"
-            )
-        if "--no-dev" not in tokens:
-            errors.append(
-                "the container dependency install must exclude development "
-                "tools with '--no-dev'"
-            )
-        if "--inexact" not in tokens:
-            errors.append(
-                "the container dependency install must use '--inexact' so "
-                "the base image's awslambdaric runtime package is preserved"
-            )
-        extras = re.findall(
-            r"--extra[ \t=]+([A-Za-z0-9_.-]+)", line
-        )
-        if extras != ["lambda"]:
-            errors.append(
-                "the container dependency install must include exactly the "
-                f"'--extra lambda' ship set (found extras: {extras!r})"
-            )
-        if re.search(r"--all-extras\b", line):
-            errors.append(
-                "the container dependency install must not use "
-                "--all-extras"
-            )
-        if re.search(r"--no-locked\b", line):
-            errors.append(
-                "the container dependency install must not disable locked "
-                "mode"
-            )
-
-    if PIP_INSTALL_RE.search(dockerfile_text) or re.search(
-        r"(?i)\bpip(?:3)?\b", dockerfile_text
-    ):
-        errors.append(
-            "Dockerfile must not install or reference pip; dependencies "
-            "come from locked uv sync"
-        )
-    if re.search(r"(?i)requirements", dockerfile_text):
-        errors.append(
-            "Dockerfile must not reference legacy requirements files"
-        )
-    if re.search(r"(?i)\bgunicorn\b", dockerfile_text):
-        errors.append(
-            "Dockerfile must not install gunicorn; it is outside the "
-            "Lambda ship set"
-        )
-    if re.search(r"(?i)--extra[ \t=]+production\b", dockerfile_text):
-        errors.append(
-            "Dockerfile must not install the production extra"
-        )
-
-    cmd_lines = [
-        line
-        for line in final_lines
-        if re.match(r"(?i)^CMD[ \t]", line)
-    ]
-    if len(cmd_lines) != 1:
-        errors.append(
-            "Dockerfile must define exactly one runtime CMD"
-        )
-    if not any(
-        re.match(
-            r'(?i)^CMD[ \t]+\[[ \t]*"config\.asgi\.handler"[ \t]*\]'
-            r"[ \t]*$",
-            line,
-        )
-        for line in cmd_lines
-    ):
-        errors.append(
-            "Dockerfile must preserve the Lambda handler command "
-            'CMD ["config.asgi.handler"]'
-        )
-    return errors
-
-
-def _deploy_helper_invocation_errors(job_text):
-    """Return violations of the #109 locked-uv deploy-helper contract."""
-    errors = []
-    found = set()
-    for line in job_text.splitlines():
-        if line.strip().startswith("#"):
-            continue
-        for match in re.finditer(
-            r"scripts/[A-Za-z0-9_./-]+\.py", line
-        ):
-            script_path = match.group(0)
-            found.add(Path(script_path).name)
-            prefix = line[: match.start()]
-            if not re.search(
-                r"uv run --locked --no-dev python[ \t]+$", prefix
-            ):
-                errors.append(
-                    f"deploy helper invocation {script_path!r} must run "
-                    f"through '{DEPLOY_HELPER_COMMAND}...'"
-                )
-    for script in DEPLOY_HELPER_SCRIPTS:
-        if script not in found:
-            errors.append(
-                "the deploy job must invoke scripts/"
-                f"{script} through '{DEPLOY_HELPER_COMMAND}...'"
-            )
-    return errors
-
-
-def _deploy_job_errors(workflow_text):
-    """Return violations of the #109 locked-uv deploy-job wiring."""
-    job = _job_block(workflow_text, "deploy")
-    if not job:
-        return [".github/workflows/deploy.yml must define a deploy job"]
-    errors = _uv_wiring_errors(workflow_text, "deploy")
-    sync_commands = _locked_sync_commands(job)
-    if sync_commands != [DEPLOY_SYNC_COMMAND]:
-        errors.append(
-            "the deploy job must install only the locked non-dev deploy "
-            f"environment with exactly '{DEPLOY_SYNC_COMMAND}' "
-            f"(found {sync_commands!r})"
-        )
-    errors.extend(_deploy_helper_invocation_errors(job))
-    sync_match = re.search(
-        r"(?m)^[ \t]*run:[ \t]*"
-        + re.escape(DEPLOY_SYNC_COMMAND)
-        + r"[ \t]*$",
-        job,
-    )
-    first_helper = re.search(
-        r"scripts/[A-Za-z0-9_./-]+\.py", job
-    )
-    if (
-        sync_match is not None
-        and first_helper is not None
-        and sync_match.start() > first_helper.start()
-    ):
-        errors.append(
-            "the deploy job must sync the locked non-dev environment "
-            "before running any deploy helper"
-        )
-    code_lines = "\n".join(
-        line
-        for line in job.splitlines()
-        if not line.strip().startswith("#")
-    )
-    if re.search(r"continue-on-error[ \t]*:[ \t]*true", code_lines):
-        errors.append(
-            "deploy job steps must not set continue-on-error: true"
-        )
-    if "|| true" in code_lines or "|| exit 0" in code_lines:
-        errors.append(
-            "deploy job commands must not be made non-blocking"
-        )
-    return errors
-
-
-def _live_probe_job_errors(workflow_text):
-    """Return violations of the #109 stdlib-only live-probe contract."""
-    job = _job_block(workflow_text, "live-probe")
-    if not job:
-        return [".github/workflows/deploy.yml must define a live-probe job"]
-    errors = []
-    if not re.search(
-        r"(?m)^[ \t]*-[ \t]*uses:[ \t]*actions/checkout@v5[ \t]*$", job
-    ):
-        errors.append(
-            "the live-probe job must keep actions/checkout@v5"
-        )
-    if LIVE_PROBE_RUN_RE.search(job) is None:
-        errors.append(
-            "the live-probe job must run 'python scripts/live_probe.py' "
-            "directly as a stdlib-only script"
-        )
-    for token, label in (
-        ("astral-sh/setup-uv", "setup-uv"),
-        ("actions/setup-python", "setup-python"),
-        ("uv sync", "uv sync"),
-        ("uv run", "uv run"),
-        ("pip install", "pip install"),
-        ("python -m pip", "python -m pip"),
-    ):
-        if token in job:
-            errors.append(
-                f"the live-probe job must not add {label}: "
-                "live_probe.py is stdlib-only"
-            )
-    return errors
-
-
-def _diagnose_guard_workflow_errors(workflow_text):
-    """Return violations of the #109 locked-uv diagnostic workflow wiring."""
-    try:
-        document = yaml.safe_load(workflow_text)
-    except yaml.YAMLError as exc:
-        return [
-            f"diagnose-guard.yml is not valid YAML: {exc}"
-        ]
-    if not isinstance(document, dict):
-        return ["diagnose-guard.yml must parse to a mapping"]
-    errors = []
-    env = document.get("env")
-    if not isinstance(env, dict):
-        errors.append(
-            "diagnose-guard.yml must declare workflow env with "
-            'PYTHON_VERSION: "3.14" and UV_VERSION: "0.14.0"'
-        )
-    else:
-        if env.get("PYTHON_VERSION") != "3.14":
-            errors.append(
-                'diagnose-guard.yml workflow env must keep '
-                'PYTHON_VERSION: "3.14"'
-            )
-        if env.get("UV_VERSION") != UV_VERSION:
-            errors.append(
-                "diagnose-guard.yml workflow env must pin "
-                f'UV_VERSION: "{UV_VERSION}"'
-            )
-    triggers = None
-    for key in ("on", True):
-        if key in document:
-            triggers = document[key]
-            break
-    if not isinstance(triggers, dict) or set(triggers) != {"workflow_dispatch"}:
-        errors.append(
-            "diagnose-guard.yml must stay workflow_dispatch-only"
-        )
-    permissions = document.get("permissions")
-    if not isinstance(permissions, dict) or permissions.get("contents") != "read":
-        errors.append(
-            "diagnose-guard.yml must keep permissions: contents: read"
-        )
-    jobs = document.get("jobs")
-    diagnose = jobs.get("diagnose") if isinstance(jobs, dict) else None
-    steps = diagnose.get("steps") if isinstance(diagnose, dict) else None
-    if not isinstance(steps, list):
-        errors.append(
-            "diagnose-guard.yml must define the diagnose job steps"
-        )
-        steps = []
-    indices = pinned_uv_step_indices(steps)
-    for name, index in indices.items():
-        if index is None:
-            errors.append(
-                "diagnose-guard.yml must keep the locked uv setup step: "
-                f"missing {name}"
-            )
-    if (
-        indices["setup-python"] is not None
-        and indices["setup-uv"] is not None
-        and indices["setup-python"] > indices["setup-uv"]
-    ):
-        errors.append(
-            "diagnose-guard.yml must set up Python before uv"
-        )
-    if (
-        indices["setup-uv"] is not None
-        and indices["sync"] is not None
-        and indices["sync"] < indices["setup-uv"]
-    ):
-        errors.append(
-            "diagnose-guard.yml must run uv sync after setup-uv"
-        )
-    if not re.search(
-        r"(?m)^        uses:[ \t]*aws-actions/"
-        r"configure-aws-credentials@v5[ \t]*$",
-        workflow_text,
-    ):
-        errors.append(
-            "diagnose-guard.yml must keep the AWS credentials step"
-        )
-    if PIP_INSTALL_RE.search(workflow_text):
-        errors.append(
-            "diagnose-guard.yml must not run ad-hoc pip installations"
-        )
-    all_run_text = "\n".join(
-        step.get("run")
-        for step in steps
-        if isinstance(step, dict) and isinstance(step.get("run"), str)
-    )
-    locked_prefix = "uv run --locked --no-dev "
-    for match in re.finditer(r"\bpython3?\b", all_run_text):
-        prefix = all_run_text[
-            max(0, match.start() - len(locked_prefix)):match.start()
-        ]
-        if prefix != locked_prefix:
-            errors.append(
-                "every diagnostic Python invocation must run through "
-                "'uv run --locked --no-dev python'"
-            )
-            break
-    if all_run_text.count(DIAGNOSE_LOCKED_PYTHON) < 2:
-        errors.append(
-            "diagnose-guard.yml must keep both Python diagnostics in the "
-            "locked uv environment"
-        )
-    for marker in DIAGNOSE_REQUIRED_MARKERS:
-        if marker not in workflow_text:
-            errors.append(
-                f"diagnose-guard.yml must preserve diagnostic marker "
-                f"{marker!r}"
-            )
     return errors
 
 
@@ -1715,7 +1110,7 @@ def _security_scan_job_errors(workflow_text):
     job = _job_block(workflow_text, "security-scan")
     if not job:
         return [
-            ".github/workflows/deploy.yml must define a security-scan job"
+            ".github/workflows/ci.yml must define a security-scan job"
         ]
     errors = _uv_wiring_errors(workflow_text, "security-scan")
 
@@ -1725,12 +1120,12 @@ def _security_scan_job_errors(workflow_text):
             "the security-scan job must keep the ephemeral lock-derived "
             f"'{SECURITY_SCAN_EXPORT_STEP}' step"
         )
-    elif LAMBDA_EXPORT_RUN_RE.search(export_step) is None:
+    elif PRODUCTION_EXPORT_RUN_RE.search(export_step) is None:
         errors.append(
-            "the security-scan job must export the Lambda ship set from the "
-            "committed lockfile with 'uv export --locked --no-dev --extra "
-            "lambda --no-hashes --no-emit-project --output-file "
-            f'"{LAMBDA_EXPORT_PATH}"\''
+            "the security-scan job must export the production ship set from "
+            "the committed lockfile with 'uv export --locked --no-dev "
+            "--extra production --no-hashes --no-emit-project --output-file "
+            f'"{PRODUCTION_EXPORT_PATH}"\''
         )
 
     pip_audit_step = _step_block(
@@ -1761,10 +1156,10 @@ def _security_scan_job_errors(workflow_text):
                     "the pip-audit step must remain blocking (R008): no "
                     "'|| true' or '|| exit 0'"
                 )
-            if f'-r "{LAMBDA_EXPORT_PATH}"' not in run:
+            if f'-r "{PRODUCTION_EXPORT_PATH}"' not in run:
                 errors.append(
-                    "pip-audit must audit the ephemeral Lambda export in "
-                    f'declaration mode (-r "{LAMBDA_EXPORT_PATH}")'
+                    "pip-audit must audit the ephemeral production export "
+                    f'in declaration mode (-r "{PRODUCTION_EXPORT_PATH}")'
                 )
             if "requirements/" in run:
                 errors.append(
@@ -1776,16 +1171,17 @@ def _security_scan_job_errors(workflow_text):
                 errors.append(
                     "pip-audit must keep writing pip-audit-results.json"
                 )
-            for advisory in DRF_ADVISORY_IGNORES:
+            for advisory in PIP_AUDIT_IGNORES:
                 if f"--ignore-vuln {advisory}" not in run:
                     errors.append(
-                        f"pip-audit must allowlist {advisory} (deliberate "
-                        "DRF pin, R020/D015)"
+                        f"pip-audit must allowlist {advisory} "
+                        "(unfixable Pillow advisory, unused code path)"
                     )
-            if run.count("--ignore-vuln") != 2:
+            if run.count("--ignore-vuln") != PIP_AUDIT_IGNORE_COUNT:
                 errors.append(
-                    "the pip-audit allowlist must stay exactly the two DRF "
-                    "advisories; widening it weakens R008"
+                    "the pip-audit allowlist must stay exactly the "
+                    "documented unapplicable advisories; widening it "
+                    "weakens R008"
                 )
 
     safety_step = _step_block(workflow_text, SECURITY_SCAN_SAFETY_STEP)
@@ -1797,8 +1193,8 @@ def _security_scan_job_errors(workflow_text):
         match = SAFETY_RUN_RE.search(safety_step)
         if match is None:
             errors.append(
-                "safety must run via uv tool execution against the Lambda "
-                "export"
+                "safety must run via uv tool execution against the "
+                "production export"
             )
         else:
             run = match.group(1)
@@ -1808,10 +1204,10 @@ def _security_scan_job_errors(workflow_text):
                 )
             if "safety==" in run or re.search(r"--from[ \t]+safety==", run):
                 errors.append("safety must remain unpinned")
-            if f'-r "{LAMBDA_EXPORT_PATH}"' not in run:
+            if f'-r "{PRODUCTION_EXPORT_PATH}"' not in run:
                 errors.append(
-                    "safety must scan the ephemeral Lambda export with "
-                    f'-r "{LAMBDA_EXPORT_PATH}"'
+                    "safety must scan the ephemeral production export with "
+                    f'-r "{PRODUCTION_EXPORT_PATH}"'
                 )
             if "--output json" not in run:
                 errors.append("safety must keep --output json")
@@ -2088,7 +1484,7 @@ def _precommit_workflow_errors(workflow_text):
     """Return violations of the #102 local-only pre-commit CI boundary."""
     if re.search(r"(?i)pre-commit", workflow_text):
         return [
-            "deploy.yml must not execute or validate pre-commit hooks"
+            "ci.yml must not execute or validate pre-commit hooks"
         ]
     return []
 
@@ -2205,11 +1601,30 @@ class ProjectManifestTests(SimpleTestCase):
                 self.assertIn(requirement, dependencies)
         self.assertEqual(len(dependencies), len(BASE_DEPENDENCIES))
 
-    def test_optional_extras_match_lambda_and_production_sets(self):
+    def test_optional_extras_match_production_set_only(self):
         optional = self._data()["project"]["optional-dependencies"]
-        self.assertEqual(set(optional), {"lambda", "production"})
-        self.assertEqual(optional["lambda"], list(LAMBDA_EXTRA))
+        self.assertEqual(set(optional), {"production"})
+        self.assertNotIn("lambda", optional)
         self.assertEqual(optional["production"], list(PRODUCTION_EXTRA))
+
+    def test_removed_cloud_dependencies_are_absent_from_manifest(self):
+        data = self._data()
+        declared = [
+            _requirement_name(dep)
+            for dep in data["project"]["dependencies"]
+        ]
+        declared += [
+            _requirement_name(dep)
+            for deps in data["project"].get("optional-dependencies", {}).values()
+            for dep in deps
+        ]
+        declared += [
+            _requirement_name(dep)
+            for dep in data["dependency-groups"]["dev"]
+        ]
+        for package in REMOVED_CLOUD_DEPENDENCIES:
+            with self.subTest(package=package):
+                self.assertNotIn(package, declared)
 
     def test_dev_group_preserves_dependencies_without_base_duplicates(self):
         data = self._data()
@@ -2236,14 +1651,10 @@ class ProjectManifestTests(SimpleTestCase):
             "django-stubs supplies",
             "# Local-only commit-stage hooks (optional convenience; CI runs "
             "the direct",
-            "# Needed so tests can import config.asgi (the Lambda handler "
-            "seam).",
             "# S05-T06 settings matrix: booting config.settings.production "
             "in a subprocess",
-            "# M007/S01: cfn-lint validates template.yaml and "
-            "edge-template.yaml against",
-            "# M007/S06/T02: the budget review "
-            "(scripts/review_edge_budget.py) reads the",
+            "# tests/test_ci_gate.py parses the CI workflow, Compose file, "
+            "and",
         )
         for comment in comments:
             with self.subTest(comment=comment):
@@ -2252,7 +1663,7 @@ class ProjectManifestTests(SimpleTestCase):
     def test_no_python_version_file_or_managed_interpreter_config(self):
         self.assertFalse(
             (REPO_ROOT / ".python-version").exists(),
-            "do not commit a .python-version file; CI/Lambda keep Python 3.14",
+            "do not commit a .python-version file; CI keeps Python 3.14",
         )
         uv_config = self._data()["tool"]["uv"]
         self.assertNotIn(
@@ -2281,8 +1692,8 @@ class ProjectManifestNegativeTests(SimpleTestCase):
             ("package-true", "package = false", "package = true"),
             (
                 "base-pin-drift",
-                '"Django==5.2.18"',
-                '"Django==5.2.19"',
+                '"Django==5.2.20"',
+                '"Django==5.2.21"',
             ),
             (
                 "base-relaxed-constraint",
@@ -2290,9 +1701,20 @@ class ProjectManifestNegativeTests(SimpleTestCase):
                 '"numpy>=2.1.0"',
             ),
             (
-                "lambda-extra",
-                'lambda = [\n    "psycopg2-binary",\n    "mangum>=0.19",\n]',
-                'lambda = [\n    "psycopg2-binary",\n    "mangum>=0.20",\n]',
+                "base-cloud-dependency",
+                '"whitenoise==6.12.0",\n',
+                '"whitenoise==6.12.0",\n    "boto3==1.38.7",\n',
+            ),
+            (
+                "lambda-extra-restored",
+                'production = [\n',
+                'lambda = [\n    "psycopg2-binary",\n'
+                '    "mangum>=0.19",\n]\nproduction = [\n',
+            ),
+            (
+                "dev-cloud-dependency",
+                '    "pytest==8.4.0",\n',
+                '    "pytest==8.4.0",\n    "mangum>=0.19",\n',
             ),
             (
                 "production-extra",
@@ -2302,7 +1724,7 @@ class ProjectManifestNegativeTests(SimpleTestCase):
             (
                 "dev-duplicates-base",
                 '    "pytest==8.4.0",\n',
-                '    "pytest==8.4.0",\n    "Django==5.2.18",\n',
+                '    "pytest==8.4.0",\n    "Django==5.2.20",\n',
             ),
             (
                 "build-system-added",
@@ -2310,16 +1732,14 @@ class ProjectManifestNegativeTests(SimpleTestCase):
                 '[build-system]\nrequires = ["setuptools"]\n\n[project]\n',
             ),
         )
-        for label, old, new in mutations:
-            with self.subTest(mutation=label):
-                self.assertIn(old, text)
-                mutated = text.replace(old, new, 1)
-                self.assertNotEqual(mutated, text)
-                tomllib.loads(mutated)
-                self.assertTrue(
-                    _manifest_contract_errors(mutated),
-                    f"manifest contract guard missed mutation: {label}",
-                )
+        assert_mutations_rejected(
+            self,
+            text,
+            mutations,
+            _manifest_contract_errors,
+            "manifest contract guard missed mutation",
+            post_mutate=tomllib.loads,
+        )
 
 
 class UVLockfileTests(SimpleTestCase):
@@ -2369,9 +1789,7 @@ class UVLockfileTests(SimpleTestCase):
             if entry.get("name") == "chemic-ally"
         )
         self.assertEqual(root["source"], {"virtual": "."})
-        self.assertEqual(
-            set(root["optional-dependencies"]), {"lambda", "production"}
-        )
+        self.assertEqual(set(root["optional-dependencies"]), {"production"})
         self.assertEqual(set(root["dev-dependencies"]), {"dev"})
 
 
@@ -2398,8 +1816,8 @@ class UVLockfileNegativeTests(SimpleTestCase):
             ),
             (
                 "django-drift",
-                'name = "django"\nversion = "5.2.18"',
-                'name = "django"\nversion = "5.2.19"',
+                'name = "django"\nversion = "5.2.20"',
+                'name = "django"\nversion = "5.2.21"',
             ),
             (
                 "ruff-drift",
@@ -2407,47 +1825,49 @@ class UVLockfileNegativeTests(SimpleTestCase):
                 'name = "ruff"\nversion = "0.17.9"',
             ),
             (
-                "mangum-range",
-                'name = "mangum"\nversion = "0.22.0"',
-                'name = "mangum"\nversion = "0.18.0"',
+                "production-extra-dropped",
+                'provides-extras = ["production"]',
+                "provides-extras = []",
             ),
         )
-        for label, old, new in mutations:
-            with self.subTest(mutation=label):
-                self.assertIn(old, text)
-                mutated = text.replace(old, new, 1)
-                self.assertNotEqual(mutated, text)
-                tomllib.loads(mutated)
-                self.assertTrue(
-                    _lockfile_errors(mutated),
-                    f"lockfile guard missed mutation: {label}",
+        assert_mutations_rejected(
+            self,
+            text,
+            mutations,
+            _lockfile_errors,
+            "lockfile guard missed mutation",
+            post_mutate=tomllib.loads,
+        )
+
+    def test_removed_cloud_packages_in_lock_are_detected(self):
+        text = UV_LOCK.read_text(encoding="utf-8")
+        for package in REMOVED_CLOUD_DEPENDENCIES:
+            with self.subTest(package=package):
+                injected = (
+                    text
+                    + f'\n[[package]]\nname = "{package}"\n'
+                    + 'version = "1.0.0"\n'
                 )
+                tomllib.loads(injected)
+                self.assertTrue(_lockfile_errors(injected))
 
 
 class UVLocalWorkflowDocsTests(SimpleTestCase):
     """Ticket #106: active developer docs use the uv local workflow."""
 
+    SHARED_README_AGENTS_COMMANDS = (
+        "uv sync",
+        "uv run python manage.py migrate",
+        "uv run python manage.py runserver",
+        "uv run pytest -v",
+        "uv run ruff check .",
+        "uv run ty check",
+        "uv run pre-commit install",
+        "uv run pre-commit run --all-files",
+    )
     COMMANDS_BY_DOC = {
-        AGENTS_DOC: (
-            "uv sync",
-            "uv run python manage.py migrate",
-            "uv run python manage.py runserver",
-            "uv run pytest -v",
-            "uv run ruff check .",
-            "uv run ty check",
-            "uv run pre-commit install",
-            "uv run pre-commit run --all-files",
-        ),
-        README: (
-            "uv sync",
-            "uv run python manage.py migrate",
-            "uv run python manage.py runserver",
-            "uv run pytest -v",
-            "uv run ruff check .",
-            "uv run ty check",
-            "uv run pre-commit install",
-            "uv run pre-commit run --all-files",
-        ),
+        AGENTS_DOC: SHARED_README_AGENTS_COMMANDS,
+        README: SHARED_README_AGENTS_COMMANDS,
         OPS_PLAYBOOK: (
             "uv sync",
             "uv run pytest -v",
@@ -2475,13 +1895,20 @@ class UVLocalWorkflowDocsTests(SimpleTestCase):
         text = OPS_PLAYBOOK.read_text(encoding="utf-8")
         self.assertEqual(_ops_runbook_command_errors(text), [])
 
+    def test_ops_runbook_container_exec_commands_are_allowed(self):
+        text = (
+            "docker compose exec web python manage.py seed_hplc_data\n"
+            "docker run --rm chemically python manage.py seed_hplc_data\n"
+        )
+        self.assertEqual(_ops_runbook_command_errors(text), [])
+
     def test_ops_runbook_bare_python_command_mutations_are_detected(self):
         text = OPS_PLAYBOOK.read_text(encoding="utf-8")
         for label, old, new in (
             (
                 "script",
-                "uv run --locked --no-dev python scripts/verify_edge.py",
-                "python scripts/verify_edge.py",
+                "uv run python scripts/live_probe.py",
+                "python scripts/live_probe.py",
             ),
             (
                 "manage",
@@ -2518,16 +1945,14 @@ class UVLocalWorkflowDocsNegativeTests(SimpleTestCase):
         )
         for doc in (AGENTS_DOC, README, OPS_PLAYBOOK):
             text = doc.read_text(encoding="utf-8")
-            for label, old, new in mutations:
-                with self.subTest(doc=doc.name, mutation=label):
-                    self.assertIn(old, text)
-                    mutated = text.replace(old, new)
-                    self.assertNotEqual(mutated, text)
-                    self.assertTrue(
-                        _uv_workflow_doc_errors(mutated),
-                        f"{doc.name} uv workflow guard missed mutation: "
-                        f"{label}",
-                    )
+            assert_mutations_rejected(
+                self,
+                text,
+                mutations,
+                _uv_workflow_doc_errors,
+                f"{doc.name} uv workflow guard missed mutation",
+                replace_all=True,
+            )
 
 
 class FinalUVContractTests(SimpleTestCase):
@@ -2547,8 +1972,8 @@ class FinalUVContractTests(SimpleTestCase):
     def test_no_generated_requirements_exports_are_committed(self):
         self.assertEqual(_generated_requirements_exports(REPO_ROOT), [])
         self.assertFalse(
-            (REPO_ROOT / "requirements-lambda.txt").exists(),
-            "the generated Lambda requirements export must stay ephemeral.",
+            (REPO_ROOT / "requirements-production.txt").exists(),
+            "the generated requirements export must stay ephemeral.",
         )
 
     def test_active_workflows_docs_and_config_have_no_legacy_setup(self):
@@ -2580,7 +2005,7 @@ class FinalUVContractNegativeTests(SimpleTestCase):
             "uv sync --locked\n"
             "uv run --locked pytest -v\n"
             "uv tool run --from pip-audit==2.10.1 pip-audit "
-            '-r "${{ runner.temp }}/requirements-lambda.txt"\n'
+            '-r "${{ runner.temp }}/requirements-production.txt"\n'
         )
         self.assertEqual(_legacy_dependency_reference_errors(clean), [])
         mutations = (
@@ -2627,8 +2052,8 @@ class FinalUVContractNegativeTests(SimpleTestCase):
             self.assertEqual(_requirements_cleanup_errors(root), [])
             (root / "README.txt").write_text("notes\n", encoding="utf-8")
             self.assertEqual(_requirements_cleanup_errors(root), [])
-            generated = root / "requirements-lambda.txt"
-            generated.write_text("Django==5.2.18\n", encoding="utf-8")
+            generated = root / "requirements-production.txt"
+            generated.write_text("Django==5.2.20\n", encoding="utf-8")
             self.assertTrue(_requirements_cleanup_errors(root))
             generated.unlink()
             legacy_dir = root / "requirements"
@@ -2650,17 +2075,17 @@ class UVWorkflowWiringTests(SimpleTestCase):
     """Ticket #107: migrated CI jobs run in locked uv environments."""
 
     def test_workflow_pins_python_314_and_canonical_uv_version(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
         self.assertRegex(
             text,
             r'(?m)^  PYTHON_VERSION:[ \t]*"3\.14"[ \t]*$',
-            'deploy.yml workflow env must keep PYTHON_VERSION: "3.14".',
+            'ci.yml workflow env must keep PYTHON_VERSION: "3.14".',
         )
         self.assertRegex(
             text,
-            r'(?m)^  UV_VERSION:[ \t]*"0\.14\.0"[ \t]*$',
-            "deploy.yml workflow env must pin the canonical "
-            'UV_VERSION: "0.14.0".',
+            rf'(?m)^  UV_VERSION:[ \t]*"{re.escape(UV_VERSION)}"[ \t]*$',
+            "ci.yml workflow env must pin the canonical "
+            f'UV_VERSION: "{UV_VERSION}".',
         )
         self.assertNotIn(
             "uv python install",
@@ -2670,7 +2095,7 @@ class UVWorkflowWiringTests(SimpleTestCase):
         )
 
     def test_migrated_jobs_use_pinned_uv_setup_without_pip(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
         for job_name in MIGRATED_UV_JOBS:
             with self.subTest(job=job_name):
                 self.assertEqual(
@@ -2681,337 +2106,23 @@ class UVWorkflowWiringTests(SimpleTestCase):
                 )
 
     def test_lint_job_uses_locked_uv_commands(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
         self.assertEqual(_lint_job_errors(text), [])
 
     def test_test_job_uses_locked_uv_commands(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
         self.assertEqual(_test_job_errors(text), [])
 
     def test_typecheck_job_uses_locked_uv_commands(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
         self.assertEqual(_typecheck_job_errors(text), [])
 
-    def test_build_job_uses_lambda_only_locked_uv_commands(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
-        self.assertEqual(_build_job_errors(text), [])
 
 
-class DeployAndAuxiliaryUVWorkflowTests(SimpleTestCase):
-    """Ticket #109: deploy helpers and auxiliary workflows use locked uv."""
-
-    def test_deploy_job_uses_locked_uv_non_dev_environment(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
-        self.assertEqual(_deploy_job_errors(text), [])
-
-    def test_live_probe_job_stays_stdlib_only(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
-        self.assertEqual(_live_probe_job_errors(text), [])
-
-    def test_diagnose_guard_workflow_uses_locked_uv_environment(self):
-        text = DIAGNOSE_GUARD_WORKFLOW.read_text(encoding="utf-8")
-        self.assertEqual(_diagnose_guard_workflow_errors(text), [])
-
-    def test_no_active_workflow_runs_pip_install(self):
-        workflows = sorted(WORKFLOWS_DIR.glob("*.yml"))
-        self.assertTrue(
-            workflows,
-            ".github/workflows must contain active workflow files",
-        )
-        for workflow in workflows:
-            text = workflow.read_text(encoding="utf-8")
-            with self.subTest(workflow=workflow.name):
-                self.assertIsNone(
-                    PIP_INSTALL_RE.search(text),
-                    f"{workflow.name} must not run or mention ad-hoc pip "
-                    "installations; dependencies come from locked uv sync.",
-                )
-
-
-class DeployAndAuxiliaryUVWorkflowNegativeTests(SimpleTestCase):
-    """Mutation negatives prove the #109 uv workflow guards are not vacuous."""
-
-    def _assert_deploy_mutations_rejected(self, mutations, guard):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
-        for label, old, new in mutations:
-            with self.subTest(mutation=label):
-                self.assertIn(old, text)
-                mutated = text.replace(old, new)
-                self.assertNotEqual(mutated, text)
-                self.assertTrue(
-                    guard(mutated),
-                    f"#109 uv workflow guard missed mutation: {label}",
-                )
-
-    def test_deploy_setup_and_sync_mutations_are_detected(self):
-        self._assert_deploy_mutations_rejected(
-            (
-                (
-                    "deploy-setup-uv-action-drift",
-                    "uses: astral-sh/setup-uv@v10\n"
-                    "        with:\n"
-                    "          version: ${{ env.UV_VERSION }}\n"
-                    "          enable-cache: true\n"
-                    "          cache-dependency-glob: uv.lock\n"
-                    "\n"
-                    "      - name: Install deploy helpers",
-                    "uses: astral-sh/setup-uv@v9\n"
-                    "        with:\n"
-                    "          version: ${{ env.UV_VERSION }}\n"
-                    "          enable-cache: true\n"
-                    "          cache-dependency-glob: uv.lock\n"
-                    "\n"
-                    "      - name: Install deploy helpers",
-                ),
-                (
-                    "deploy-cache-disabled",
-                    "          enable-cache: true\n"
-                    "          cache-dependency-glob: uv.lock\n"
-                    "\n"
-                    "      - name: Install deploy helpers",
-                    "          enable-cache: false\n"
-                    "          cache-dependency-glob: uv.lock\n"
-                    "\n"
-                    "      - name: Install deploy helpers",
-                ),
-                (
-                    "deploy-cache-glob-drift",
-                    "          cache-dependency-glob: uv.lock\n"
-                    "\n"
-                    "      - name: Install deploy helpers",
-                    "          cache-dependency-glob: requirements/*.txt\n"
-                    "\n"
-                    "      - name: Install deploy helpers",
-                ),
-                (
-                    "deploy-sync-unlocked",
-                    "        run: uv sync --locked --no-dev\n",
-                    "        run: uv sync --no-dev\n",
-                ),
-                (
-                    "deploy-sync-includes-dev",
-                    "        run: uv sync --locked --no-dev\n",
-                    "        run: uv sync --locked\n",
-                ),
-                (
-                    "deploy-sync-pip-restored",
-                    "        run: uv sync --locked --no-dev\n",
-                    "        run: pip install boto3\n",
-                ),
-            ),
-            _deploy_job_errors,
-        )
-
-    def test_deploy_helper_invocation_mutations_are_detected(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
-        for script in DEPLOY_HELPER_SCRIPTS:
-            with self.subTest(script=script, variant="bare-python"):
-                old = f"{DEPLOY_HELPER_COMMAND}{script}"
-                self.assertIn(old, text)
-                mutated = text.replace(old, f"python scripts/{script}")
-                self.assertNotEqual(mutated, text)
-                self.assertTrue(
-                    _deploy_job_errors(mutated),
-                    "the deploy guard must reject a bare python helper "
-                    f"invocation for {script}",
-                )
-            with self.subTest(script=script, variant="unlocked-uv"):
-                old = f"{DEPLOY_HELPER_COMMAND}{script}"
-                mutated = text.replace(
-                    old, f"uv run --no-dev python scripts/{script}"
-                )
-                self.assertNotEqual(mutated, text)
-                self.assertTrue(
-                    _deploy_job_errors(mutated),
-                    "the deploy guard must reject an unlocked uv helper "
-                    f"invocation for {script}",
-                )
-            with self.subTest(script=script, variant="includes-dev"):
-                old = f"{DEPLOY_HELPER_COMMAND}{script}"
-                mutated = text.replace(
-                    old, f"uv run --locked python scripts/{script}"
-                )
-                self.assertNotEqual(mutated, text)
-                self.assertTrue(
-                    _deploy_job_errors(mutated),
-                    "the deploy guard must reject a dev-including uv helper "
-                    f"invocation for {script}",
-                )
-        self._assert_deploy_mutations_rejected(
-            (
-                (
-                    "deploy-helper-dropped",
-                    f"{DEPLOY_HELPER_COMMAND}verify_deploy.py",
-                    f"{DEPLOY_HELPER_COMMAND}verify_deploy_disabled.py",
-                ),
-                (
-                    "deploy-helper-continue-on-error",
-                    "      - name: Run migrator (gated on RDS availability, "
-                    "D006/D017)\n",
-                    "      - name: Run migrator (gated on RDS availability, "
-                    "D006/D017)\n"
-                    "        continue-on-error: true\n",
-                ),
-                (
-                    "deploy-helper-swallowed",
-                    "            --region ${{ env.AWS_REGION }}\n",
-                    "            --region ${{ env.AWS_REGION }} || true\n",
-                ),
-            ),
-            _deploy_job_errors,
-        )
-
-    def test_live_probe_mutations_are_detected(self):
-        live_comment = (
-            "      # live_probe.py is stdlib-only (urllib), so no dependency\n"
-            "      # installation is needed.\n"
-        )
-        self._assert_deploy_mutations_rejected(
-            (
-                (
-                    "live-probe-setup-uv-added",
-                    live_comment,
-                    "      - name: Set up uv\n"
-                    "        uses: astral-sh/setup-uv@v10\n"
-                    "\n"
-                    + live_comment,
-                ),
-                (
-                    "live-probe-setup-python-added",
-                    live_comment,
-                    "      - name: Set up Python\n"
-                    "        uses: actions/setup-python@v6\n"
-                    "\n"
-                    + live_comment,
-                ),
-                (
-                    "live-probe-runs-through-uv",
-                    "        run: python scripts/live_probe.py\n",
-                    "        run: uv run --locked --no-dev python "
-                    "scripts/live_probe.py\n",
-                ),
-                (
-                    "live-probe-pip-install-restored",
-                    live_comment,
-                    "      - name: Install dependencies\n"
-                    "        run: pip install boto3\n"
-                    "\n"
-                    + live_comment,
-                ),
-            ),
-            _live_probe_job_errors,
-        )
-
-    def test_diagnose_guard_mutations_are_detected(self):
-        text = DIAGNOSE_GUARD_WORKFLOW.read_text(encoding="utf-8")
-        mutations = (
-            (
-                "diagnose-uv-version-missing",
-                '  UV_VERSION: "0.14.0"\n',
-                "",
-            ),
-            (
-                "diagnose-uv-version-drift",
-                '  UV_VERSION: "0.14.0"',
-                '  UV_VERSION: "0.13.7"',
-            ),
-            (
-                "diagnose-python-version-drift",
-                '  PYTHON_VERSION: "3.14"',
-                '  PYTHON_VERSION: "3.12"',
-            ),
-            (
-                "diagnose-setup-uv-action-drift",
-                "uses: astral-sh/setup-uv@v10",
-                "uses: astral-sh/setup-uv@v9",
-            ),
-            (
-                "diagnose-cache-disabled",
-                "          enable-cache: true\n",
-                "          enable-cache: false\n",
-            ),
-            (
-                "diagnose-cache-glob-drift",
-                "          cache-dependency-glob: uv.lock\n",
-                "          cache-dependency-glob: requirements/*.txt\n",
-            ),
-            (
-                "diagnose-sync-unlocked",
-                "        run: uv sync --locked --no-dev\n",
-                "        run: uv sync --no-dev\n",
-            ),
-            (
-                "diagnose-sync-dropped",
-                "        run: uv sync --locked --no-dev\n",
-                "        run: echo skipped\n",
-            ),
-            (
-                "diagnose-pip-install-restored",
-                '          AWS_ARN="$acl_arn" '
-                "uv run --locked --no-dev python -c '\n",
-                "          pip install --quiet boto3\n"
-                '          AWS_ARN="$acl_arn" '
-                "uv run --locked --no-dev python -c '\n",
-            ),
-            (
-                "diagnose-bare-python3-restored",
-                '          AWS_ARN="$acl_arn" '
-                "uv run --locked --no-dev python -c '\n",
-                '          AWS_ARN="$acl_arn" python3 -c \'\n',
-            ),
-            (
-                "diagnose-pipeline-bare-python-restored",
-                "            | uv run --locked --no-dev python -c '\n",
-                "            | python3 -c '\n",
-            ),
-            (
-                "diagnose-permissions-widened",
-                "  contents: read\n",
-                "  contents: write\n",
-            ),
-            (
-                "diagnose-marker-removed",
-                "=== the LIVE web ACL (rule shape) ===",
-                "=== web acl ===",
-            ),
-        )
-        for label, old, new in mutations:
-            with self.subTest(mutation=label):
-                self.assertIn(old, text)
-                mutated = text.replace(old, new, 1)
-                self.assertNotEqual(mutated, text)
-                self.assertTrue(
-                    _diagnose_guard_workflow_errors(mutated),
-                    f"diagnose-guard workflow guard missed mutation: "
-                    f"{label}",
-                )
-
-    def test_pip_install_detector_is_not_vacuous(self):
-        for sample in (
-            "run: pip install boto3",
-            "run: pip3 install -r requirements.txt",
-            "run: python -m pip install --upgrade pip",
-            "run: python3 -m pip install boto3",
-            "# no pip install is needed",
-        ):
-            with self.subTest(sample=sample):
-                self.assertIsNotNone(PIP_INSTALL_RE.search(sample))
-
-
-class UVWorkflowWiringNegativeTests(SimpleTestCase):
+class UVWorkflowWiringNegativeTests(_CIGateMutationAssertions, SimpleTestCase):
     """Mutation negatives prove the #107 uv workflow guards are not vacuous."""
 
-    def _assert_mutations_rejected(self, mutations, guard):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
-        for label, old, new in mutations:
-            with self.subTest(mutation=label):
-                self.assertIn(old, text)
-                mutated = text.replace(old, new)
-                self.assertNotEqual(mutated, text)
-                self.assertTrue(
-                    guard(mutated),
-                    f"uv workflow guard missed mutation: {label}",
-                )
+    MUTATION_MESSAGE = "uv workflow guard missed mutation"
 
     def test_setup_and_pin_mutations_are_detected(self):
         def guard(text):
@@ -3029,12 +2140,12 @@ class UVWorkflowWiringNegativeTests(SimpleTestCase):
                 ),
                 (
                     "uv-version-missing",
-                    '  UV_VERSION: "0.14.0"\n',
+                    f'  UV_VERSION: "{UV_VERSION}"\n',
                     "",
                 ),
                 (
                     "uv-version-drift",
-                    '  UV_VERSION: "0.14.0"',
+                    f'  UV_VERSION: "{UV_VERSION}"',
                     '  UV_VERSION: "0.13.7"',
                 ),
                 (
@@ -3136,17 +2247,12 @@ class UVWorkflowWiringNegativeTests(SimpleTestCase):
                     "        run: uv run --locked ruff check .",
                 ),
                 (
-                    "cfn-lint-unlocked",
-                    "run: uv run --locked cfn-lint template.yaml "
-                    "edge-template.yaml",
-                    "run: uv run cfn-lint template.yaml "
-                    "edge-template.yaml",
-                ),
-                (
-                    "cfn-lint-dropped",
-                    "run: uv run --locked cfn-lint template.yaml "
-                    "edge-template.yaml",
-                    "run: echo skipped",
+                    "cfn-lint-reintroduced",
+                    "      - name: Lint (ruff)\n",
+                    "      - name: Lint templates (cfn-lint)\n"
+                    "        run: uv run --locked cfn-lint template.yaml "
+                    "edge-template.yaml\n\n"
+                    "      - name: Lint (ruff)\n",
                 ),
             ),
             _lint_job_errors,
@@ -3214,6 +2320,7 @@ class UVWorkflowWiringNegativeTests(SimpleTestCase):
                 (
                     "migrations-secret-key-removed",
                     "        env:\n"
+                    "          DJANGO_SETTINGS_MODULE: config.settings.ci\n"
                     "          SECRET_KEY: "
                     "ci-only-insecure-key-0123456789-abcdefghij-"
                     "ABCDEFGHIJ-xyz\n"
@@ -3246,499 +2353,6 @@ class UVWorkflowWiringNegativeTests(SimpleTestCase):
             _test_job_errors,
         )
 
-    def test_build_job_mutations_are_detected(self):
-        sync_run = (
-            "        run: uv sync --locked --no-dev --extra lambda\n"
-        )
-        collect_run = (
-            "run: uv run --locked --no-dev --extra lambda python manage.py "
-            "collectstatic --noinput"
-        )
-        self._assert_mutations_rejected(
-            (
-                (
-                    "build-sync-includes-dev",
-                    sync_run,
-                    "        run: uv sync --locked --extra lambda\n",
-                ),
-                (
-                    "build-sync-all-extras",
-                    sync_run,
-                    "        run: uv sync --locked --all-extras\n",
-                ),
-                (
-                    "build-sync-drops-lambda",
-                    sync_run,
-                    "        run: uv sync --locked --no-dev\n",
-                ),
-                (
-                    "build-sync-unlocked",
-                    sync_run,
-                    "        run: uv sync --no-dev --extra lambda\n",
-                ),
-                (
-                    "build-sync-pip-restored",
-                    sync_run,
-                    "        run: pip install -r "
-                    "requirements/requirements-lambda.txt\n",
-                ),
-                (
-                    "collectstatic-not-uv",
-                    collect_run,
-                    "run: python manage.py collectstatic --noinput",
-                ),
-                (
-                    "collectstatic-unlocked",
-                    collect_run,
-                    "run: uv run python manage.py collectstatic --noinput",
-                ),
-                (
-                    "collectstatic-drops-no-dev",
-                    collect_run,
-                    "run: uv run --locked --extra lambda python manage.py "
-                    "collectstatic --noinput",
-                ),
-                (
-                    "collectstatic-production-extra",
-                    collect_run,
-                    "run: uv run --locked --no-dev --extra production "
-                    "python manage.py collectstatic --noinput",
-                ),
-                (
-                    "collectstatic-secret-key-removed",
-                    "          SECRET_KEY: "
-                    "${{ secrets.DJANGO_SECRET_KEY }}\n",
-                    "",
-                ),
-                (
-                    "collectstatic-aws-env-removed",
-                    "          AWS_STORAGE_BUCKET_NAME: "
-                    "${{ secrets.AWS_STORAGE_BUCKET_NAME }}\n",
-                    "",
-                ),
-                (
-                    "collectstatic-continue-on-error",
-                    "        run: uv run --locked --no-dev --extra lambda "
-                    "python manage.py collectstatic --noinput",
-                    "        continue-on-error: true\n"
-                    "        run: uv run --locked --no-dev --extra lambda "
-                    "python manage.py collectstatic --noinput",
-                ),
-            ),
-            _build_job_errors,
-        )
-
-
-class ContainerImageUVGuardTests(SimpleTestCase):
-    """Ticket #110: the Lambda image builds with pinned uv and locked deps."""
-
-    def _dockerfile_text(self):
-        return DOCKERFILE.read_text(encoding="utf-8")
-
-    def test_dockerfile_exists_and_passes_all_guards(self):
-        self.assertTrue(
-            DOCKERFILE.is_file(),
-            "Dockerfile must exist at the repository root.",
-        )
-        text = self._dockerfile_text()
-        workflow = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
-        self.assertEqual(_dockerfile_errors(text, workflow), [])
-
-    def test_final_stage_keeps_lambda_python_314_base(self):
-        text = self._dockerfile_text()
-        from_lines = [
-            line.strip()
-            for line in text.splitlines()
-            if re.match(r"(?i)^FROM[ \t]", line.strip())
-        ]
-        self.assertTrue(from_lines, "Dockerfile must define FROM stages.")
-        final_image = from_lines[-1].split()[1]
-        self.assertEqual(
-            final_image,
-            LAMBDA_BASE_IMAGE,
-            "the final runtime stage must keep the Lambda Python 3.14 base "
-            "image.",
-        )
-
-    def test_uv_source_is_pinned_to_canonical_workflow_version(self):
-        text = self._dockerfile_text()
-        workflow = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
-        canonical = _canonical_workflow_uv_version(workflow)
-        self.assertEqual(canonical, UV_VERSION)
-        self.assertIn(
-            f"FROM {UV_SOURCE_IMAGE_REPO}:{canonical} AS uv",
-            text,
-            "the multi-stage uv source must match the workflow canonical "
-            "UV_VERSION exactly.",
-        )
-        self.assertNotRegex(
-            text,
-            r"(?i):latest\b",
-            "the container build must not use a floating :latest tag.",
-        )
-
-    def test_locked_sync_installs_only_lambda_ship_set_without_pip(self):
-        text = self._dockerfile_text()
-        self.assertIn(
-            "uv sync --locked --no-dev --extra lambda --inexact",
-            text,
-            "the image must install only the locked Lambda ship set with "
-            "uv sync --locked --no-dev --extra lambda --inexact.",
-        )
-        self.assertNotRegex(
-            text,
-            r"(?i)\bpip(?:3)?\b",
-            "the container build must not install or reference pip.",
-        )
-        self.assertNotRegex(
-            text,
-            r"(?i)requirements",
-            "the container build must not reference legacy requirements "
-            "files.",
-        )
-        self.assertNotRegex(
-            text,
-            r"(?i)\bgunicorn\b|--extra[ \t=]+production\b",
-            "the container build must exclude gunicorn and the production "
-            "extra.",
-        )
-
-    def test_metadata_and_lockfile_are_copied_before_app_source(self):
-        text = self._dockerfile_text()
-        metadata = text.index("COPY pyproject.toml uv.lock ./")
-        sync = text.index("uv sync --locked")
-        app_copy = text.index("COPY . .")
-        self.assertLess(
-            metadata,
-            sync,
-            "pyproject.toml and uv.lock must be copied before uv sync for "
-            "dependency-layer caching.",
-        )
-        self.assertLess(
-            sync,
-            app_copy,
-            "application source must be copied after the dependency install "
-            "for dependency-layer caching.",
-        )
-
-    def test_handler_command_is_preserved(self):
-        text = self._dockerfile_text()
-        self.assertRegex(
-            text,
-            r'(?m)^CMD \["config\.asgi\.handler"\]$',
-            "the Lambda runtime command CMD [\"config.asgi.handler\"] must "
-            "be preserved.",
-        )
-
-
-class ContainerImageUVNegativeTests(SimpleTestCase):
-    """Mutation negatives prove the #110 container guards are not vacuous."""
-
-    def _assert_dockerfile_mutations_rejected(self, mutations):
-        text = DOCKERFILE.read_text(encoding="utf-8")
-        workflow = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
-        for label, old, new in mutations:
-            with self.subTest(mutation=label):
-                self.assertIn(old, text)
-                mutated = text.replace(old, new, 1)
-                self.assertNotEqual(mutated, text)
-                self.assertTrue(
-                    _dockerfile_errors(mutated, workflow),
-                    f"container guard missed Dockerfile mutation: {label}",
-                )
-
-    def test_legacy_pip_requirements_dockerfile_is_rejected(self):
-        legacy = (
-            "FROM public.ecr.aws/lambda/python:3.14\n\n"
-            "COPY requirements/ /tmp/requirements/\n"
-            "RUN pip install --no-cache-dir -r "
-            "/tmp/requirements/requirements-lambda.txt\n\n"
-            "COPY . .\n\n"
-            'CMD ["config.asgi.handler"]\n'
-        )
-        workflow = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
-        errors = _dockerfile_errors(legacy, workflow)
-        self.assertTrue(errors)
-        self.assertTrue(any("uv" in error for error in errors))
-        self.assertTrue(
-            any("pip" in error or "requirements" in error for error in errors)
-        )
-
-    def test_base_image_mutations_are_detected(self):
-        self._assert_dockerfile_mutations_rejected(
-            (
-                (
-                    "final-base-python-drift",
-                    "FROM public.ecr.aws/lambda/python:3.14",
-                    "FROM public.ecr.aws/lambda/python:3.12",
-                ),
-                (
-                    "final-base-image-swapped",
-                    "FROM public.ecr.aws/lambda/python:3.14",
-                    "FROM python:3.14-slim",
-                ),
-                (
-                    "final-base-stage-missing",
-                    "FROM public.ecr.aws/lambda/python:3.14",
-                    "# final stage removed",
-                ),
-            )
-        )
-
-    def test_uv_source_pin_mutations_are_detected(self):
-        uv_from = "FROM ghcr.io/astral-sh/uv:0.14.0 AS uv"
-        self._assert_dockerfile_mutations_rejected(
-            (
-                (
-                    "uv-source-version-drift",
-                    uv_from,
-                    "FROM ghcr.io/astral-sh/uv:0.13.7 AS uv",
-                ),
-                (
-                    "uv-source-latest",
-                    uv_from,
-                    "FROM ghcr.io/astral-sh/uv:latest AS uv",
-                ),
-                (
-                    "uv-source-floating-minor",
-                    uv_from,
-                    "FROM ghcr.io/astral-sh/uv:0.14 AS uv",
-                ),
-                (
-                    "uv-source-untagged",
-                    uv_from,
-                    "FROM ghcr.io/astral-sh/uv AS uv",
-                ),
-                (
-                    "uv-source-unaliased",
-                    uv_from,
-                    "FROM ghcr.io/astral-sh/uv:0.14.0",
-                ),
-                (
-                    "uv-source-stage-removed",
-                    uv_from,
-                    "# multi-stage uv source removed",
-                ),
-                (
-                    "uv-source-duplicated-floating",
-                    uv_from,
-                    uv_from + "\nFROM ghcr.io/astral-sh/uv:latest AS uv2",
-                ),
-            )
-        )
-
-    def test_workflow_uv_version_drift_or_removal_is_detected(self):
-        dockerfile = DOCKERFILE.read_text(encoding="utf-8")
-        workflow = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
-        old = '  UV_VERSION: "0.14.0"'
-        self.assertIn(old, workflow)
-        drifted = workflow.replace(
-            old, '  UV_VERSION: "0.13.7"', 1
-        )
-        self.assertNotEqual(drifted, workflow)
-        self.assertTrue(_dockerfile_errors(dockerfile, drifted))
-        removed = workflow.replace(old + "\n", "", 1)
-        self.assertNotEqual(removed, workflow)
-        self.assertTrue(_dockerfile_errors(dockerfile, removed))
-
-    def test_uv_binary_copy_mutations_are_detected(self):
-        copy_line = "COPY --from=uv /uv /usr/local/bin/uv"
-        self._assert_dockerfile_mutations_rejected(
-            (
-                (
-                    "uv-binary-not-copied",
-                    copy_line,
-                    "RUN true",
-                ),
-                (
-                    "uv-copy-wrong-binary",
-                    copy_line,
-                    "COPY --from=uv /uvx /usr/local/bin/uv",
-                ),
-                (
-                    "uv-copy-drops-from",
-                    copy_line,
-                    "COPY /uv /usr/local/bin/uv",
-                ),
-                (
-                    "uv-copy-wrong-source-alias",
-                    copy_line,
-                    "COPY --from=other /uv /usr/local/bin/uv",
-                ),
-            )
-        )
-
-    def test_metadata_lockfile_ordering_mutations_are_detected(self):
-        metadata = "COPY pyproject.toml uv.lock ./"
-        sync = "RUN uv sync --locked --no-dev --extra lambda --inexact"
-        self._assert_dockerfile_mutations_rejected(
-            (
-                (
-                    "metadata-copy-removed",
-                    metadata,
-                    "# metadata copy removed",
-                ),
-                (
-                    "lockfile-dropped",
-                    metadata,
-                    "COPY pyproject.toml ./",
-                ),
-                (
-                    "pyproject-dropped",
-                    metadata,
-                    "COPY uv.lock ./",
-                ),
-                (
-                    "app-source-copied-first",
-                    metadata + "\n" + sync + "\n\nCOPY . .",
-                    "COPY . .\n" + metadata + "\n" + sync,
-                ),
-                (
-                    "sync-before-metadata",
-                    metadata + "\n" + sync,
-                    sync + "\n" + metadata,
-                ),
-                (
-                    "app-source-copy-removed",
-                    "COPY . .",
-                    "RUN true",
-                ),
-            )
-        )
-
-    def test_locked_lambda_sync_mutations_are_detected(self):
-        sync = "RUN uv sync --locked --no-dev --extra lambda --inexact"
-        self._assert_dockerfile_mutations_rejected(
-            (
-                (
-                    "sync-unlocked",
-                    sync,
-                    "RUN uv sync --no-dev --extra lambda --inexact",
-                ),
-                (
-                    "sync-includes-dev",
-                    sync,
-                    "RUN uv sync --locked --extra lambda --inexact",
-                ),
-                (
-                    "sync-drops-lambda",
-                    sync,
-                    "RUN uv sync --locked --no-dev --inexact",
-                ),
-                (
-                    "sync-production-extra",
-                    sync,
-                    "RUN uv sync --locked --no-dev --extra production "
-                    "--inexact",
-                ),
-                (
-                    "sync-adds-production-extra",
-                    sync,
-                    "RUN uv sync --locked --no-dev --extra lambda --inexact "
-                    "--extra production",
-                ),
-                (
-                    "sync-all-extras",
-                    sync,
-                    "RUN uv sync --locked --no-dev --all-extras --inexact",
-                ),
-                (
-                    "sync-drops-inexact",
-                    sync,
-                    "RUN uv sync --locked --no-dev --extra lambda",
-                ),
-                (
-                    "sync-disables-locked",
-                    sync,
-                    "RUN uv sync --locked --no-locked --no-dev --extra "
-                    "lambda --inexact",
-                ),
-                (
-                    "sync-removed",
-                    sync,
-                    "RUN echo skipped",
-                ),
-                (
-                    "sync-duplicated",
-                    sync,
-                    sync + "\n" + sync,
-                ),
-            )
-        )
-
-    def test_pip_legacy_and_gunicorn_mutations_are_detected(self):
-        sync = "RUN uv sync --locked --no-dev --extra lambda --inexact"
-        self._assert_dockerfile_mutations_rejected(
-            (
-                (
-                    "pip-install-restored",
-                    sync,
-                    "RUN pip install --no-cache-dir -r "
-                    "/tmp/requirements/requirements-lambda.txt",
-                ),
-                (
-                    "python-m-pip-restored",
-                    sync,
-                    "RUN python -m pip install boto3",
-                ),
-                (
-                    "bare-pip-reference-added",
-                    "COPY . .",
-                    "RUN pip --version\n\nCOPY . .",
-                ),
-                (
-                    "legacy-requirements-reference-added",
-                    "COPY . .",
-                    "COPY requirements/ /tmp/requirements/\n\nCOPY . .",
-                ),
-                (
-                    "gunicorn-added",
-                    "COPY . .",
-                    "RUN echo gunicorn\n\nCOPY . .",
-                ),
-                (
-                    "production-extra-reference-added",
-                    "COPY . .",
-                    "RUN echo --extra production\n\nCOPY . .",
-                ),
-            )
-        )
-
-    def test_runtime_environment_and_command_mutations_are_detected(self):
-        self._assert_dockerfile_mutations_rejected(
-            (
-                (
-                    "uv-project-environment-wrong",
-                    "ENV UV_PROJECT_ENVIRONMENT=/var/lang",
-                    "ENV UV_PROJECT_ENVIRONMENT=/tmp/venv",
-                ),
-                (
-                    "uv-project-environment-removed",
-                    "ENV UV_PROJECT_ENVIRONMENT=/var/lang",
-                    "# UV_PROJECT_ENVIRONMENT removed",
-                ),
-                (
-                    "workdir-changed",
-                    "WORKDIR /var/task",
-                    "WORKDIR /app",
-                ),
-                (
-                    "handler-cmd-changed",
-                    'CMD ["config.asgi.handler"]',
-                    'CMD ["config.asgi.application"]',
-                ),
-                (
-                    "handler-cmd-removed",
-                    'CMD ["config.asgi.handler"]',
-                    "RUN echo no cmd",
-                ),
-                (
-                    "handler-cmd-duplicated",
-                    'CMD ["config.asgi.handler"]',
-                    'CMD ["config.asgi.handler"]\nCMD ["other.handler"]',
-                ),
-            )
-        )
 
 
 class CoverageGateWiringTests(SimpleTestCase):
@@ -3762,12 +2376,12 @@ class CoverageGateWiringTests(SimpleTestCase):
         )
 
     def test_deploy_workflow_gates_on_scoped_coverage(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
 
         threshold = re.search(r"--cov-fail-under=(\S+)", text)
         self.assertIsNotNone(
             threshold,
-            ".github/workflows/deploy.yml must pass --cov-fail-under= so the "
+            ".github/workflows/ci.yml must pass --cov-fail-under= so the "
             "test job fails below the scoped coverage threshold.",
         )
         assert threshold is not None
@@ -3781,33 +2395,33 @@ class CoverageGateWiringTests(SimpleTestCase):
             self.assertIn(
                 f"--cov={module}",
                 text,
-                f".github/workflows/deploy.yml must measure --cov={module} "
+                f".github/workflows/ci.yml must measure --cov={module} "
                 "so the gate is scoped to the API surface, not the whole repo.",
             )
 
 
 class DependencyPinTests(SimpleTestCase):
-    """R020: DRF is pinned and must not drift."""
+    """DRF is pinned and must not drift."""
 
     def test_djangorestframework_stays_pinned(self):
         data = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
         self.assertIn(
-            "djangorestframework==3.15.2",
+            "djangorestframework==3.18.2",
             data["project"]["dependencies"],
-            "pyproject.toml must keep djangorestframework==3.15.2 "
-            "(R020 pin guard).",
+            "pyproject.toml must keep djangorestframework==3.18.2 "
+            "(security-upgraded pin guard).",
         )
 
 
 class DependencyAuditGateTests(SimpleTestCase):
-    """R008: pip-audit is a blocking dependency gate over the Lambda ship set."""
+    """R008: pip-audit is a blocking dependency gate over the production set."""
 
     def _pip_audit_run(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
         match = PIP_AUDIT_RUN_RE.search(text)
         self.assertIsNotNone(
             match,
-            ".github/workflows/deploy.yml must run a pip-audit step so the "
+            ".github/workflows/ci.yml must run a pip-audit step so the "
             "dependency scan is wired into CI (R008).",
         )
         assert match is not None
@@ -3823,14 +2437,14 @@ class DependencyAuditGateTests(SimpleTestCase):
             "(R008); a vulnerable dependency has to fail the pipeline.",
         )
 
-    def test_pip_audit_audits_the_lambda_ship_set(self):
-        """Declaration mode audits only what the image ships, not tool deps."""
+    def test_pip_audit_audits_the_production_ship_set(self):
+        """Declaration mode audits only what production ships, not tool deps."""
         run = self._pip_audit_run()
         self.assertIn(
-            f'-r "{LAMBDA_EXPORT_PATH}"',
+            f'-r "{PRODUCTION_EXPORT_PATH}"',
             run,
-            "pip-audit must audit the ephemeral lock-derived Lambda ship set "
-            "in declaration mode (-r), otherwise it also flags the scan "
+            "pip-audit must audit the ephemeral lock-derived production ship "
+            "set in declaration mode (-r), otherwise it also flags the scan "
             "tools' own deps.",
         )
         self.assertNotIn(
@@ -3839,25 +2453,25 @@ class DependencyAuditGateTests(SimpleTestCase):
             "pip-audit must not scan a legacy requirements path.",
         )
 
-    def test_pip_audit_allowlist_is_exactly_the_two_drf_advisories(self):
+    def test_pip_audit_allowlist_is_exactly_the_pillow_advisory(self):
         run = self._pip_audit_run()
-        for advisory in DRF_ADVISORY_IGNORES:
+        for advisory in PIP_AUDIT_IGNORES:
             self.assertIn(
                 f"--ignore-vuln {advisory}",
                 run,
-                f"pip-audit must allowlist {advisory} (deliberate DRF pin, "
-                "R020/D015) or the blocking gate goes red for an unused code "
-                "path (AdminRenderer / multipart uploads).",
+                f"pip-audit must allowlist {advisory} (unfixable Pillow "
+                "advisory, unused ImageMath/image path) or the blocking "
+                "gate goes red for an unapplicable code path.",
             )
         self.assertEqual(
             run.count("--ignore-vuln"),
-            2,
-            "the pip-audit allowlist must stay minimal (only the two DRF "
-            "advisories); widening it silently weakens R008.",
+            PIP_AUDIT_IGNORE_COUNT,
+            "the pip-audit allowlist must stay minimal (only the documented "
+            "unapplicable advisory); widening it silently weakens R008.",
         )
 
     def test_pip_audit_tool_is_pinned(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
         job = _job_block(text, "security-scan")
         self.assertIn(
             f"uv tool run --from {PIP_AUDIT_PIN} pip-audit",
@@ -3871,41 +2485,41 @@ class DependencyAuditGateTests(SimpleTestCase):
             "the security-scan job must not install scanners with pip.",
         )
 
-    def test_security_scan_exports_ephemeral_lambda_requirements(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+    def test_security_scan_exports_ephemeral_production_requirements(self):
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
         step = _step_block(text, SECURITY_SCAN_EXPORT_STEP)
         self.assertIsNotNone(
             step,
-            "the security-scan job must export the Lambda ship set from the "
-            "committed lockfile into a temporary location.",
+            "the security-scan job must export the production ship set from "
+            "the committed lockfile into a temporary location.",
         )
         assert step is not None
-        self.assertRegex(step, LAMBDA_EXPORT_RUN_RE)
+        self.assertRegex(step, PRODUCTION_EXPORT_RUN_RE)
         self.assertNotIn("requirements/", step)
         self.assertFalse(
-            (REPO_ROOT / "requirements-lambda.txt").exists(),
-            "the generated Lambda requirements export must stay ephemeral "
+            (REPO_ROOT / "requirements-production.txt").exists(),
+            "the generated production requirements export must stay ephemeral "
             "and never be committed to the repository.",
         )
 
-    def test_safety_runs_via_uv_against_the_lambda_export(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+    def test_safety_runs_via_uv_against_the_production_export(self):
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
         step = _step_block(text, SECURITY_SCAN_SAFETY_STEP)
         self.assertIsNotNone(step, "the safety step should remain wired.")
         assert step is not None
         self.assertIn("uv tool run safety check", step)
         self.assertNotIn("safety==", step)
-        self.assertIn(f'-r "{LAMBDA_EXPORT_PATH}"', step)
+        self.assertIn(f'-r "{PRODUCTION_EXPORT_PATH}"', step)
         self.assertIn("--output json", step)
         self.assertIn("> safety-results.json", step)
         self.assertIn("|| true", step)
 
     def test_security_scan_job_passes_all_guards(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
         self.assertEqual(_security_scan_job_errors(text), [])
 
     def test_security_scan_artifact_upload_is_preserved(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
         step = _step_block(text, SECURITY_SCAN_UPLOAD_STEP)
         self.assertIsNotNone(
             step,
@@ -3920,7 +2534,7 @@ class DependencyAuditGateTests(SimpleTestCase):
 
     def test_safety_step_stays_advisory_only(self):
         """`safety check` is deprecated and exits 64; R008 is pip-audit."""
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
         match = SAFETY_RUN_RE.search(text)
         self.assertIsNotNone(match, "the safety step should remain wired.")
         assert match is not None
@@ -3932,54 +2546,47 @@ class DependencyAuditGateTests(SimpleTestCase):
         )
 
 
-class SecurityScanWorkflowNegativeTests(SimpleTestCase):
+class SecurityScanWorkflowNegativeTests(
+    _CIGateMutationAssertions, SimpleTestCase
+):
     """Mutation negatives prove the #108 security-scan guards are not vacuous."""
 
-    def _assert_mutations_rejected(self, mutations):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
-        for label, old, new in mutations:
-            with self.subTest(mutation=label):
-                self.assertIn(old, text)
-                mutated = text.replace(old, new)
-                self.assertNotEqual(mutated, text)
-                self.assertTrue(
-                    _security_scan_job_errors(mutated),
-                    f"security-scan guard missed mutation: {label}",
-                )
+    MUTATION_MESSAGE = "security-scan guard missed mutation"
+    DEFAULT_GUARD = staticmethod(_security_scan_job_errors)
 
     def test_export_step_mutations_are_detected(self):
         self._assert_mutations_rejected(
             (
                 (
                     "export-unlocked",
-                    "uv export --locked --no-dev --extra lambda",
-                    "uv export --no-dev --extra lambda",
+                    "uv export --locked --no-dev --extra production",
+                    "uv export --no-dev --extra production",
                 ),
                 (
                     "export-includes-dev",
-                    "uv export --locked --no-dev --extra lambda",
-                    "uv export --locked --extra lambda",
+                    "uv export --locked --no-dev --extra production",
+                    "uv export --locked --extra production",
                 ),
                 (
                     "export-wrong-extra",
-                    "uv export --locked --no-dev --extra lambda",
                     "uv export --locked --no-dev --extra production",
+                    "uv export --locked --no-dev --extra lambda",
                 ),
                 (
                     "export-legacy-path",
-                    f'--output-file "{LAMBDA_EXPORT_PATH}"',
-                    "--output-file requirements/requirements-lambda.txt",
+                    f'--output-file "{PRODUCTION_EXPORT_PATH}"',
+                    "--output-file requirements/requirements-production.txt",
                 ),
                 (
                     "export-repo-root-path",
-                    f'--output-file "{LAMBDA_EXPORT_PATH}"',
-                    "--output-file requirements-lambda.txt",
+                    f'--output-file "{PRODUCTION_EXPORT_PATH}"',
+                    "--output-file requirements-production.txt",
                 ),
                 ("export-hashes-emitted", " --no-hashes", ""),
                 ("export-project-emitted", " --no-emit-project", ""),
                 (
                     "export-step-renamed",
-                    "      - name: Export locked Lambda requirements "
+                    "      - name: Export locked production requirements "
                     "(ephemeral)\n",
                     "      - name: Export requirements\n",
                 ),
@@ -4006,8 +2613,8 @@ class SecurityScanWorkflowNegativeTests(SimpleTestCase):
                 ),
                 (
                     "pip-audit-nonblocking",
-                    "--ignore-vuln PYSEC-2026-3828\n",
-                    "--ignore-vuln PYSEC-2026-3828 || true\n",
+                    "--ignore-vuln CVE-2026-137940\n",
+                    "--ignore-vuln CVE-2026-137940 || true\n",
                 ),
                 (
                     "pip-audit-continue-on-error",
@@ -4017,24 +2624,24 @@ class SecurityScanWorkflowNegativeTests(SimpleTestCase):
                 ),
                 (
                     "pip-audit-extra-ignore",
-                    "--ignore-vuln PYSEC-2026-3828\n",
-                    "--ignore-vuln PYSEC-2026-3828 "
-                    "--ignore-vuln PYSEC-2026-9999\n",
+                    "--ignore-vuln CVE-2026-137940\n",
+                    "--ignore-vuln CVE-2026-137940 "
+                    "--ignore-vuln CVE-2026-9999\n",
                 ),
                 (
                     "pip-audit-missing-ignore",
-                    " --ignore-vuln PYSEC-2026-3828\n",
+                    " --ignore-vuln CVE-2026-137940\n",
                     "\n",
                 ),
                 (
                     "pip-audit-legacy-path",
-                    f'pip-audit -r "{LAMBDA_EXPORT_PATH}"',
-                    "pip-audit -r requirements/requirements-lambda.txt",
+                    f'pip-audit -r "{PRODUCTION_EXPORT_PATH}"',
+                    "pip-audit -r requirements/requirements-production.txt",
                 ),
                 (
                     "pip-audit-drops-declaration-mode",
-                    f'pip-audit -r "{LAMBDA_EXPORT_PATH}"',
-                    f'pip-audit "{LAMBDA_EXPORT_PATH}"',
+                    f'pip-audit -r "{PRODUCTION_EXPORT_PATH}"',
+                    f'pip-audit "{PRODUCTION_EXPORT_PATH}"',
                 ),
                 (
                     "pip-audit-format-not-json",
@@ -4069,12 +2676,12 @@ class SecurityScanWorkflowNegativeTests(SimpleTestCase):
                 ),
                 (
                     "safety-legacy-path",
-                    f'safety check -r "{LAMBDA_EXPORT_PATH}"',
-                    "safety check -r requirements/requirements-lambda.txt",
+                    f'safety check -r "{PRODUCTION_EXPORT_PATH}"',
+                    "safety check -r requirements/requirements-production.txt",
                 ),
                 (
                     "safety-drops-export",
-                    f'uv tool run safety check -r "{LAMBDA_EXPORT_PATH}"',
+                    f'uv tool run safety check -r "{PRODUCTION_EXPORT_PATH}"',
                     "uv tool run safety check",
                 ),
                 (
@@ -4125,12 +2732,12 @@ class SecurityScanWorkflowNegativeTests(SimpleTestCase):
                 ),
                 (
                     "security-scan-pip-install-restored",
-                    "      - name: Export locked Lambda requirements "
+                    "      - name: Export locked production requirements "
                     "(ephemeral)\n",
                     "      - name: Install legacy requirements\n"
                     "        run: pip install -r "
-                    "requirements/requirements-lambda.txt\n\n"
-                    "      - name: Export locked Lambda requirements "
+                    "requirements/requirements-production.txt\n\n"
+                    "      - name: Export locked production requirements "
                     "(ephemeral)\n",
                 ),
             )
@@ -4146,18 +2753,18 @@ class DeploySettingsGateTests(SimpleTestCase):
     """
 
     def test_workflow_runs_deploy_check_under_ci_settings(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
         self.assertIn(
             "DJANGO_SETTINGS_MODULE: config.settings.ci",
             text,
-            ".github/workflows/deploy.yml must run the deploy check under "
+            ".github/workflows/ci.yml must run the deploy check under "
             "config.settings.ci (not development or production) so the CI "
-            "job can load without an RDS instance.",
+            "job can load without a database connection.",
         )
         self.assertIn(
             "python manage.py check --deploy --fail-level WARNING",
             text,
-            ".github/workflows/deploy.yml must run 'check --deploy "
+            ".github/workflows/ci.yml must run 'check --deploy "
             "--fail-level WARNING' so a production deploy-settings "
             "violation fails the pipeline.",
         )
@@ -4214,12 +2821,12 @@ class R016WiringGuardTests(SimpleTestCase):
 
     def test_deploy_check_step_declares_secret_key_env(self):
         entries = _step_env_entries(
-            DEPLOY_WORKFLOW.read_text(encoding="utf-8"),
+            CI_WORKFLOW.read_text(encoding="utf-8"),
             "Django deploy checks (production settings, fail on warning)",
         )
         self.assertIsNotNone(
             entries,
-            "the deploy-check step must exist in deploy.yml.",
+            "the deploy-check step must exist in ci.yml.",
         )
         self.assertIn(
             "SECRET_KEY",
@@ -4230,12 +2837,12 @@ class R016WiringGuardTests(SimpleTestCase):
 
     def test_makemigrations_step_declares_secret_key_env(self):
         entries = _step_env_entries(
-            DEPLOY_WORKFLOW.read_text(encoding="utf-8"),
+            CI_WORKFLOW.read_text(encoding="utf-8"),
             "Manage check (missing migrations)",
         )
         self.assertIsNotNone(
             entries,
-            "the makemigrations-check step must exist in deploy.yml.",
+            "the makemigrations-check step must exist in ci.yml.",
         )
         self.assertIn(
             "SECRET_KEY",
@@ -4250,85 +2857,26 @@ class MigrationGateTests(SimpleTestCase):
     """A missing migration must fail the CI test job, not only prod boot."""
 
     def test_test_job_gates_on_missing_migrations(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
         self.assertRegex(
             text,
             r"python manage\.py makemigrations --check",
-            ".github/workflows/deploy.yml must run 'makemigrations --check' "
+            ".github/workflows/ci.yml must run 'makemigrations --check' "
             "so a model change without a migration fails the pipeline.",
         )
 
 
-class DeployVerificationGateTests(SimpleTestCase):
-    """The deploy job must verify itself and lose its silent-success escape."""
-
-    def test_deploy_job_runs_verify_deploy(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn(
-            "python scripts/verify_deploy.py",
-            text,
-            ".github/workflows/deploy.yml must reference "
-            "scripts/verify_deploy.py so the deployed LastUpdateStatus is "
-            "checked after the SAM deploy.",
-        )
-
-    def test_deploy_job_runs_live_probe(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn(
-            "python scripts/live_probe.py",
-            text,
-            ".github/workflows/deploy.yml must reference scripts/live_probe.py "
-            "so a deploy that never serves a live 200 fails the pipeline.",
-        )
-
-    def test_deploy_job_no_longer_waits_for_wildcard(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
-        self.assertNotIn(
-            "chemically-DjangoFunction-*",
-            text,
-            "the deploy job must not fall back to a wildcard "
-            "chemically-DjangoFunction-* lookup; verification goes through "
-            "scripts/verify_deploy.py.",
-        )
-
-    def test_deploy_job_has_no_still_updating_echo_escape(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
-        self.assertNotIn(
-            '|| echo "Function still updating',
-            text,
-            "the deploy job must not swallow an incomplete stack update with "
-            "'|| echo \"Function still updating...'; an unfinished update "
-            "has to fail scripts/verify_deploy.py and the pipeline.",
-        )
-
-
-class MigratorAndCalibrationPinsTests(SimpleTestCase):
-    """The migrator stack and the pip-audit calibration pins must stay put."""
-
-    def test_template_declares_migrate_function(self):
-        text = TEMPLATE.read_text(encoding="utf-8")
-        self.assertIn(
-            "MigrateFunction:",
-            text,
-            "template.yaml must declare the MigrateFunction resource so "
-            "migrations ship with the stack.",
-        )
-        self.assertIn(
-            "config.migrate.handler",
-            text,
-            "template.yaml must point MigrateFunction at the "
-            "config.migrate.handler command (migrate --noinput + "
-            "createcachetable).",
-        )
+class CalibrationPinsTests(SimpleTestCase):
+    """The pip-audit calibration pins must stay put."""
 
     def test_django_pin_matches_pip_audit_calibration(self):
         data = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
         self.assertIn(
-            "Django==5.2.18",
+            "Django==5.2.20",
             data["project"]["dependencies"],
-            "pyproject.toml must pin Django==5.2.18 (the pip-audit "
-            "calibration): drift re-opens advisories the allowlist does not "
-            "cover and turns the blocking scan red.",
+            "pyproject.toml must pin Django==5.2.20 (security-upgraded "
+            "pip-audit calibration): drift re-opens advisories and turns "
+            "the blocking scan red.",
         )
 
     def test_python_dotenv_pin_matches_pip_audit_calibration(self):
@@ -4386,8 +2934,8 @@ class RuffLintGateTests(SimpleTestCase):
             "pytest configuration must not migrate into pyproject.toml.",
         )
 
-    def test_lint_job_runs_blocking_ruff_and_keeps_cfn_lint(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+    def test_lint_job_runs_blocking_ruff_without_cfn_lint(self):
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
         self.assertEqual(_lint_job_errors(text), [])
 
     def test_agents_docs_reflect_ruff_and_python_314(self):
@@ -4451,7 +2999,7 @@ class TyTypecheckGateTests(SimpleTestCase):
         self.assertEqual(_ty_config_errors(text), [])
 
     def test_typecheck_job_runs_blocking_ty_and_gates_build(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
         self.assertEqual(_typecheck_job_errors(text), [])
 
 
@@ -4505,15 +3053,13 @@ class TyTypecheckGateNegativeTests(SimpleTestCase):
                 "error-on-warning = true",
             ),
         )
-        for label, old, new in mutations:
-            with self.subTest(mutation=label):
-                self.assertIn(old, text)
-                mutated = text.replace(old, new, 1)
-                self.assertNotEqual(mutated, text)
-                self.assertTrue(
-                    _ty_config_errors(mutated),
-                    f"ty contract guard missed mutation: {label}",
-                )
+        assert_mutations_rejected(
+            self,
+            text,
+            mutations,
+            _ty_config_errors,
+            "ty contract guard missed mutation",
+        )
 
     def test_ty_config_vendored_exclusion_mutations_are_detected(self):
         text = PYPROJECT.read_text(encoding="utf-8")
@@ -4539,7 +3085,7 @@ class TyTypecheckGateNegativeTests(SimpleTestCase):
                 )
 
     def test_typecheck_job_mutations_are_detected(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
         mutations = (
             (
                 "skip-ty-command",
@@ -4578,20 +3124,19 @@ class TyTypecheckGateNegativeTests(SimpleTestCase):
                 "      - name: Typecheck (ty)",
             ),
             (
-                "build-drops-typecheck",
-                "needs: [lint, test, typecheck, security-scan]",
-                "needs: [lint, test, security-scan]",
+                "typecheck-job-dropped",
+                "  typecheck:\n    name: Typecheck\n",
+                "  typecheck-removed:\n    name: Typecheck\n",
             ),
         )
-        for label, old, new in mutations:
-            with self.subTest(mutation=label):
-                self.assertIn(old, text)
-                mutated = text.replace(old, new)
-                self.assertNotEqual(mutated, text)
-                self.assertTrue(
-                    _typecheck_job_errors(mutated),
-                    f"typecheck wiring guard missed mutation: {label}",
-                )
+        assert_mutations_rejected(
+            self,
+            text,
+            mutations,
+            _typecheck_job_errors,
+            "typecheck wiring guard missed mutation",
+            replace_all=True,
+        )
 
 
 class TyTypecheckDocsGuardTests(SimpleTestCase):
@@ -4609,20 +3154,10 @@ class TyTypecheckDocsGuardTests(SimpleTestCase):
 class TyTypecheckDocsNegativeTests(SimpleTestCase):
     """Mutation negatives prove the ty documentation guards are not vacuous."""
 
-    def _assert_mutations_rejected(self, text, mutations, guard):
-        for label, old, new in mutations:
-            with self.subTest(mutation=label):
-                self.assertIn(old, text)
-                mutated = text.replace(old, new)
-                self.assertNotEqual(mutated, text)
-                self.assertTrue(
-                    guard(mutated),
-                    f"docs guard missed mutation: {label}",
-                )
-
     def test_agents_docs_ty_guards(self):
         text = AGENTS_DOC.read_text(encoding="utf-8")
-        self._assert_mutations_rejected(
+        assert_mutations_rejected(
+            self,
             text,
             (
                 ("missing-ty-command", "ty check", "mypy ."),
@@ -4636,11 +3171,14 @@ class TyTypecheckDocsNegativeTests(SimpleTestCase):
                 ),
             ),
             _agents_doc_errors,
+            "docs guard missed mutation",
+            replace_all=True,
         )
 
     def test_readme_ty_guards(self):
         text = README.read_text(encoding="utf-8")
-        self._assert_mutations_rejected(
+        assert_mutations_rejected(
+            self,
             text,
             (
                 ("missing-ty-command", "ty check", "mypy ."),
@@ -4653,6 +3191,8 @@ class TyTypecheckDocsNegativeTests(SimpleTestCase):
                 ),
             ),
             _readme_doc_errors,
+            "docs guard missed mutation",
+            replace_all=True,
         )
 
     def test_readme_missing_trailing_newline_is_rejected(self):
@@ -4664,7 +3204,8 @@ class TyTypecheckDocsNegativeTests(SimpleTestCase):
 
     def test_ops_playbook_ty_guards(self):
         text = OPS_PLAYBOOK.read_text(encoding="utf-8")
-        self._assert_mutations_rejected(
+        assert_mutations_rejected(
+            self,
             text,
             (
                 ("missing-typecheck-order", "Typecheck (ty), ", ""),
@@ -4676,6 +3217,8 @@ class TyTypecheckDocsNegativeTests(SimpleTestCase):
                 ("missing-parallelism", "parallel jobs", "serial jobs"),
             ),
             _ops_playbook_doc_errors,
+            "docs guard missed mutation",
+            replace_all=True,
         )
 
 
@@ -4750,18 +3293,16 @@ class RuffLintGateNegativeTests(SimpleTestCase):
                 "line-length =",
             ),
         )
-        for label, old, new in mutations:
-            with self.subTest(mutation=label):
-                self.assertIn(old, text)
-                mutated = text.replace(old, new, 1)
-                self.assertNotEqual(mutated, text)
-                self.assertTrue(
-                    _ruff_config_errors(mutated),
-                    f"ruff contract guard missed mutation: {label}",
-                )
+        assert_mutations_rejected(
+            self,
+            text,
+            mutations,
+            _ruff_config_errors,
+            "ruff contract guard missed mutation",
+        )
 
     def test_flake8_step_reintroduction_is_rejected(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
         mutated = text.replace(
             "run: uv run --locked ruff check .",
             "run: flake8 .",
@@ -4771,7 +3312,7 @@ class RuffLintGateNegativeTests(SimpleTestCase):
         self.assertTrue(_lint_job_errors(mutated))
 
     def test_flake8_step_added_alongside_ruff_is_rejected(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
         mutated = text.replace(
             "run: uv run --locked ruff check .",
             "run: uv run --locked ruff check .\n"
@@ -4783,7 +3324,7 @@ class RuffLintGateNegativeTests(SimpleTestCase):
         self.assertTrue(_lint_job_errors(mutated))
 
     def test_nonblocking_ruff_step_is_rejected(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
         for suffix in (" || true", " || exit 0"):
             with self.subTest(suffix=suffix):
                 mutated = text.replace(
@@ -4795,7 +3336,7 @@ class RuffLintGateNegativeTests(SimpleTestCase):
                 self.assertTrue(_lint_job_errors(mutated))
 
     def test_continue_on_error_ruff_step_is_rejected(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
         mutated = text.replace(
             "        run: uv run --locked ruff check .",
             "        continue-on-error: true\n"
@@ -4805,11 +3346,16 @@ class RuffLintGateNegativeTests(SimpleTestCase):
         self.assertNotEqual(mutated, text)
         self.assertTrue(_lint_job_errors(mutated))
 
-    def test_cfn_lint_removal_is_rejected(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+    def test_cfn_lint_reintroduction_is_rejected(self):
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
         mutated = text.replace(
-            "run: uv run --locked cfn-lint template.yaml edge-template.yaml",
-            "run: echo skipped",
+            "      - name: Lint (ruff)\n"
+            "        run: uv run --locked ruff check .\n",
+            "      - name: Lint (ruff)\n"
+            "        run: uv run --locked ruff check .\n"
+            "      - name: Lint templates (cfn-lint)\n"
+            "        run: uv run --locked cfn-lint template.yaml "
+            "edge-template.yaml\n",
             1,
         )
         self.assertNotEqual(mutated, text)
@@ -4829,15 +3375,13 @@ class RuffLintGateNegativeTests(SimpleTestCase):
                 "- Python 3.11/3.12 in CI",
             ),
         )
-        for label, old, new in mutations:
-            with self.subTest(mutation=label):
-                self.assertIn(old, text)
-                mutated = text.replace(old, new, 1)
-                self.assertNotEqual(mutated, text)
-                self.assertTrue(
-                    _agents_doc_errors(mutated),
-                    f"docs guard missed mutation: {label}",
-                )
+        assert_mutations_rejected(
+            self,
+            text,
+            mutations,
+            _agents_doc_errors,
+            "docs guard missed mutation",
+        )
         ci_line = next(
             line for line in text.splitlines() if "CI order" in line
         )
@@ -4870,7 +3414,7 @@ class PreCommitHooksGuardTests(SimpleTestCase):
         self.assertEqual(_precommit_config_errors(text), [])
 
     def test_ci_workflow_does_not_run_or_validate_precommit(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
         self.assertEqual(_precommit_workflow_errors(text), [])
 
     def test_docs_document_precommit_commands_and_local_only_role(self):
@@ -4973,18 +3517,16 @@ class PreCommitHooksNegativeTests(SimpleTestCase):
                 "- id: not-ty-check",
             ),
         )
-        for label, old, new in mutations:
-            with self.subTest(mutation=label):
-                self.assertIn(old, text)
-                mutated = text.replace(old, new, 1)
-                self.assertNotEqual(mutated, text)
-                self.assertTrue(
-                    _precommit_config_errors(mutated),
-                    f"pre-commit config guard missed mutation: {label}",
-                )
+        assert_mutations_rejected(
+            self,
+            text,
+            mutations,
+            _precommit_config_errors,
+            "pre-commit config guard missed mutation",
+        )
 
     def test_workflow_precommit_reference_is_rejected(self):
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
         mutated = text.replace(
             "run: uv run --locked ruff check .",
             "run: pre-commit run --all-files\n"
@@ -5013,12 +3555,11 @@ class PreCommitHooksNegativeTests(SimpleTestCase):
         )
         for doc in (AGENTS_DOC, README, OPS_PLAYBOOK):
             text = doc.read_text(encoding="utf-8")
-            for label, old, new in mutations:
-                with self.subTest(doc=doc.name, mutation=label):
-                    self.assertIn(old, text)
-                    mutated = text.replace(old, new)
-                    self.assertNotEqual(mutated, text)
-                    self.assertTrue(
-                        _precommit_doc_errors(mutated),
-                        f"{doc.name} docs guard missed mutation: {label}",
-                    )
+            assert_mutations_rejected(
+                self,
+                text,
+                mutations,
+                _precommit_doc_errors,
+                f"{doc.name} docs guard missed mutation",
+                replace_all=True,
+            )

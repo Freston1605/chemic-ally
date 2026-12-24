@@ -13,8 +13,8 @@ What is asserted:
 * the throttle CLASS (``ScopedRateThrottle``) and the per-scope RATES;
 * the SCOPE each view carries -- and the scope it must NOT carry;
 * the CACHE BACKEND (the shared, database-backed one, so the counters are
-  shared across Lambda containers instead of multiplied by the number of
-  warm containers);
+  shared across worker processes instead of multiplied by the number
+  of per-process caches);
 * ``NUM_PROXIES = 1``, without which every visitor behind the edge would
   collapse into a single throttle bucket.
 
@@ -138,7 +138,7 @@ def test_cache_backend_is_the_shared_database_cache():
     """The throttle counters live in the shared database cache.
 
     A per-process cache (LocMemCache) would make the effective limit equal
-    to the configured rate TIMES the number of warm Lambda containers, which
+    to the configured rate TIMES the number of worker processes, which
     defeats the point of the backstop. The table is also bounded
     (``MAX_ENTRIES``) so distinct client identities cannot grow it without
     limit.
@@ -147,7 +147,7 @@ def test_cache_backend_is_the_shared_database_cache():
 
     assert cache['BACKEND'] == 'django.core.cache.backends.db.DatabaseCache', (
         'the cache backend changed; the throttle state must be shared across '
-        'Lambda containers, got %r' % (cache['BACKEND'],)
+        'workers, got %r' % (cache['BACKEND'],)
     )
     assert cache['LOCATION'] == 'django_cache'
     assert cache['OPTIONS']['MAX_ENTRIES'] > 0
@@ -157,8 +157,8 @@ def test_num_proxies_is_one():
     """Exactly one proxy hop sits in front of the app.
 
     DRF's ``get_ident`` walks ``X-Forwarded-For`` ``NUM_PROXIES`` hops back
-    to find the client address. Behind CloudFront + a Lambda function URL the
-    peer address is the edge, not the client, so a wrong value collapses
+    to find the client address. Behind a reverse proxy the peer address is the
+    proxy edge, not the client, so a wrong value collapses
     every visitor into a single throttle bucket (one visitor's traffic
     throttling everyone else) -- or, with too many hops, lets one client
     rotate through many identities.

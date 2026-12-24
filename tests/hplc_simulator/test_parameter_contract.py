@@ -352,7 +352,10 @@ class TestContractChemistry(SimpleTestCase):
         ) == []
 
     def test_availability_helper_rejects_missing_or_malformed_columns(self):
-        for available_columns in [None, 'C18', {'C18': True}, 123, []]:
+        malformed_columns: list[Any] = [
+            None, 'C18', {'C18': True}, 123, [],
+        ]
+        for available_columns in malformed_columns:
             with self.subTest(available_columns=available_columns):
                 issues = contract.validate_column_availability(
                     'C18', available_columns=available_columns

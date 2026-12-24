@@ -2,19 +2,19 @@
 
 ## Project
 
-Django 5.2 web app providing chemistry calculators (molecular weight, reaction balancing, dilution, equilibria) and an HPLC chromatography simulator. Deployed on AWS Lambda (container image, Python 3.14) behind CloudFront. Domain: chemic-ally.xyz.
+Django 5.2 web app providing chemistry calculators (molecular weight, reaction balancing, dilution, equilibria) and an HPLC chromatography simulator. Packaged as one portable container with a provider-neutral environment contract; production uses PostgreSQL via `DATABASE_URL` and serves static files through WhiteNoise. Domain: chemic-ally.xyz.
 
 ## Commands
 
 ```bash
 # Setup (uv sync creates and manages .venv from pyproject.toml + uv.lock)
 uv sync
-cp .env.example .env          # set SECRET_KEY at minimum
+cp .env.example .env          # set SECRET_KEY at minimum; container runs also need DATABASE_URL
 
-# Migrate and seed HPLC simulator data
-uv run python manage.py migrate      # creates HPLC simulator tables + Django framework tables
-uv run python manage.py createcachetable  # creates the Django cache table (M006/S02: the DB-backed cache the DRF throttles use)
-uv run python manage.py seed_hplc_data   # required after first migrate or new migrations
+# Migrate, create the DB-backed cache table, and seed HPLC simulator data
+uv run python manage.py migrate            # creates HPLC simulator tables + Django framework tables
+uv run python manage.py createcachetable    # creates the Django cache table used by the DRF throttles
+uv run python manage.py seed_hplc_data     # required once after first migrate or new migrations
 
 # Dev server (defaults to config.settings.development)
 uv run python manage.py runserver
@@ -31,22 +31,46 @@ uv run pre-commit run --all-files
 
 # Tests (pytest runs in CI; the Django runner is local-only)
 uv run pytest -v                      # preferred, covers chemistry_calculators + hplc_simulator
-uv run python manage.py test chemistry_calculators   # local-only Django runner, chemistry_calculators only (no HPLC tests)
+uv run python manage.py test chemistry_calculators   # local-only Django runner, chemistry_calculators only
 
-# CI order: parallel lint (ruff + cfn-lint) / test (deploy checks, missing-migration check, pytest) / typecheck (ty) / security scan → Docker build → SAM deploy
+# Portable container / Docker Compose (manual; needs SECRET_KEY and a reachable PostgreSQL DATABASE_URL)
+docker build -t chemically .
+docker compose up --build -d
+docker compose exec web python manage.py seed_hplc_data   # once after the first start
+docker compose logs -f web
+docker compose down
+
+# Manual live probe against any deployment URL (not wired into CI)
+CHEMICALLY_PROBE_BASE_URL=https://example.com uv run python scripts/live_probe.py
+
+# CI order: parallel lint (ruff) / typecheck (ty) / test (deploy checks, missing-migration check, pytest) / security scan; checks-only, no build/deploy
 ```
 
 Pre-commit hooks are a local-only developer convenience: `.pre-commit-config.yaml` defines commit-stage `language: system` hooks that run `ruff check --fix` on staged files and whole-project `ty check` using the pinned tools in your development environment. CI runs the direct pinned `ruff check .` and `ty check` commands and does not execute or validate the hooks.
 
 ## Settings
 
-- `config/settings/base.py` — shared config. Loads `.env` via `python-dotenv`. Adds `rest_framework` and `hplc_simulator` to INSTALLED_APPS.
-- `config/settings/development.py` — SQLite, DEBUG=True, local file storage.
-- `config/settings/production.py` — PostgreSQL (RDS env vars), S3 storage, strict HTTPS, `CONN_MAX_AGE=0` (Lambda-compatible). **Raises `ImproperlyConfigured** if required env vars are missing. Uses `ALLOWED_HOSTS` from env var.
-- `config/asgi.py` — ASGI application with Mangum handler for Lambda (`handler = Mangum(application)`).
-- `manage.py` defaults to `config.settings.development`.
-- `pytest.ini` also uses `config.settings.development`.
-- Lambda sets `DJANGO_SETTINGS_MODULE=config.settings.production`.
+- `config/settings/base.py` — shared config. Loads the project-root `.env` via `python-dotenv` (override disabled; `DOTENV_PATH` can redirect or disable it) and requires `SECRET_KEY` (raises `ImproperlyConfigured` when missing). Adds `rest_framework` and `hplc_simulator` to `INSTALLED_APPS`; configures the database-backed cache (`DatabaseCache`, table created by `createcachetable`) and DRF scoped throttle defaults.
+- `config/settings/development.py` — SQLite, `DEBUG=True`, local staticfiles storage; seeds an obviously fake local `SECRET_KEY` when none is supplied.
+- `config/settings/production.py` — provider-neutral production contract: requires `SECRET_KEY` and `DATABASE_URL` and fails fast with `ImproperlyConfigured` when either is missing or blank; parses PostgreSQL from `DATABASE_URL` with `dj-database-url` and `CONN_MAX_AGE=0`; keeps `DEBUG=False` hardcoded; configures WhiteNoise middleware after `SecurityMiddleware` with `CompressedManifestStaticFilesStorage` and `STATIC_ROOT`; environment-configurable `ALLOWED_HOSTS` (default `.chemic-ally.xyz` plus base loopback hosts), `CSRF_TRUSTED_ORIGINS` (default apex/www HTTPS origins), `THROTTLE_RATE_SIMULATE`, and `THROTTLE_RATE_SCORES`; keeps HTTPS redirect, HSTS, secure cookies, proxy scheme header (`HTTP_X_FORWARDED_PROTO`), and signed-cookie sessions.
+- `config/settings/ci.py` — CI-only settings: seeds placeholder `SECRET_KEY`/`DATABASE_URL` before importing production and swaps the database to Django's `dummy` backend so `check --deploy --fail-level WARNING` and `makemigrations --check --dry-run` run without a database. Never deployed.
+- `config/settings/testing.py` — pytest-only settings escape hatch; never deployed.
+- Container runtime — `Dockerfile` sets `ENV DJANGO_SETTINGS_MODULE=config.settings.production` (and `compose.yaml` sets it explicitly), so the image defaults to production settings; provide the required/optional variables above in the host environment or Compose `.env`. `manage.py` and `config/wsgi.py` default to `config.settings.development`; `config/asgi.py` defaults to `config.settings.production` (plain ASGI, no serverless handler); `pytest.ini` also uses development settings with a test `SECRET_KEY`.
+
+## Environment Variables
+
+- Required by production: `SECRET_KEY`, `DATABASE_URL` (PostgreSQL connection URL; a reachable database is required for migrations, cache table, seed data, sessions-backed HPLC APIs, and Run recording).
+- Optional deployment knobs: `ALLOWED_HOSTS` (space-separated), `CSRF_TRUSTED_ORIGINS` (space/comma-separated), `PORT` (container gunicorn bind port on `0.0.0.0`, default `8000`), `THROTTLE_RATE_SIMULATE` (default `60/min`), `THROTTLE_RATE_SCORES` (default `30/min`).
+- `.env.example` documents the generic template values; `DEBUG` is not an environment variable (settings modules hardcode production `False` and development `True`). Local development uses SQLite by default through `config.settings.development`, while the container requires PostgreSQL.
+
+## Container and Environment Contract
+
+- `Dockerfile` is a standard OCI image on `python:3.14-slim` with a pinned multi-stage uv source. It copies `pyproject.toml`/`uv.lock` first for caching, installs the locked production extra (`uv sync --locked --no-dev --extra production`), copies the app, runs build-time `collectstatic --noinput` under production settings with build-only placeholder env values, and sets `ENV DJANGO_SETTINGS_MODULE=config.settings.production` so the runtime defaults to production settings.
+- `entrypoint.sh` runs `python manage.py migrate --noinput` then `python manage.py createcachetable`, then `exec gunicorn config.wsgi:application --bind 0.0.0.0:${PORT:-8000}`. A failed migration or cache-table step stops before gunicorn starts. `seed_hplc_data` is always a manual one-time command, never automatic.
+- `compose.yaml` builds the local image from the repository root, loads `.env`, passes `PORT`, and publishes the matching port. It assumes a reachable PostgreSQL database and a single container instance; multi-replica migration races are a known caveat for future scaling.
+- WhiteNoise serves compressed manifest static assets from the application image; no external static host or sidecar web server is required. Local development keeps the normal staticfiles behavior.
+- Active docs: `README.md` is the developer/operator guide, `OPS_PLAYBOOK.md` is the operations runbook. Use `scripts/live_probe.py` (stdlib-only, `CHEMICALLY_PROBE_BASE_URL` override) manually against a seeded deployment; it is not part of CI. The probe reports HTTP 201 (Run recorded; API response status "score recorded") versus the signed-cookie HTTP 400 `session_key` shape as "Result token accepted; Run not persisted under signed-cookie sessions".
+- The following follow-ups are deferred (not implemented here): hosting selection and deployment adapters/workflow, TLS/reverse-proxy choices and DNS cutover, deployment secrets layout, managed PostgreSQL/database provider setup and data migration, live AWS resource teardown, and backups/monitoring/alerting/multi-replica migration orchestration.
 
 ## Architecture
 
@@ -65,19 +89,22 @@ apps/
     management/commands/      # seed_hplc_data
     SCIENTIFIC_LOGIC.md       # Physical constraints — DO NOT violate
     tests/
-  chemically/                   # Non-app package on sys.path
-    context_processors.py       # Injects previous_substances into templates
+  chemically/                 # Non-app package on sys.path
+    context_processors.py     # Injects previous_substances into templates
 config/                       # Django project config
-  settings/                   # base.py, development.py, production.py
-  storage_backends.py         # StaticStorage (public) + MediaStorage (signed URLs)
+  settings/                   # base.py, development.py, production.py, ci.py, testing.py
   urls.py                     # Includes chemistry_calculators (root) + hplc_simulator (/hplc/)
-tests/
-  chemistry_calculators/      # chemistry_calculators tests
-  hplc_simulator/             # hplc_simulator tests (engine, models, validation)
+Dockerfile                    # Portable multi-stage container image
+compose.yaml                  # Single-service local Docker Compose definition
+entrypoint.sh                 # Startup migrate + createcachetable + gunicorn exec
+scripts/live_probe.py         # Manual stdlib-only live smoke probe
+static/                       # Static source assets collected into staticfiles/ by build-time collectstatic
+templates/                    # Project-level templates
+tests/                        # chemistry_calculators, hplc_simulator, and contract guard tests
 ```
 
 - `base.py` adds `apps/` and `chemically/` to `sys.path` so imports work as `chemistry_calculators` and `hplc_simulator`.
-- **HPLC simulator is the first app with real database models.** `uv run python manage.py migrate` is no longer a no-op — it creates Analyte, Level, UserScore, LevelProgress tables.
+- **HPLC simulator is the first app with real database models.** `migrate` creates Analyte, Level, UserScore, LevelProgress tables; `createcachetable` creates the database cache table used by DRF scoped throttles.
 - DRF is used for the HPLC simulator API (`/hplc/api/*`). Webapp remains server-rendered.
 - No Celery, no Redis. App is server-rendered Django with Bootstrap 5.3.
 
@@ -88,30 +115,22 @@ tests/
 | ChemPy  | Chemical formula parsing, reaction balancing, equilibria (EqSystem) |
 | Pint    | Unit-safe arithmetic (concentration/volume) |
 | MathJax 3 | Browser-side LaTeX rendering |
-| django-storages + boto3 | S3 static/media in production |
+| WhiteNoise | Compressed manifest static file serving from the app/container |
 | DRF (djangorestframework) | HPLC simulator API endpoints |
 | numpy + scipy | HPLC simulation engine (chromatogram generation) |
-
-## Deploy (AWS Lambda + CloudFront)
-
-- **Compute:** Lambda (container image, 1024MB, 30s timeout, Python 3.14) via Mangum ASGI adapter. Region: us-east-2.
-- **Deploy branch:** `main`
-- **CI/CD pipeline** (`.github/workflows/deploy.yml`): push to `main` → parallel lint (ruff + cfn-lint) / test (deploy checks, missing-migration check, pytest) / typecheck (ty) / security scan (pip-audit, safety) → Docker build/push to ECR → SAM deploy
-- Manual fallback: `docker build && docker push && sam deploy` (see OPS_PLAYBOOK.md)
-- **Infrastructure:** managed via SAM (`template.yaml`): Lambda + Function URL + CloudFront + ACM + Route 53
-- Production requires RDS env vars (`RDS_DB_NAME`, `RDS_HOSTNAME`, etc.) set as Lambda environment variables
-- S3 access: Lambda execution role grants S3 access to the `chemically-env` bucket
-- **OPS_PLAYBOOK.md** at repo root has full infrastructure runbook: AWS resource inventory, secrets matrix, disaster recovery, rollback procedures, security hardening priorities
+| dj-database-url + psycopg2-binary | Generic PostgreSQL `DATABASE_URL` configuration (production extra) |
+| gunicorn | Production WSGI server (production extra) |
 
 ## Conventions
 
-- uv: dependencies are declared in `pyproject.toml` (base project dependencies, `lambda`/`production` extras, and the `dev` group) and pinned in the committed universal `uv.lock`. Run commands through `uv run ...`; `uv sync` creates and manages `.venv`.
+- uv: dependencies are declared in `pyproject.toml` (base project dependencies, the `production` extra, and the `dev` group) and pinned in the committed universal `uv.lock`. Run commands through `uv run ...`; `uv sync` creates and manages `.venv`.
 - Ruff: config in `pyproject.toml`, targets Python 3.14, max line length 88, selects E/W/F, ignores E203/W503 (Black-compatible)
 - ty: config in `pyproject.toml`, targets Python 3.14, checks apps/chemically/config/scripts/tests/manage.py with the same exclusions as ruff; errors block, warnings remain visible but non-blocking
 - pre-commit: root `.pre-commit-config.yaml` holds local `language: system` commit-stage hooks (`ruff check --fix` on staged files, whole-project `ty check` with `pass_filenames: false`); local-only convenience, not run by CI
 - Python 3.14 in CI
+- CI is checks-only: `.github/workflows/ci.yml` runs parallel lint (ruff), typecheck (ty), test (deploy checks under `config.settings.ci`, missing-migration check, pytest with a 90% scoped coverage floor), and security-scan (ephemeral lock export, blocking pinned pip-audit, advisory safety). It never builds/pushes images, deploys, runs the live probe, or uses cloud credentials.
 - Tests use `pytest-django` with Django `TestCase` classes (not pytest-style functions)
-- Session stores substance history and calculator form state
+- Session stores substance history and calculator form state; production uses signed-cookie sessions and database-backed DRF throttle state.
 - Templates live in `templates/chemistry_calculators/` and `templates/hplc_simulator/` (project-level `TEMPLATES.DIRS`)
 - HPLC simulator has a `SCIENTIFIC_LOGIC.md` documenting physical invariants — any changes to the simulation engine must respect these constraints
 

@@ -1,16 +1,29 @@
 """Shared constants and ordering guards for pinned-uv workflow tests.
 
-Ticket #105 review: the CI-gate and edge-canary observation guards must
-agree on the canonical pinned uv environment, so the constants and the
-workflow step-matching logic live here instead of being duplicated.
+Ticket #105 review: the CI-gate and workflow guards must agree on the
+canonical pinned uv environment, so the constants and the workflow
+step-matching logic live here instead of being duplicated. Ticket #119
+retargeted the helper at the checks-only CI workflow, whose jobs all use
+the locked dev sync.
 """
 
 import re
 from pathlib import Path
 
 UV_VERSION = "0.14.0"
-SETUP_UV_ACTION = "astral-sh/setup-uv@v10"
-DEPLOY_SYNC_COMMAND = "uv sync --locked --no-dev"
+
+
+def canonical_workflow_uv_version(workflow_text):
+    """Return the exact UV_VERSION pinned in ci.yml, or None."""
+    match = re.search(
+        r'(?m)^  UV_VERSION:[ \t]*["\']([^"\']+)["\'][ \t]*$',
+        workflow_text,
+    )
+    return match.group(1) if match else None
+
+
+SETUP_UV_ACTION = "astral-sh/setup-uv@v10.4.2"
+LOCKED_SYNC_COMMAND = "uv sync --locked"
 PIP_INSTALL_RE = re.compile(
     r"(?i)\bpip3?[ \t]+install\b|\bpython3?[ \t]+-m[ \t]+pip\b"
 )
@@ -56,7 +69,7 @@ def pinned_uv_step_indices(steps):
             indices["setup-uv"] = index
         if (
             isinstance(run, str)
-            and run.strip() == DEPLOY_SYNC_COMMAND
+            and run.strip() == LOCKED_SYNC_COMMAND
             and indices["sync"] is None
         ):
             indices["sync"] = index

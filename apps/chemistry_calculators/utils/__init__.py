@@ -16,10 +16,9 @@ _SESSION_DB_ERRORS = (OperationalError, InterfaceError)
 def add_previous_substances(request: HttpRequest, substances: Iterable[str]) -> None:
     """Persist a list of substance formulas to the session.
 
-    Under D006 production runs without a database. A database-backed session
-    store can raise a connection-level error when the session is read or
-    written, and that write may happen outside the calling view's
-    ``try``/``except`` (e.g. in ``SessionMiddleware.process_response``).
+    A database-backed session store can raise a connection-level error when the
+    session is read or written, and that write may happen outside the calling
+    view's ``try``/``except`` (e.g. in ``SessionMiddleware.process_response``).
     Remembering history is a convenience, not part of the calculation, so a
     store that cannot be reached is logged and swallowed rather than allowed
     to fail the request.
