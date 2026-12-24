@@ -66,7 +66,7 @@ Pre-commit hooks are a local-only developer convenience: `.pre-commit-config.yam
 ## Container and Environment Contract
 
 - `Dockerfile` is a standard OCI image on `python:3.14-slim` with a pinned multi-stage uv source. It copies `pyproject.toml`/`uv.lock` first for caching, installs the locked production extra (`uv sync --locked --no-dev --extra production`), copies the app, runs build-time `collectstatic --noinput` under production settings with build-only placeholder env values, and sets `ENV DJANGO_SETTINGS_MODULE=config.settings.production` so the runtime defaults to production settings.
-- `entrypoint.sh` runs `python manage.py migrate --noinput` then `python manage.py createcachetable`, then either `exec`s gunicorn on `0.0.0.0:${PORT:-8000}` (no arguments) or bootstraps first and `exec`s the explicit command argument (for one-off container commands). A failed migration or cache-table step stops before either process starts. `seed_hplc_data` is always a manual one-time command, never automatic.
+- `entrypoint.sh` runs `python manage.py migrate --noinput` then `python manage.py createcachetable`, then `exec gunicorn config.wsgi:application --bind 0.0.0.0:${PORT:-8000}`. A failed migration or cache-table step stops before gunicorn starts. `seed_hplc_data` is always a manual one-time command, never automatic.
 - `compose.yaml` builds the local image from the repository root, loads `.env`, passes `PORT`, and publishes the matching port. It assumes a reachable PostgreSQL database and a single container instance; multi-replica migration races are a known caveat for future scaling.
 - WhiteNoise serves compressed manifest static assets from the application image; no external static host or sidecar web server is required. Local development keeps the normal staticfiles behavior.
 - Active docs: `README.md` is the developer/operator guide, `OPS_PLAYBOOK.md` is the operations runbook. Use `scripts/live_probe.py` (stdlib-only, `CHEMICALLY_PROBE_BASE_URL` override) manually against a seeded deployment; it is not part of CI. The probe reports HTTP 201 "Run recorded" versus the signed-cookie HTTP 400 `session_key` shape as "Result token accepted; Run not persisted under signed-cookie sessions".
@@ -98,7 +98,7 @@ Dockerfile                    # Portable multi-stage container image
 compose.yaml                  # Single-service local Docker Compose definition
 entrypoint.sh                 # Startup migrate + createcachetable + gunicorn exec
 scripts/live_probe.py         # Manual stdlib-only live smoke probe
-static/                       # Static assets collected into the image by build-time collectstatic
+static/                       # Static source assets collected into staticfiles/ by build-time collectstatic
 templates/                    # Project-level templates
 tests/                        # chemistry_calculators, hplc_simulator, and contract guard tests
 ```

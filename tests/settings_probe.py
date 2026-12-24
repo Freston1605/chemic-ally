@@ -7,13 +7,16 @@ a false pass. The environment scrubbing and subprocess invocation live here so
 ``test_production_throttle_rates`` agree on one hermetic contract.
 """
 
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+PRODUCTION_SETTINGS_PATH = REPO_ROOT / "config" / "settings" / "production.py"
 
 # Deliberately long and obviously fake: production's security.W009 heuristic
 # needs >=50 characters with >=5 unique characters, and probes must prove a
@@ -99,3 +102,18 @@ def booted_settings(snippet, settings_module, extra_env=None):
             + (result.stderr or "")
         )
     return json.loads(result.stdout)
+
+
+def load_production_settings_module(
+    module_name="config.settings.production_under_test", env=None
+):
+    """Execute production.py in-process under a hermetic env for static tests."""
+    with patch.dict(os.environ, env or DUMMY_PRODUCTION_ENV):
+        spec = importlib.util.spec_from_file_location(
+            module_name, PRODUCTION_SETTINGS_PATH
+        )
+        assert spec is not None
+        assert spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return module

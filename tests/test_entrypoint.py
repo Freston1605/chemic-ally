@@ -21,7 +21,7 @@ def _write_executable(path, text):
 class EntrypointTests(SimpleTestCase):
     """Entrypoint migrates, creates the cache table, then execs gunicorn."""
 
-    def _run_entrypoint(self, extra_env=None, fail_command=None, args=()):
+    def _run_entrypoint(self, extra_env=None, fail_command=None):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             bin_dir = tmp_path / "bin"
@@ -52,7 +52,7 @@ class EntrypointTests(SimpleTestCase):
             if extra_env:
                 env.update(extra_env)
             result = subprocess.run(
-                [str(ENTRYPOINT), *args],
+                [str(ENTRYPOINT)],
                 cwd=REPO_ROOT,
                 env=env,
                 capture_output=True,
@@ -82,20 +82,6 @@ class EntrypointTests(SimpleTestCase):
                 "python manage.py migrate --noinput",
                 "python manage.py createcachetable",
                 "gunicorn config.wsgi:application --bind 0.0.0.0:8000",
-            ],
-        )
-
-    def test_explicit_command_runs_after_default_bootstrap(self):
-        result, log = self._run_entrypoint(
-            args=("python", "manage.py", "seed_hplc_data")
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(
-            log,
-            [
-                "python manage.py migrate --noinput",
-                "python manage.py createcachetable",
-                "python manage.py seed_hplc_data",
             ],
         )
 

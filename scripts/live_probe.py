@@ -40,6 +40,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from typing import Any, NamedTuple
 
 BASE_URL = os.environ.get(
     "CHEMICALLY_PROBE_BASE_URL", "https://chemic-ally.xyz"
@@ -144,7 +145,11 @@ def _run(label, fn, validate):
     except Exception as exc:  # noqa: BLE001 - probe reports, never raises
         print("FAIL: {} (transport error: {!r})".format(label, exc))
         return False
-    ok, detail = validate(status, body)
+    verdict = validate(status, body)
+    if isinstance(verdict, LevelsValidation):
+        ok, detail = verdict.ok, verdict.detail
+    else:
+        ok, detail = verdict
     print("{}: {} ({})".format("PASS" if ok else "FAIL", label, detail))
     return ok
 
@@ -196,8 +201,16 @@ def _json_or_none(text):
         return None
 
 
-def _validate_levels_response(status, body):
-    """Validate a levels response, returning (ok, detail)."""
+class LevelsValidation(NamedTuple):
+    """Validated levels response outcome and usable level mappings."""
+
+    ok: bool
+    detail: str
+    usable_levels: list[dict[str, Any]]
+
+
+def _validate_levels_response(status, body) -> LevelsValidation:
+    """Validate a levels response and carry usable level mappings."""
     problems = []
     if status != 200:
         problems.append("status={} (want 200)".format(status))
@@ -221,7 +234,7 @@ def _validate_levels_response(status, body):
         detail += ", usable level id={}".format(usable_levels[0]["id"])
     if problems:
         detail += "; " + "; ".join(problems)
-    return not problems, detail
+    return LevelsValidation(not problems, detail, usable_levels)
 
 
 def _validate_balanced(status, body):
@@ -400,25 +413,14 @@ def _live_result_token_tamper_check():
         levels_status, levels_body = _request(
             "/hplc/api/levels/", origin=ORIGIN
         )
-        levels_ok, levels_detail = _validate_levels_response(
-            levels_status, levels_body
-        )
-        if not levels_ok:
+        levels = _validate_levels_response(levels_status, levels_body)
+        if not levels.ok:
             print(
                 "FAIL: live Result token tamper check (levels endpoint "
-                "returned {})".format(levels_detail)
+                "returned {})".format(levels.detail)
             )
             return False
-        usable_levels = _usable_levels(_json_or_none(levels_body))
-        if not usable_levels:
-            print(
-                "FAIL: live Result token tamper check (levels endpoint "
-                "returned status={} with no usable active level id)".format(
-                    levels_status
-                )
-            )
-            return False
-        level_id = usable_levels[0]["id"]
+        level_id = levels.usable_levels[0]["id"]
 
         # 2. Mint a real token from the live simulate endpoint, using the
         #    browser client's payload shape and the shared-jar CSRF harvest.

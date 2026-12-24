@@ -11,8 +11,8 @@ runtime:
   scores endpoint);
 * two different client identities really get their own budget;
 * the counters really live in the shared database cache, not in process memory
-  (the per-container pitfall that would multiply the effective limit by the
-  number of warm Lambda containers).
+  (the per-process pitfall that would multiply the effective limit by the
+  number of worker processes).
 
 The requests use an empty body on purpose: DRF checks the throttle in
 ``initial()``, before the handler, so an invalid payload still consumes a

@@ -21,15 +21,11 @@ from tests.portable_guard_shared import (
     PORTABLE_BASE_IMAGE,
     UV_SOURCE_IMAGE_REPO,
 )
-from tests.uv_guard_shared import PIP_INSTALL_RE, UV_VERSION
-
-def _canonical_workflow_uv_version(workflow_text):
-    """Return the exact UV_VERSION pinned in ci.yml, or None."""
-    match = re.search(
-        r'(?m)^  UV_VERSION:[ \t]*["\']([^"\']+)["\'][ \t]*$',
-        workflow_text,
-    )
-    return match.group(1) if match else None
+from tests.uv_guard_shared import (
+    PIP_INSTALL_RE,
+    UV_VERSION,
+    canonical_workflow_uv_version as _canonical_workflow_uv_version,
+)
 
 
 def _docker_instructions(dockerfile_text):
@@ -54,20 +50,9 @@ def _docker_instructions(dockerfile_text):
     return instructions
 
 
-def _dockerfile_errors(dockerfile_text, workflow_text):
-    """Return violations of the #121 portable container contract."""
+def _dockerfile_stage_errors(dockerfile_text, instructions, canonical_uv):
+    """Validate Dockerfile base stages, uv pinning, and tag hygiene."""
     errors = []
-    canonical_uv = _canonical_workflow_uv_version(workflow_text)
-    if canonical_uv is None:
-        errors.append(
-            "ci.yml must pin the canonical UV_VERSION consumed by the "
-            "container's uv source check"
-        )
-
-    instructions = _docker_instructions(dockerfile_text)
-    if not instructions:
-        return errors + ["Dockerfile must define container instructions"]
-
     from_entries = []
     for position, line in enumerate(instructions):
         match = re.match(
@@ -79,7 +64,7 @@ def _dockerfile_errors(dockerfile_text, workflow_text):
                 (position, match.group(1), match.group(2))
             )
     if not from_entries:
-        return errors + ["Dockerfile must define a base image with FROM"]
+        return errors, None, [], None
 
     final_pos, final_image, _final_alias = from_entries[-1]
     if final_image != PORTABLE_BASE_IMAGE:
@@ -141,8 +126,12 @@ def _dockerfile_errors(dockerfile_text, workflow_text):
     if re.search(r"(?i):latest\b", dockerfile_text):
         errors.append("Dockerfile must not use a floating :latest tag")
 
-    final_lines = instructions[final_pos + 1:]
+    return errors, final_pos, instructions, uv_stage
 
+
+def _dockerfile_runtime_env_errors(final_lines, uv_stage):
+    """Validate runtime env, copied uv binary, PATH, and workdir rules."""
+    errors = []
     settings_env_lines = [
         line
         for line in final_lines
@@ -207,6 +196,12 @@ def _dockerfile_errors(dockerfile_text, workflow_text):
     ):
         errors.append("Dockerfile must keep WORKDIR /app")
 
+    return errors
+
+
+def _dockerfile_install_errors(final_lines):
+    """Validate locked dependency install, layer order, and collectstatic."""
+    errors = []
     metadata_requirements = ("pyproject.toml", "uv.lock")
     metadata_positions = {name: [] for name in metadata_requirements}
     app_copy_positions = []
@@ -369,6 +364,12 @@ def _dockerfile_errors(dockerfile_text, workflow_text):
                 "application static assets are present"
             )
 
+    return errors
+
+
+def _dockerfile_hygiene_errors(dockerfile_text, instructions, final_lines):
+    """Validate no secrets, pip/requirements, Lambda remnants, entrypoint."""
+    errors = []
     if any(
         re.match(
             r"(?i)^ENV[ \t]+(?:SECRET_KEY|DATABASE_URL)[ \t=]",
@@ -424,6 +425,37 @@ def _dockerfile_errors(dockerfile_text, workflow_text):
             "Dockerfile must not define a CMD; the entrypoint execs gunicorn "
             "using the runtime PORT"
         )
+    return errors
+
+
+
+
+def _dockerfile_errors(dockerfile_text, workflow_text):
+    """Return violations of the #121 portable container contract."""
+    errors = []
+    canonical_uv = _canonical_workflow_uv_version(workflow_text)
+    if canonical_uv is None:
+        errors.append(
+            "ci.yml must pin the canonical UV_VERSION consumed by the "
+            "container's uv source check"
+        )
+
+    instructions = _docker_instructions(dockerfile_text)
+    if not instructions:
+        return errors + ["Dockerfile must define container instructions"]
+
+    stage_errors, final_pos, _instructions, uv_stage = _dockerfile_stage_errors(
+        dockerfile_text, instructions, canonical_uv
+    )
+    errors.extend(stage_errors)
+    if final_pos is None:
+        return errors
+    final_lines = instructions[final_pos + 1:]
+    errors.extend(_dockerfile_runtime_env_errors(final_lines, uv_stage))
+    errors.extend(_dockerfile_install_errors(final_lines))
+    errors.extend(
+        _dockerfile_hygiene_errors(dockerfile_text, instructions, final_lines)
+    )
     return errors
 
 

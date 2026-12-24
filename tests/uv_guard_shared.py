@@ -11,6 +11,17 @@ import re
 from pathlib import Path
 
 UV_VERSION = "0.14.0"
+
+
+def canonical_workflow_uv_version(workflow_text):
+    """Return the exact UV_VERSION pinned in ci.yml, or None."""
+    match = re.search(
+        r'(?m)^  UV_VERSION:[ \t]*["\']([^"\']+)["\'][ \t]*$',
+        workflow_text,
+    )
+    return match.group(1) if match else None
+
+
 SETUP_UV_ACTION = "astral-sh/setup-uv@v10.4.2"
 LOCKED_SYNC_COMMAND = "uv sync --locked"
 PIP_INSTALL_RE = re.compile(

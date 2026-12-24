@@ -18,12 +18,11 @@ from tests.settings_probe import (
     DUMMY_DATABASE_URL,
     DUMMY_PRODUCTION_ENV,
     DUMMY_PRODUCTION_SECRET_KEY as DUMMY_SECRET_KEY,
+    PRODUCTION_SETTINGS_PATH,
     REPO_ROOT,
     booted_settings as _booted_settings,
     run_settings_probe,
 )
-
-PRODUCTION_SETTINGS_PATH = REPO_ROOT / "config" / "settings" / "production.py"
 
 SETTINGS_SNIPPET = """
 import json

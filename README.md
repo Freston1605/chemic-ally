@@ -64,7 +64,7 @@ chemic-ally/
 │   └── urls.py             # Root URL configuration
 ├── chemically/             # Additional project-level modules
 ├── templates/              # Project-level templates for calculators and HPLC simulator
-├── static/                 # Static assets (CSS, JS) collected at image build time
+├── static/                 # Static source assets (CSS, JS) collected into staticfiles/ at image build time
 ├── media/                  # Local media directory (no external upload storage required)
 ├── tests/                  # Test suite, including repository contract guards
 ├── manage.py               # Django management script
@@ -186,7 +186,7 @@ Local development uses SQLite via `config.settings.development`; the portable co
 The container contract is deliberately host-agnostic:
 
 - **Build:** `Dockerfile` uses `python:3.14-slim` with a pinned multi-stage uv binary, copies `pyproject.toml`/`uv.lock` before app source for layer caching, installs only the locked production extra with `uv sync --locked --no-dev --extra production`, then runs `collectstatic --noinput` under `config.settings.production` with build-only placeholder values.
-- **Startup:** `entrypoint.sh` runs `python manage.py migrate --noinput` and then `python manage.py createcachetable` idempotently before starting the app. If a bootstrap command fails, the container exits non-zero. With no arguments it `exec`s gunicorn on `0.0.0.0:${PORT:-8000}`; with an explicit command argument it `exec`s that command after the same bootstrap (so one-off container commands still get a migrated schema/cache table). `seed_hplc_data` is never automatic.
+- **Startup:** `entrypoint.sh` runs `python manage.py migrate --noinput` then `python manage.py createcachetable` idempotently before `exec gunicorn config.wsgi:application --bind 0.0.0.0:${PORT:-8000}`. If a bootstrap command fails, the container exits non-zero before gunicorn starts. `seed_hplc_data` is never automatic.
 - **Static assets:** WhiteNoise serves collected, compressed, manifest-versioned assets from the image; no CDN or sidecar web server is required.
 - **Scaling caveat:** startup migrations and cache-table creation assume a single container instance. Multi-replica migration races are a documented caveat for future scaling work.
 
@@ -198,10 +198,10 @@ docker build -t chemically .
 docker run --env-file .env -p 8000:8000 -e PORT=8000 chemically
 ```
 
-Then seed HPLC data once if this database has not been seeded:
+Then seed HPLC data once against this database from a running stack:
 
 ```bash
-docker run --rm --env-file .env chemically python manage.py seed_hplc_data
+docker compose exec web python manage.py seed_hplc_data
 ```
 
 ### Run with Docker Compose

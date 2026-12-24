@@ -24,7 +24,7 @@ ChemicAlly is one portable container built from the repository `Dockerfile` usin
 
 - `Dockerfile` copies `pyproject.toml` and `uv.lock` before application source, installs the locked production extra with `uv sync --locked --no-dev --extra production`, copies the app, runs build-time `collectstatic --noinput` under `config.settings.production` with build-only placeholder environment values, and sets `ENV DJANGO_SETTINGS_MODULE=config.settings.production` so entrypoint/gunicorn default to production settings without operator input.
 - Production static assets are served by WhiteNoise using compressed manifest storage from the application image. No external static host, CDN, or sidecar web server is required.
-- `entrypoint.sh` runs migrations (`migrate --noinput`) and then creates the database cache table (`createcachetable`) idempotently before starting the app. If a migration or cache-table step fails, the container exits non-zero before the app starts, so traffic is never served against an incompatible or cache-less schema. With no arguments it execs gunicorn bound to `0.0.0.0:${PORT:-8000}`; with an explicit command argument it bootstraps first and then execs that command (supporting one-off management commands via `docker run`).
+- `entrypoint.sh` runs migrations (`migrate --noinput`) and then creates the database cache table (`createcachetable`) idempotently before replacing itself with gunicorn bound to `0.0.0.0:${PORT:-8000}`. If a migration or cache-table step fails, the container exits non-zero before gunicorn starts, so traffic is never served against an incompatible or cache-less schema.
 - `seed_hplc_data` is a manual one-time command after the first deployment or new seed migrations. It never runs automatically on restart.
 - `compose.yaml` defines a single `web` service (build context `.`, env file `.env`, `PORT=${PORT:-8000}`, matching published port). It requires a reachable PostgreSQL `DATABASE_URL` and assumes a single container instance; multi-replica migration races are a documented caveat for future scaling work.
 - Production keeps `CONN_MAX_AGE=0` for scale-to-zero/free-tier safety, signed-cookie sessions for database-free calculators, and database-backed DRF scoped throttles (cache table created at startup).
@@ -103,10 +103,10 @@ docker build -t chemically .
 docker run --env-file .env -p 8000:8000 -e PORT=8000 chemically
 ```
 
-Seed HPLC data once against a fresh database:
+Seed HPLC data once against a fresh database from a running stack:
 
 ```bash
-docker run --rm --env-file .env chemically python manage.py seed_hplc_data
+docker compose exec web python manage.py seed_hplc_data
 ```
 
 ### Docker Compose

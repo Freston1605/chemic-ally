@@ -7,42 +7,30 @@ middleware stack, collects the real project assets into a temporary static
 root, and requests a versioned asset through the full Django handler.
 """
 
-import importlib.util
-import os
 import tempfile
 from pathlib import Path
 from typing import Any, cast
-from unittest.mock import patch
 
 from django.contrib.staticfiles import finders
 from django.contrib.staticfiles.storage import staticfiles_storage
 from django.core.management import call_command
 from django.test import Client, SimpleTestCase
 
-from tests.settings_probe import DUMMY_PRODUCTION_ENV
+from tests.settings_probe import (
+    REPO_ROOT,
+    load_production_settings_module,
+)
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-PRODUCTION_SETTINGS_PATH = PROJECT_ROOT / "config" / "settings" / "production.py"
-
-
-def _load_production_settings():
-    with patch.dict(os.environ, DUMMY_PRODUCTION_ENV):
-        spec = importlib.util.spec_from_file_location(
-            "config.settings.production_static_under_test",
-            PRODUCTION_SETTINGS_PATH,
-        )
-        assert spec is not None
-        assert spec.loader is not None
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-    return module
+PROJECT_ROOT = REPO_ROOT
 
 
 class ProductionStaticServingTests(SimpleTestCase):
     """A collected static asset is served with DEBUG=False and manifest URLs."""
 
     def test_collected_manifest_asset_is_served_through_middleware_stack(self):
-        production = _load_production_settings()
+        production = load_production_settings_module(
+            "config.settings.production_static_under_test"
+        )
         with tempfile.TemporaryDirectory() as static_root:
             with self.settings(
                 DEBUG=False,
@@ -87,5 +75,7 @@ class ProductionStaticServingTests(SimpleTestCase):
         from config.settings import base as base_settings
 
         before = list(base_settings.ALLOWED_HOSTS)
-        _load_production_settings()
+        load_production_settings_module(
+            "config.settings.production_static_under_test"
+        )
         self.assertEqual(base_settings.ALLOWED_HOSTS, before)

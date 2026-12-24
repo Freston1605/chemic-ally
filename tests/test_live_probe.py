@@ -82,7 +82,7 @@ class LiveProbeLevelsValidationTests(SimpleTestCase):
     """The DB-backed levels endpoint must return a usable 200 JSON payload."""
 
     def test_200_list_with_usable_level_id_passes(self):
-        ok, detail = live_probe._validate_levels_response(
+        result = live_probe._validate_levels_response(
             200,
             json.dumps(
                 [
@@ -94,31 +94,37 @@ class LiveProbeLevelsValidationTests(SimpleTestCase):
                 ]
             ),
         )
-        self.assertTrue(ok, detail)
-        self.assertIn("status=200", detail)
+        self.assertTrue(result.ok, result.detail)
+        self.assertIn("status=200", result.detail)
+        self.assertEqual(
+            [level["id"] for level in result.usable_levels], [7]
+        )
 
     def test_200_results_mapping_with_usable_level_id_passes(self):
-        ok, detail = live_probe._validate_levels_response(
+        result = live_probe._validate_levels_response(
             200, json.dumps({"results": [{"id": 3}]})
         )
-        self.assertTrue(ok, detail)
+        self.assertTrue(result.ok, result.detail)
 
     def test_503_is_no_longer_success_or_skip(self):
-        ok, detail = live_probe._validate_levels_response(
+        result = live_probe._validate_levels_response(
             503, json.dumps({"error": "Database unavailable"})
         )
-        self.assertFalse(ok)
-        self.assertIn("want 200", detail)
+        self.assertFalse(result.ok)
+        self.assertIn("want 200", result.detail)
+        self.assertEqual(result.usable_levels, [])
 
     def test_200_non_json_fails(self):
-        ok, detail = live_probe._validate_levels_response(200, "<html>not json</html>")
-        self.assertFalse(ok)
-        self.assertIn("not JSON", detail)
+        result = live_probe._validate_levels_response(
+            200, "<html>not json</html>"
+        )
+        self.assertFalse(result.ok)
+        self.assertIn("not JSON", result.detail)
 
     def test_200_empty_level_list_fails(self):
-        ok, detail = live_probe._validate_levels_response(200, "[]")
-        self.assertFalse(ok)
-        self.assertIn("no usable active level id", detail)
+        result = live_probe._validate_levels_response(200, "[]")
+        self.assertFalse(result.ok)
+        self.assertIn("no usable active level id", result.detail)
 
     def test_200_level_without_usable_id_fails(self):
         for payload in (
@@ -129,19 +135,19 @@ class LiveProbeLevelsValidationTests(SimpleTestCase):
             [{"id": True}],
         ):
             with self.subTest(payload=payload):
-                ok, detail = live_probe._validate_levels_response(
+                result = live_probe._validate_levels_response(
                     200, json.dumps(payload)
                 )
-                self.assertFalse(ok)
-                self.assertIn("no usable active level id", detail)
+                self.assertFalse(result.ok)
+                self.assertIn("no usable active level id", result.detail)
 
     def test_200_body_with_leak_marker_fails(self):
-        ok, detail = live_probe._validate_levels_response(
+        result = live_probe._validate_levels_response(
             200,
             json.dumps([{"id": 1, "description": "secret internals"}]),
         )
-        self.assertFalse(ok)
-        self.assertIn("leaked marker", detail)
+        self.assertFalse(result.ok)
+        self.assertIn("leaked marker", result.detail)
 
     def test_usable_levels_returns_only_usable_level_mappings(self):
         payload = [{"id": None}, {"id": 0}, {"id": 12}, {"id": 13}]

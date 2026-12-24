@@ -7,12 +7,5 @@ set -eu
 python manage.py migrate --noinput
 python manage.py createcachetable
 
-# Bootstrap always runs first; an explicit command (for example a one-off
-# management command passed to `docker run ... python manage.py ...`) replaces
-# only the default gunicorn process.
-if [ "$#" -gt 0 ]; then
-  exec "$@"
-fi
-
 exec gunicorn config.wsgi:application \
   --bind "0.0.0.0:${PORT:-8000}"

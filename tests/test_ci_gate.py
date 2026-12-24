@@ -1644,7 +1644,7 @@ class ProjectManifestTests(SimpleTestCase):
     def test_no_python_version_file_or_managed_interpreter_config(self):
         self.assertFalse(
             (REPO_ROOT / ".python-version").exists(),
-            "do not commit a .python-version file; CI/Lambda keep Python 3.14",
+            "do not commit a .python-version file; CI keeps Python 3.14",
         )
         uv_config = self._data()["tool"]["uv"]
         self.assertNotIn(
@@ -1968,7 +1968,7 @@ class FinalUVContractTests(SimpleTestCase):
         self.assertEqual(_generated_requirements_exports(REPO_ROOT), [])
         self.assertFalse(
             (REPO_ROOT / "requirements-production.txt").exists(),
-            "the generated Lambda requirements export must stay ephemeral.",
+            "the generated requirements export must stay ephemeral.",
         )
 
     def test_active_workflows_docs_and_config_have_no_legacy_setup(self):
@@ -2770,7 +2770,7 @@ class DeploySettingsGateTests(SimpleTestCase):
             text,
             ".github/workflows/ci.yml must run the deploy check under "
             "config.settings.ci (not development or production) so the CI "
-            "job can load without an RDS instance.",
+            "job can load without a database connection.",
         )
         self.assertIn(
             "python manage.py check --deploy --fail-level WARNING",
