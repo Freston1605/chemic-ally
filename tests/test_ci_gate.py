@@ -24,6 +24,8 @@ import tempfile
 import tomllib
 from pathlib import Path
 
+from tests.mutation_helpers import assert_mutations_rejected
+
 import yaml
 from django.test import SimpleTestCase
 
@@ -2070,9 +2072,9 @@ class UVWorkflowWiringTests(SimpleTestCase):
         )
         self.assertRegex(
             text,
-            r'(?m)^  UV_VERSION:[ \t]*"0\.14\.0"[ \t]*$',
+            rf'(?m)^  UV_VERSION:[ \t]*"{re.escape(UV_VERSION)}"[ \t]*$',
             "ci.yml workflow env must pin the canonical "
-            'UV_VERSION: "0.14.0".',
+            f'UV_VERSION: "{UV_VERSION}".',
         )
         self.assertNotIn(
             "uv python install",
@@ -2110,16 +2112,14 @@ class UVWorkflowWiringNegativeTests(SimpleTestCase):
     """Mutation negatives prove the #107 uv workflow guards are not vacuous."""
 
     def _assert_mutations_rejected(self, mutations, guard):
-        text = CI_WORKFLOW.read_text(encoding="utf-8")
-        for label, old, new in mutations:
-            with self.subTest(mutation=label):
-                self.assertIn(old, text)
-                mutated = text.replace(old, new)
-                self.assertNotEqual(mutated, text)
-                self.assertTrue(
-                    guard(mutated),
-                    f"uv workflow guard missed mutation: {label}",
-                )
+        assert_mutations_rejected(
+            self,
+            CI_WORKFLOW.read_text(encoding="utf-8"),
+            mutations,
+            guard,
+            "uv workflow guard missed mutation",
+            replace_all=True,
+        )
 
     def test_setup_and_pin_mutations_are_detected(self):
         def guard(text):
@@ -2137,12 +2137,12 @@ class UVWorkflowWiringNegativeTests(SimpleTestCase):
                 ),
                 (
                     "uv-version-missing",
-                    '  UV_VERSION: "0.14.0"\n',
+                    f'  UV_VERSION: "{UV_VERSION}"\n',
                     "",
                 ),
                 (
                     "uv-version-drift",
-                    '  UV_VERSION: "0.14.0"',
+                    f'  UV_VERSION: "{UV_VERSION}"',
                     '  UV_VERSION: "0.13.7"',
                 ),
                 (
@@ -2546,16 +2546,14 @@ class SecurityScanWorkflowNegativeTests(SimpleTestCase):
     """Mutation negatives prove the #108 security-scan guards are not vacuous."""
 
     def _assert_mutations_rejected(self, mutations):
-        text = CI_WORKFLOW.read_text(encoding="utf-8")
-        for label, old, new in mutations:
-            with self.subTest(mutation=label):
-                self.assertIn(old, text)
-                mutated = text.replace(old, new)
-                self.assertNotEqual(mutated, text)
-                self.assertTrue(
-                    _security_scan_job_errors(mutated),
-                    f"security-scan guard missed mutation: {label}",
-                )
+        assert_mutations_rejected(
+            self,
+            CI_WORKFLOW.read_text(encoding="utf-8"),
+            mutations,
+            _security_scan_job_errors,
+            "security-scan guard missed mutation",
+            replace_all=True,
+        )
 
     def test_export_step_mutations_are_detected(self):
         self._assert_mutations_rejected(

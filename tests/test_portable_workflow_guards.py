@@ -31,6 +31,8 @@ from tests.portable_guard_shared import (
     WORKFLOWS_DIR,
     MIGRATED_UV_JOBS,
 )
+from tests.mutation_helpers import assert_mutations_rejected
+
 from tests.uv_guard_shared import (
     LOCKED_SYNC_COMMAND,
     pinned_uv_step_indices,
@@ -520,16 +522,13 @@ class ChecksOnlyCIWorkflowNegativeTests(SimpleTestCase):
     """Mutation negatives prove the checks-only workflow guards bite."""
 
     def _assert_contract_mutations_rejected(self, mutations):
-        text = CI_WORKFLOW.read_text(encoding="utf-8")
-        for label, old, new in mutations:
-            with self.subTest(mutation=label):
-                self.assertIn(old, text)
-                mutated = text.replace(old, new, 1)
-                self.assertNotEqual(mutated, text)
-                self.assertTrue(
-                    _ci_workflow_contract_errors(mutated),
-                    f"checks-only workflow guard missed mutation: {label}",
-                )
+        assert_mutations_rejected(
+            self,
+            CI_WORKFLOW.read_text(encoding="utf-8"),
+            mutations,
+            _ci_workflow_contract_errors,
+            "checks-only workflow guard missed mutation",
+        )
 
     def test_trigger_concurrency_and_job_mutations_are_detected(self):
         self._assert_contract_mutations_rejected(

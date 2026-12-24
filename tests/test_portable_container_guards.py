@@ -22,6 +22,8 @@ from tests.portable_guard_shared import (
     PORTABLE_BASE_IMAGE,
     UV_SOURCE_IMAGE_REPO,
 )
+from tests.mutation_helpers import assert_mutations_rejected
+
 from tests.uv_guard_shared import (
     PIP_INSTALL_RE,
     UV_VERSION,
@@ -656,136 +658,6 @@ class PortableContainerContractTests(SimpleTestCase):
         workflow = CI_WORKFLOW.read_text(encoding="utf-8")
         self.assertEqual(_dockerfile_errors(text, workflow), [])
 
-    def test_final_stage_uses_portable_python_314_slim_base(self):
-        text = self._dockerfile_text()
-        from_lines = [
-            line.strip()
-            for line in _docker_instructions(text)
-            if re.match(r"(?i)^FROM[ \t]", line)
-        ]
-        self.assertTrue(from_lines, "Dockerfile must define FROM stages.")
-        final_image = from_lines[-1].split()[1]
-        self.assertEqual(
-            final_image,
-            PORTABLE_BASE_IMAGE,
-            "the final runtime stage must use the portable Python 3.14 "
-            "slim base image.",
-        )
-        self.assertNotRegex(
-            text,
-            r"(?i)public\.ecr\.aws/lambda|\bconfig\.asgi\b|\bmangum\b",
-            "the portable image must not retain the Lambda runtime.",
-        )
-
-    def test_uv_source_is_pinned_to_canonical_workflow_version(self):
-        text = self._dockerfile_text()
-        workflow = CI_WORKFLOW.read_text(encoding="utf-8")
-        canonical = _canonical_workflow_uv_version(workflow)
-        self.assertEqual(canonical, UV_VERSION)
-        self.assertIn(
-            f"FROM {UV_SOURCE_IMAGE_REPO}:{canonical} AS uv",
-            text,
-            "the multi-stage uv source must match the workflow canonical "
-            "UV_VERSION exactly.",
-        )
-        self.assertNotRegex(
-            text,
-            r"(?i):latest\b",
-            "the container build must not use a floating :latest tag.",
-        )
-
-    def test_locked_sync_installs_only_production_extra_without_pip(self):
-        text = self._dockerfile_text()
-        self.assertIn(
-            "RUN uv sync --locked --no-dev --extra production",
-            text,
-            "the image must install only the locked production extra with "
-            "uv sync --locked --no-dev --extra production.",
-        )
-        self.assertNotRegex(
-            text,
-            r"(?i)\bpip(?:3)?\b",
-            "the container build must not install or reference pip.",
-        )
-        self.assertNotRegex(
-            text,
-            r"(?i)requirements",
-            "the container build must not reference legacy requirements "
-            "files.",
-        )
-        self.assertNotRegex(
-            text,
-            r"(?i)--extra[ \t=]+lambda\b|--inexact\b",
-            "the container build must exclude the Lambda extra and flag.",
-        )
-
-    def test_metadata_and_lockfile_are_copied_before_app_source(self):
-        text = self._dockerfile_text()
-        metadata = text.index("COPY pyproject.toml uv.lock ./")
-        sync = text.index("RUN uv sync --locked --no-dev --extra production")
-        app_copy = text.index("COPY . .")
-        self.assertLess(
-            metadata,
-            sync,
-            "pyproject.toml and uv.lock must be copied before uv sync for "
-            "dependency-layer caching.",
-        )
-        self.assertLess(
-            sync,
-            app_copy,
-            "application source must be copied after the dependency install "
-            "for dependency-layer caching.",
-        )
-
-    def test_runtime_defaults_to_production_settings(self):
-        text = self._dockerfile_text()
-        instructions = _docker_instructions(text)
-        self.assertTrue(
-            any(
-                re.match(
-                    r"(?i)^ENV[ \t]+DJANGO_SETTINGS_MODULE[ \t=]+"
-                    r"config\.settings\.production[ \t]*$",
-                    line,
-                )
-                for line in instructions
-            ),
-            "Dockerfile must ENV DJANGO_SETTINGS_MODULE="
-            "config.settings.production so the runtime defaults to "
-            "production settings.",
-        )
-
-    def test_collectstatic_uses_build_only_placeholder_env(self):
-        text = self._dockerfile_text()
-        instructions = _docker_instructions(text)
-        collectstatic = [
-            line for line in instructions if "collectstatic" in line
-        ]
-        self.assertEqual(len(collectstatic), 1)
-        run = collectstatic[0]
-        self.assertIn(
-            "DJANGO_SETTINGS_MODULE=config.settings.production", run
-        )
-        self.assertIn(
-            "SECRET_KEY=build-only-placeholder-key-0123456789-abcdefghij",
-            run,
-        )
-        self.assertIn(
-            "DATABASE_URL=postgres://build:build@localhost:5432/build",
-            run,
-        )
-        self.assertIn("python manage.py collectstatic --noinput", run)
-        self.assertNotRegex(
-            run,
-            r"(?i)\b(?:AWS|RDS)_[A-Z0-9_]+",
-            "build-time static collection must not require cloud credentials.",
-        )
-        self.assertLess(
-            text.index("COPY . ."),
-            text.index("collectstatic --noinput"),
-            "static collection must happen after the application source is "
-            "copied into the image.",
-        )
-
     def test_entrypoint_execs_gunicorn_without_lambda_handler(self):
         text = self._dockerfile_text()
         self.assertRegex(
@@ -814,44 +686,16 @@ class PortableContainerContractTests(SimpleTestCase):
             "the entrypoint must not run seed_hplc_data automatically.",
         )
 
-    def test_compose_is_single_service_from_env_file_with_port(self):
+    def test_compose_exists_and_passes_all_guards(self):
         self.assertTrue(COMPOSE_FILE.is_file(), "compose.yaml must exist")
-        text = COMPOSE_FILE.read_text(encoding="utf-8")
-        self.assertEqual(_compose_errors(text), [])
-        data = yaml.safe_load(text)
-        self.assertEqual(list(data["services"]), ["web"])
-        service = data["services"]["web"]
-        self.assertEqual(service["build"], ".")
-        self.assertIn(".env", service["env_file"])
-        self.assertEqual(service["environment"]["PORT"], "${PORT:-8000}")
         self.assertEqual(
-            service["environment"]["DJANGO_SETTINGS_MODULE"],
-            "config.settings.production",
-        )
-        self.assertIn(
-            "${PORT:-8000}:${PORT:-8000}", service["ports"]
+            _compose_errors(COMPOSE_FILE.read_text(encoding="utf-8")), []
         )
 
-    def test_env_example_documents_only_generic_variables(self):
+    def test_env_example_exists_and_passes_all_guards(self):
         self.assertTrue(ENV_EXAMPLE.is_file(), ".env.example must exist")
-        text = ENV_EXAMPLE.read_text(encoding="utf-8")
-        self.assertEqual(_env_example_errors(text), [])
-        for key in (
-            "SECRET_KEY",
-            "DEBUG",
-            "ALLOWED_HOSTS",
-            "CSRF_TRUSTED_ORIGINS",
-            "DATABASE_URL",
-            "PORT",
-            "THROTTLE_RATE_SIMULATE",
-            "THROTTLE_RATE_SCORES",
-        ):
-            with self.subTest(variable=key):
-                self.assertRegex(text, rf"(?m)^{key}=.+$")
-        self.assertRegex(
-            text,
-            r"(?m)^DEBUG=False$",
-            ".env.example must default DEBUG=False.",
+        self.assertEqual(
+            _env_example_errors(ENV_EXAMPLE.read_text(encoding="utf-8")), []
         )
 
 
@@ -861,15 +705,13 @@ class PortableContainerContractNegativeTests(SimpleTestCase):
     def _assert_dockerfile_mutations_rejected(self, mutations):
         text = DOCKERFILE.read_text(encoding="utf-8")
         workflow = CI_WORKFLOW.read_text(encoding="utf-8")
-        for label, old, new in mutations:
-            with self.subTest(mutation=label):
-                self.assertIn(old, text)
-                mutated = text.replace(old, new, 1)
-                self.assertNotEqual(mutated, text)
-                self.assertTrue(
-                    _dockerfile_errors(mutated, workflow),
-                    f"container guard missed Dockerfile mutation: {label}",
-                )
+        assert_mutations_rejected(
+            self,
+            text,
+            mutations,
+            lambda mutated: _dockerfile_errors(mutated, workflow),
+            "container guard missed Dockerfile mutation",
+        )
 
     def test_legacy_pip_requirements_dockerfile_is_rejected(self):
         legacy = (
@@ -910,7 +752,7 @@ class PortableContainerContractNegativeTests(SimpleTestCase):
         )
 
     def test_uv_source_pin_mutations_are_detected(self):
-        uv_from = "FROM ghcr.io/astral-sh/uv:0.14.0 AS uv"
+        uv_from = f"FROM ghcr.io/astral-sh/uv:{UV_VERSION} AS uv"
         self._assert_dockerfile_mutations_rejected(
             (
                 (
@@ -936,7 +778,7 @@ class PortableContainerContractNegativeTests(SimpleTestCase):
                 (
                     "uv-source-unaliased",
                     uv_from,
-                    "FROM ghcr.io/astral-sh/uv:0.14.0",
+                    f"FROM ghcr.io/astral-sh/uv:{UV_VERSION}",
                 ),
                 (
                     "uv-source-stage-removed",
@@ -954,7 +796,7 @@ class PortableContainerContractNegativeTests(SimpleTestCase):
     def test_workflow_uv_version_drift_or_removal_is_detected(self):
         dockerfile = DOCKERFILE.read_text(encoding="utf-8")
         workflow = CI_WORKFLOW.read_text(encoding="utf-8")
-        old = '  UV_VERSION: "0.14.0"'
+        old = f'  UV_VERSION: "{UV_VERSION}"'
         self.assertIn(old, workflow)
         drifted = workflow.replace(
             old, '  UV_VERSION: "0.13.7"', 1
