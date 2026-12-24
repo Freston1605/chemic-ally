@@ -777,7 +777,7 @@ def _uv_workflow_doc_errors(text):
 
 
 def _ops_runbook_command_errors(text):
-    """Return OPS_PLAYBOOK.md Python commands that bypass uv."""
+    """Return OPS_PLAYBOOK.md Python commands that bypass uv/container exec."""
     errors = []
     for line in text.splitlines():
         match = re.search(
@@ -786,11 +786,14 @@ def _ops_runbook_command_errors(text):
         if match is None:
             continue
         prefix = line[: match.start()]
-        if "uv run " not in prefix:
-            errors.append(
-                "OPS_PLAYBOOK.md Python commands must run through uv: "
-                f"{line.strip()}"
-            )
+        if "uv run " in prefix:
+            continue
+        if re.search(r"\bdocker (?:compose (?:exec|run)|run)\b", prefix):
+            continue
+        errors.append(
+            "OPS_PLAYBOOK.md Python commands must run through uv or "
+            f"inside the container via docker: {line.strip()}"
+        )
     return errors
 
 
@@ -2276,6 +2279,209 @@ def _ops_playbook_doc_errors(text):
     return errors
 
 
+ACTIVE_DOCS = {
+    "AGENTS.md": AGENTS_DOC,
+    "README.md": README,
+    "OPS_PLAYBOOK.md": OPS_PLAYBOOK,
+}
+
+OBSOLETE_DOC_DEPLOYMENT_PATTERNS = (
+    (
+        r"\b(?:Lambda|CloudFront|CloudWatch|CloudFormation|WAFv2?|RDS|"
+        r"ECR|SAM|S3)\b",
+        "obsolete cloud service name",
+    ),
+    (
+        r"\bAWS_(?:ACCESS_KEY_ID|SECRET_ACCESS_KEY|STORAGE_BUCKET_NAME|"
+        r"S3_[A-Z0-9_]+|REGION|ACCOUNT_ID)\b",
+        "obsolete AWS credential or bucket variable",
+    ),
+    (r"\bRDS_[A-Z0-9_]+\b", "obsolete RDS variable"),
+    (
+        r"(?i)\bsam[ \t]+(?:deploy|build)\b|"
+        r"\baws[ \t]+(?:cloudformation|lambda|logs|iam|ecs|ecr|s3|rds|"
+        r"cloudwatch)\b",
+        "obsolete AWS/SAM CLI deployment command",
+    ),
+    (
+        r"template\.yaml|edge-template\.yaml|deploy\.yml|"
+        r"diagnose-guard\.yml|edge_canary_observe\.yml",
+        "obsolete deployment template or workflow",
+    ),
+    (
+        r"\bORIGIN_(?:HEADER_)?(?:NAME|SECRET)\b|OriginSecret|"
+        r"X-ChemicAlly-Origin|origin[- ]guard|\btwo-stack\b|\bcanary\b|"
+        r"\bedge stack\b|\bedge rate\b",
+        "obsolete edge/origin-guard operation",
+    ),
+    (
+        r"\.ebextensions\b|\.platform\b|Elastic Beanstalk",
+        "obsolete Elastic Beanstalk artifact",
+    ),
+    (
+        r"\bus-east-[12]\b|768125641662|"
+        r"Live AWS Resource Inventory|Function URL|Live Lambda|"
+        r"Docker build/push|SAM deploy",
+        "obsolete AWS deployment runbook detail",
+    ),
+    (r"(?i)secrets? matrix", "obsolete secrets matrix"),
+)
+
+ACTIVE_DOC_CONTRACT_TERMS = (
+    ("provider-neutral contract", r"(?i)provider[- ]neutral"),
+    ("portable container", r"(?i)portable(?: OCI)? container"),
+    ("Dockerfile", r"\bDockerfile\b"),
+    ("Docker Compose", r"(?i)\b(?:Docker )?Compose\b"),
+    ("SECRET_KEY", r"\bSECRET_KEY\b"),
+    ("DATABASE_URL", r"\bDATABASE_URL\b"),
+    ("ALLOWED_HOSTS", r"\bALLOWED_HOSTS\b"),
+    ("CSRF_TRUSTED_ORIGINS", r"\bCSRF_TRUSTED_ORIGINS\b"),
+    ("PORT", r"\bPORT\b"),
+    ("THROTTLE_RATE_SIMULATE", r"\bTHROTTLE_RATE_SIMULATE\b"),
+    ("THROTTLE_RATE_SCORES", r"\bTHROTTLE_RATE_SCORES\b"),
+    ("production settings module", r"config\.settings\.production"),
+    ("WhiteNoise", r"\bWhiteNoise\b"),
+    ("build-time collectstatic", r"collectstatic"),
+    ("entrypoint migrate", r"migrate --noinput"),
+    ("cache table bootstrap", r"createcachetable"),
+    ("manual seed command", r"seed_hplc_data"),
+    ("checks-only CI", r"(?i)checks[- ]only"),
+    ("live probe script", r"scripts/live_probe\.py"),
+    ("live probe base URL", r"CHEMICALLY_PROBE_BASE_URL"),
+    ("deferred follow-ups", r"(?i)\bdeferred\b"),
+    ("TLS deferred topic", r"(?i)\bTLS\b"),
+    ("DNS deferred topic", r"(?i)\bDNS\b"),
+    (
+        "secrets layout deferred topic",
+        r"(?i)secrets? (?:layout|placement|storage|file layout)",
+    ),
+    (
+        "database provider deferred topic",
+        r"(?i)database provider|managed Postgres|PostgreSQL provider",
+    ),
+    (
+        "hosting adapter deferred topic",
+        r"(?i)hosting (?:selection|provider|adapter)|"
+        r"deploy(?:ment)? (?:adapter|workflow)",
+    ),
+    ("AWS teardown deferred topic", r"(?i)AWS(?: resource)? teardown"),
+)
+
+
+def _active_doc_contract_errors(text):
+    """Return violations of the ticket #125 provider-neutral docs contract."""
+    errors = []
+    for pattern, label in OBSOLETE_DOC_DEPLOYMENT_PATTERNS:
+        match = re.search(pattern, text)
+        if match is not None:
+            errors.append(
+                f"active documentation must not retain {label} "
+                f"(matched {match.group(0)!r})"
+            )
+    for label, pattern in ACTIVE_DOC_CONTRACT_TERMS:
+        if re.search(pattern, text) is None:
+            errors.append(
+                "active documentation must document the provider-neutral "
+                f"contract item: {label}"
+            )
+    return errors
+
+
+class ProviderNeutralDocumentationTests(SimpleTestCase):
+    """Ticket #125: active docs describe the portable container contract."""
+
+    def test_active_docs_satisfy_provider_neutral_contract(self):
+        for name, doc in ACTIVE_DOCS.items():
+            with self.subTest(doc=name):
+                text = doc.read_text(encoding="utf-8")
+                self.assertEqual(
+                    _active_doc_contract_errors(text),
+                    [],
+                    f"{name} must document the provider-neutral container "
+                    "and checks-only CI contract without obsolete AWS runbooks",
+                )
+
+
+class ProviderNeutralDocumentationNegativeTests(SimpleTestCase):
+    """Mutation negatives prove the ticket #125 docs guard bites."""
+
+    def test_doc_contract_mutations_are_detected(self):
+        obsolete_mutations = (
+            "CloudFront distribution",
+            "AWS_ACCESS_KEY_ID=example",
+            "sam deploy --stack-name chemically",
+            "aws cloudformation deploy --stack-name chemically",
+            "ORIGIN_HEADER_SECRET=example",
+            "Docker build/push to ECR",
+        )
+        contract_mutations = (
+            (
+                "missing-database-url",
+                "DATABASE_URL",
+                "DB_URL",
+            ),
+            (
+                "missing-whitenoise",
+                "WhiteNoise",
+                "staticfiles",
+            ),
+            (
+                "missing-deferred",
+                "deferred",
+                "handled",
+            ),
+            (
+                "missing-live-probe",
+                "scripts/live_probe.py",
+                "scripts/smoke.py",
+            ),
+            (
+                "missing-cache-table",
+                "createcachetable",
+                "migrate",
+            ),
+            (
+                "missing-manual-seed",
+                "seed_hplc_data",
+                "seed_data",
+            ),
+            (
+                "missing-checks-only",
+                "checks-only",
+                "build-and-deploy",
+            ),
+        )
+        for name, doc in ACTIVE_DOCS.items():
+            text = doc.read_text(encoding="utf-8")
+            for injection in obsolete_mutations:
+                with self.subTest(doc=name, mutation=injection):
+                    mutated = text + f"\n# {injection}\n"
+                    self.assertNotEqual(mutated, text)
+                    self.assertTrue(
+                        _active_doc_contract_errors(mutated),
+                        f"{name} docs guard missed obsolete injection: "
+                        f"{injection}",
+                    )
+            for label, old, new in contract_mutations:
+                with self.subTest(doc=name, mutation=label):
+                    self.assertIn(old, text)
+                    if old == "deferred":
+                        mutated = re.sub(
+                            r"(?i)deferred", new, text
+                        )
+                    elif old == "checks-only":
+                        mutated = re.sub(
+                            r"(?i)checks[- ]only", new, text
+                        )
+                    else:
+                        mutated = text.replace(old, new)
+                    self.assertNotEqual(mutated, text)
+                    self.assertTrue(
+                        _active_doc_contract_errors(mutated),
+                        f"{name} docs guard missed contract mutation: {label}",
+                    )
+
+
 class ProjectManifestTests(SimpleTestCase):
     """Ticket #106: uv project manifest preserves dependency declarations."""
 
@@ -2619,13 +2825,20 @@ class UVLocalWorkflowDocsTests(SimpleTestCase):
         text = OPS_PLAYBOOK.read_text(encoding="utf-8")
         self.assertEqual(_ops_runbook_command_errors(text), [])
 
+    def test_ops_runbook_container_exec_commands_are_allowed(self):
+        text = (
+            "docker compose exec web python manage.py seed_hplc_data\n"
+            "docker run --rm chemically python manage.py seed_hplc_data\n"
+        )
+        self.assertEqual(_ops_runbook_command_errors(text), [])
+
     def test_ops_runbook_bare_python_command_mutations_are_detected(self):
         text = OPS_PLAYBOOK.read_text(encoding="utf-8")
         for label, old, new in (
             (
                 "script",
-                "uv run --locked --no-dev python scripts/verify_edge.py",
-                "python scripts/verify_edge.py",
+                "uv run python scripts/live_probe.py",
+                "python scripts/live_probe.py",
             ),
             (
                 "manage",
