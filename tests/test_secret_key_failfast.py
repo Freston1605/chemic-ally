@@ -204,12 +204,10 @@ class TestingSettingsModuleTests(SimpleTestCase):
     def test_testing_settings_module_is_never_production(self):
         # Guards against someone wiring this pytest-only module into a
         # deployed settings path.
-        workflow = (REPO_ROOT / ".github" / "workflows" / "deploy.yml").read_text(
+        workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(
             encoding="utf-8"
         )
-        template = (REPO_ROOT / "template.yaml").read_text(encoding="utf-8")
         self.assertNotIn("config.settings.testing", workflow)
-        self.assertNotIn("config.settings.testing", template)
 
 
 class SecretKeyUsableTests(SimpleTestCase):

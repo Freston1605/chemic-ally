@@ -7,8 +7,8 @@ Routes under test:
 
 All requests go through ``rest_framework.test.APIClient`` and
 ``django.urls.reverse`` -- no hardcoded ``/hplc/api/...`` strings -- so the
-tests track the frozen URLconf. Fixtures come from the shared
-``tests/hplc_simulator/conftest.py`` (S03/T01), so the score request shape
+tests track the frozen URLconf. Each Django ``TestCase`` builds its level and
+payload in ``setUp`` through the shared factories, so the score request shape
 stays identical to what ``static/hplc_simulator/js/simulator.js`` sends.
 
 One ``APIClient`` is used per test so the session cookie persists across the
@@ -30,35 +30,33 @@ import copy
 
 import pytest
 from django.urls import reverse
-from rest_framework.test import APIClient
 
 from hplc_simulator.models import LevelProgress, UserScore
-from hplc_simulator.simulation.engine import calculate_score
+from hplc_simulator.simulation.scoring import evaluate_run
+from tests.hplc_simulator.contract_expectations import (
+    LEGACY_OPERATION_MESSAGE_CASES,
+)
+from tests.hplc_simulator.endpoint_testcases import ScoreEndpointTestCase
 
 
 def server_score(total_run_time, api_level, min_resolution=1.8,
                  max_pressure_bar=120.0):
     """The score the SERVER computes for the fixture's signed metrics.
 
-    Derived by calling ``calculate_score`` with the level's own limits rather
+    Derived by calling ``evaluate_run`` with the level's own limits rather
     than by hand-arithmetic: the formula has a pressure-penalty term and a
     resolution bonus whose thresholds (``pressure_ratio > 0.8``,
     ``min_resolution >= 1.5``) make a hand-written constant a silent lie if the
     scoring model ever changes. The fixture metrics are 120 bar against a
     400 bar limit with Rs 1.8, i.e. NO penalty and a bonus.
     """
-    return calculate_score(
+    return evaluate_run(
         total_run_time=total_run_time,
         min_resolution=min_resolution,
         max_pressure_bar=max_pressure_bar,
         pressure_limit=api_level.max_pressure_bar,
         base_points=api_level.base_points,
-    )[0]
-
-
-@pytest.fixture
-def client():
-    return APIClient()
+    ).score
 
 
 def _scores_url():
@@ -99,17 +97,18 @@ def _fresh_token(fresh_result_token, **overrides):
     return fresh_result_token(**overrides)
 
 
-class TestScoreSubmissionEndpoint:
+class TestRunRecordingEndpoint(ScoreEndpointTestCase):
     """``POST /hplc/api/scores/`` records a score and upserts progress."""
 
-    def test_valid_payload_records_score_and_progress(
-        self, client, api_level, valid_score_payload, fresh_result_token
-    ):
-        session_key = _prime_session(client)
+    def test_valid_payload_records_score_and_progress(self):
+        session_key = _prime_session(self.client)
 
-        response = client.post(
+        response = self.client.post(
             _scores_url(),
-            _with_token(valid_score_payload, _fresh_token(fresh_result_token)),
+            _with_token(
+                self.valid_score_payload,
+                _fresh_token(self.fresh_result_token),
+            ),
             format='json',
         )
 
@@ -121,7 +120,7 @@ class TestScoreSubmissionEndpoint:
         assert isinstance(body['score_id'], int)
 
         scores = UserScore.objects.filter(
-            level=api_level, session_key=session_key
+            level=self.api_level, session_key=session_key
         )
         assert scores.count() == 1
         # The stored score is the SERVER-computed value for these metrics --
@@ -129,12 +128,12 @@ class TestScoreSubmissionEndpoint:
         score = scores.first()
         assert score is not None
         assert score.score == pytest.approx(
-            server_score(24.5, api_level)
+            server_score(24.5, self.api_level)
         )
         assert score.score != pytest.approx(8500.0)
 
         progress = LevelProgress.objects.filter(
-            level=api_level, session_key=session_key
+            level=self.api_level, session_key=session_key
         )
         assert progress.count() == 1
         record = progress.first()
@@ -142,35 +141,39 @@ class TestScoreSubmissionEndpoint:
         assert record.attempts == 1
         assert record.completed is True
 
-    def test_repeat_payload_upserts_same_progress_row(
-        self, client, api_level, valid_score_payload, fresh_result_token
-    ):
+    def test_repeat_payload_upserts_same_progress_row(self):
         """Covers the ``if not created`` branch of the progress upsert.
 
-        Each submission carries its OWN fresh token: replaying one token is a
-        400 by design (S05-T05 owns that assertion), while two legitimate
-        submissions of the same metrics are two attempts on ONE progress row.
+        Each recorded Run carries its OWN fresh token: replaying one token is
+        a 400 by design (S05-T05 owns that assertion), while two legitimate
+        Runs with the same metrics count as two attempts on ONE progress row.
         """
-        session_key = _prime_session(client)
+        session_key = _prime_session(self.client)
 
-        first = client.post(
+        first = self.client.post(
             _scores_url(),
-            _with_token(valid_score_payload, _fresh_token(fresh_result_token)),
+            _with_token(
+                self.valid_score_payload,
+                _fresh_token(self.fresh_result_token),
+            ),
             format='json',
         )
         assert first.status_code == 201
         assert first.status_code != 429
 
-        second = client.post(
+        second = self.client.post(
             _scores_url(),
-            _with_token(valid_score_payload, _fresh_token(fresh_result_token)),
+            _with_token(
+                self.valid_score_payload,
+                _fresh_token(self.fresh_result_token),
+            ),
             format='json',
         )
         assert second.status_code == 201
         assert second.status_code != 429
 
         progress = LevelProgress.objects.filter(
-            level=api_level, session_key=session_key
+            level=self.api_level, session_key=session_key
         )
         # The upsert must not create a second row: unique (level, session_key).
         assert progress.count() == 1
@@ -178,28 +181,31 @@ class TestScoreSubmissionEndpoint:
         assert record is not None
         assert record.attempts == 2
 
-    def test_higher_score_raises_best_score(
-        self, client, api_level, valid_score_payload, fresh_result_token
-    ):
-        session_key = _prime_session(client)
+    def test_higher_score_raises_best_score(self):
+        session_key = _prime_session(self.client)
 
-        client.post(
+        self.client.post(
             _scores_url(),
-            _with_token(valid_score_payload, _fresh_token(fresh_result_token)),
+            _with_token(
+                self.valid_score_payload,
+                _fresh_token(self.fresh_result_token),
+            ),
             format='json',
         )
 
         # A better run: same level, longer stability and a SHORTER run time.
         # ``score = base_points / total_run_time``, so the shorter run is the
         # higher score -- and the client's own ``score`` field cannot move it.
-        better = copy.deepcopy(valid_score_payload)
+        better = copy.deepcopy(self.valid_score_payload)
         better['score'] = 9200.0
         better['total_run_time'] = 10.0
-        response = client.post(
+        response = self.client.post(
             _scores_url(),
             _with_token(
                 better,
-                _fresh_token(fresh_result_token, total_run_time=10.0),
+                _fresh_token(
+                    self.fresh_result_token, total_run_time=10.0
+                ),
             ),
             format='json',
         )
@@ -208,16 +214,14 @@ class TestScoreSubmissionEndpoint:
         assert response.status_code != 429
 
         progress = LevelProgress.objects.get(
-            level=api_level, session_key=session_key
+            level=self.api_level, session_key=session_key
         )
         assert progress.attempts == 2
         assert progress.best_score == pytest.approx(
-            server_score(10.0, api_level)
+            server_score(10.0, self.api_level)
         )
 
-    def test_overpressure_without_flag_returns_400_with_errors(
-        self, client, api_level, valid_score_payload, fresh_result_token
-    ):
+    def test_overpressure_without_flag_returns_400_with_errors(self):
         """Covers ScoreSubmissionView's ``full_clean`` ValidationError branch.
 
         ``max_pressure_bar`` is valid for the request serializer (>= 0) but
@@ -229,17 +233,17 @@ class TestScoreSubmissionEndpoint:
         this test exercises the reachable equivalent: the model's own invariant
         still rejects an over-limit pressure when the signed flag is False.
         """
-        payload = copy.deepcopy(valid_score_payload)
-        payload['max_pressure_bar'] = api_level.max_pressure_bar + 500.0
+        payload = copy.deepcopy(self.valid_score_payload)
+        payload['max_pressure_bar'] = self.api_level.max_pressure_bar + 500.0
         payload['overpressure'] = False
 
-        response = client.post(
+        response = self.client.post(
             _scores_url(),
             _with_token(
                 payload,
                 _fresh_token(
-                    fresh_result_token,
-                    max_pressure_bar=api_level.max_pressure_bar + 500.0,
+                    self.fresh_result_token,
+                    max_pressure_bar=self.api_level.max_pressure_bar + 500.0,
                 ),
             ),
             format='json',
@@ -255,9 +259,7 @@ class TestScoreSubmissionEndpoint:
         assert 'error' in body or 'errors' in body
         assert UserScore.objects.count() == 0
 
-    def test_missing_trusted_key_returns_400_with_errors(
-        self, client, valid_score_payload, fresh_result_token
-    ):
+    def test_missing_trusted_key_returns_400_with_errors(self):
         """A dropped TRUSTED field is a 400; a dropped IGNORED field is not.
 
         ``score``/``is_successful``/``overpressure`` became
@@ -265,32 +267,32 @@ class TestScoreSubmissionEndpoint:
         break the deployed client. ``mobile_phase`` is still a trusted field
         (the model's ``clean()`` validates it), so its absence must 400.
         """
-        without_score = copy.deepcopy(valid_score_payload)
+        without_score = copy.deepcopy(self.valid_score_payload)
         del without_score['score']
 
-        lenient = client.post(
+        lenient = self.client.post(
             _scores_url(),
-            _with_token(without_score, _fresh_token(fresh_result_token)),
+            _with_token(without_score, _fresh_token(self.fresh_result_token)),
             format='json',
         )
         assert lenient.status_code == 201, lenient.content
         assert lenient.status_code != 429
 
-        strict = client.post(
+        strict = self.client.post(
             _scores_url(),
             _with_token(
-                valid_score_payload, _fresh_token(fresh_result_token)
+                self.valid_score_payload, _fresh_token(self.fresh_result_token)
             ),
             format='json',
         )
         assert strict.status_code == 201, strict.content
 
-        missing_trusted = copy.deepcopy(valid_score_payload)
+        missing_trusted = copy.deepcopy(self.valid_score_payload)
         del missing_trusted['mobile_phase']
-        response = client.post(
+        response = self.client.post(
             _scores_url(),
             _with_token(
-                missing_trusted, _fresh_token(fresh_result_token)
+                missing_trusted, _fresh_token(self.fresh_result_token)
             ),
             format='json',
         )
@@ -299,9 +301,7 @@ class TestScoreSubmissionEndpoint:
         assert response.status_code != 429
         assert 'errors' in response.json()
 
-    def test_unknown_level_returns_404(
-        self, client, valid_score_payload, fresh_result_token
-    ):
+    def test_unknown_level_returns_404(self):
         """An unknown level keeps 404 semantics.
 
         The level_id must agree with the signed payload to get this far, so the
@@ -309,13 +309,14 @@ class TestScoreSubmissionEndpoint:
         forgery signal and must not be laundered into the uniform 400.
         """
         unknown_id = 999999
-        payload = copy.deepcopy(valid_score_payload)
+        payload = copy.deepcopy(self.valid_score_payload)
         payload['level_id'] = unknown_id
 
-        response = client.post(
+        response = self.client.post(
             _scores_url(),
             _with_token(
-                payload, _fresh_token(fresh_result_token, level_id=unknown_id)
+                payload,
+                _fresh_token(self.fresh_result_token, level_id=unknown_id),
             ),
             format='json',
         )
@@ -324,26 +325,116 @@ class TestScoreSubmissionEndpoint:
         assert response.status_code != 429
 
 
-class TestScoreHistoryEndpoint:
+class TestStoredMetadataRunRecording(ScoreEndpointTestCase):
+    """Run recording validates stored metadata through the parameter contract."""
+
+    def _post_stored_metadata(self, **overrides):
+        payload = copy.deepcopy(self.valid_score_payload)
+        payload.update(overrides)
+        return self.client.post(
+            _scores_url(),
+            _with_token(payload, _fresh_token(self.fresh_result_token)),
+            format='json',
+        )
+
+    def test_partial_legacy_metadata_is_accepted(self):
+        response = self._post_stored_metadata(
+            mobile_phase={'start_b': 5, 'end_b': 95},
+            column_config={'chemistry': 'C18'},
+            operation_config={'flow_rate_ml_min': 1.0},
+        )
+
+        assert response.status_code == 201, response.content
+        assert response.status_code != 429
+        record = UserScore.objects.get(level=self.api_level)
+        assert record.mobile_phase == {'start_b': 5, 'end_b': 95}
+        assert record.column_config == {'chemistry': 'C18'}
+        assert record.operation_config == {'flow_rate_ml_min': 1.0}
+
+    def test_arbitrary_in_bounds_column_dimensions_are_accepted(self):
+        column_config = {
+            'chemistry': 'C18',
+            'length_mm': 137.5,
+            'id_mm': 2.7,
+            'particle_size_um': 3.4,
+        }
+        response = self._post_stored_metadata(column_config=column_config)
+
+        assert response.status_code == 201, response.content
+        assert response.status_code != 429
+        record = UserScore.objects.get(level=self.api_level)
+        assert record.column_config == column_config
+
+    def test_invalid_metadata_returns_structured_400(self):
+        cases = [
+            {'chemistry': 'C18', 'length_mm': 20},
+            {'chemistry': 'C8', 'length_mm': 150},
+        ]
+        for column_config in cases:
+            with self.subTest(column_config=column_config):
+                response = self._post_stored_metadata(
+                    column_config=column_config
+                )
+
+                assert response.status_code == 400
+                assert response.status_code != 429
+                body = response.json()
+                assert set(body) == {'errors'}
+                assert 'column_config' in body['errors']
+                assert UserScore.objects.count() == 0
+
+    def test_invalid_stored_operation_metadata_keeps_legacy_message(self):
+        for operation_config, _field, message in (
+            LEGACY_OPERATION_MESSAGE_CASES
+        ):
+            with self.subTest(operation_config=operation_config):
+                response = self._post_stored_metadata(
+                    operation_config=operation_config
+                )
+
+                assert response.status_code == 400
+                body = response.json()
+                assert body['errors']['operation_config'] == [message]
+                assert UserScore.objects.count() == 0
+
+    def test_non_finite_stored_metadata_returns_structured_400(self):
+        cases = [
+            ('mobile_phase', {'start_b': 'NaN'}),
+            ('column_config', {'chemistry': 'C18', 'length_mm': 'Infinity'}),
+            ('operation_config', {'flow_rate_ml_min': 'NaN'}),
+        ]
+        for field, config in cases:
+            with self.subTest(field=field):
+                response = self._post_stored_metadata(**{field: config})
+
+                assert response.status_code == 400
+                body = response.json()
+                assert set(body) == {'errors'}
+                assert field in body['errors']
+                assert UserScore.objects.count() == 0
+
+
+class TestScoreHistoryEndpoint(ScoreEndpointTestCase):
     """``GET /hplc/api/scores/history/`` reads the calling session's scores."""
 
-    def test_fresh_session_returns_empty_list(self, client, db):
-        response = client.get(_scores_history_url())
+    def test_fresh_session_returns_empty_list(self):
+        response = self.client.get(_scores_history_url())
 
         assert response.status_code == 200
         assert response.status_code != 429
         assert response.json() == []
 
-    def test_recorded_score_appears_in_history(
-        self, client, api_level, valid_score_payload, fresh_result_token
-    ):
-        client.post(
+    def test_recorded_score_appears_in_history(self):
+        self.client.post(
             _scores_url(),
-            _with_token(valid_score_payload, _fresh_token(fresh_result_token)),
+            _with_token(
+                self.valid_score_payload,
+                _fresh_token(self.fresh_result_token),
+            ),
             format='json',
         )
 
-        response = client.get(_scores_history_url())
+        response = self.client.get(_scores_history_url())
 
         assert response.status_code == 200
         assert response.status_code != 429
@@ -362,36 +453,36 @@ class TestScoreHistoryEndpoint:
             'is_successful',
         ):
             assert field in item
-        assert item['level_name'] == api_level.name
-        assert item['difficulty'] == api_level.difficulty
+        assert item['level_name'] == self.api_level.name
+        assert item['difficulty'] == self.api_level.difficulty
         # Server-computed, never the ignored client-supplied 8500.0 that rode
         # along in the payload.
-        assert item['score'] == pytest.approx(server_score(24.5, api_level))
+        assert item['score'] == pytest.approx(
+            server_score(24.5, self.api_level)
+        )
         assert item['min_resolution'] == pytest.approx(1.8)
         assert item['is_successful'] is True
 
 
-class TestLevelProgressEndpoint:
+class TestLevelProgressEndpoint(ScoreEndpointTestCase):
     """``GET /hplc/api/progress/`` reads the calling session's best progress."""
 
-    def test_fresh_session_returns_empty_list(self, client, db):
-        response = client.get(_progress_url())
+    def test_fresh_session_returns_empty_list(self):
+        response = self.client.get(_progress_url())
 
         assert response.status_code == 200
         assert response.status_code != 429
         assert response.json() == []
 
-    def test_seeded_progress_row_returns_non_empty_row(
-        self, client, api_level
-    ):
+    def test_seeded_progress_row_returns_non_empty_row(self):
         """R002 regression at the HTTP level.
 
         A returning session whose ``LevelProgress`` row already exists must get
         a 200 with real data -- not a 500 and not a vacuous ``[]``.
         """
-        session_key = _prime_session(client)
+        session_key = _prime_session(self.client)
         LevelProgress.objects.create(
-            level=api_level,
+            level=self.api_level,
             session_key=session_key,
             best_score=820.0,
             best_resolution=1.9,
@@ -400,7 +491,7 @@ class TestLevelProgressEndpoint:
             completed=True,
         )
 
-        response = client.get(_progress_url())
+        response = self.client.get(_progress_url())
 
         assert response.status_code == 200
         assert response.status_code != 429
@@ -425,24 +516,23 @@ class TestLevelProgressEndpoint:
         assert item['best_run_time'] == pytest.approx(24.5)
         assert item['attempts'] == 3
         assert item['completed'] is True
-        assert item['level_name'] == api_level.name
-        assert item['difficulty'] == api_level.difficulty
+        assert item['level_name'] == self.api_level.name
+        assert item['difficulty'] == self.api_level.difficulty
 
-    def test_score_submission_creates_visible_progress_row(
-        self, client, api_level, valid_score_payload, fresh_result_token
-    ):
+    def test_run_recording_creates_visible_progress_row(self):
         """A single successful score POST alone must make progress non-empty."""
-        response = client.post(
+        response = self.client.post(
             _scores_url(),
             _with_token(
-                valid_score_payload, _fresh_token(fresh_result_token)
+                self.valid_score_payload,
+                _fresh_token(self.fresh_result_token),
             ),
             format='json',
         )
         assert response.status_code == 201
         assert response.status_code != 429
 
-        progress_response = client.get(_progress_url())
+        progress_response = self.client.get(_progress_url())
 
         assert progress_response.status_code == 200
         assert progress_response.status_code != 429
@@ -450,9 +540,9 @@ class TestLevelProgressEndpoint:
         body = progress_response.json()
         assert len(body) == 1
         item = body[0]
-        assert item['level_name'] == api_level.name
+        assert item['level_name'] == self.api_level.name
         assert item['attempts'] == 1
         assert item['completed'] is True
         assert item['best_score'] == pytest.approx(
-            server_score(24.5, api_level)
+            server_score(24.5, self.api_level)
         )
