@@ -1,6 +1,5 @@
 import json
 import math
-import re
 
 from django import forms
 
