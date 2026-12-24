@@ -1,39 +1,35 @@
 #!/usr/bin/env python3
-"""Live production probe for the M001/S02 endpoint repairs.
+"""Host-agnostic live production probe.
 
-Stdlib-only smoke test against the deployed ``chemic-ally.xyz`` site. It
-asserts:
+Stdlib-only smoke test against any deployment URL. It asserts:
 
 * the apex serves HTTP 200;
-* the trailing-slash ``/hplc/`` route serves HTTP 200, which proves the
-  Function URL path reconciliation from S02/T02 is live (without it the
-  route 301-loops);
-* the DB-backed ``/hplc/api/levels/`` endpoint fails fast with an explicit,
-  non-leaking HTTP 503 (D006: RDS-absent production). The request carries an
-  ``Origin`` header so CloudFront forwards it the way a browser would
-  (MEM009/L001); the body must be JSON with an ``error`` key and must not
-  contain any internal exception detail;
+* ``/hplc/`` serves HTTP 200;
+* the DB-backed ``/hplc/api/levels/`` endpoint returns HTTP 200 JSON with a
+  usable active level id. The request carries an ``Origin`` header so the
+  deployment sees a browser-shaped request; the body must not contain any
+  internal exception detail;
 * the calculator forms round-trip as real browser-shaped POSTs: the reaction
   balancer happy path (H2 + O2 -> H2O) returns HTTP 200 with the rendered
   result card, an impossible reaction still returns the explicit
   "Calculation Failed" card, and a valid equilibria system returns HTTP 200
   with a solved pH. The CSRF token is harvested from the form page's hidden
   input and the ``csrftoken`` cookie from that GET rides along in a shared
-  cookie jar, with an ``Origin`` header because CloudFront does not forward
-  ``Referer`` (MEM009/L001).
+  cookie jar, with an ``Origin`` header so browser-shaped CSRF checks pass.
 
-Set ``CHEMICALLY_PROBE_BASE_URL`` to point the probe at a local server; it
-defaults to production. Each target prints one PASS/FAIL line; the process
-exits non-zero if any check fails.
+Set ``CHEMICALLY_PROBE_BASE_URL`` to point the probe at any deployment; it
+defaults to ``https://chemic-ally.xyz``. Each target prints one PASS/FAIL
+line; the process exits non-zero if any check fails.
 
-The live score-token tamper check (R013/R014) mints a real token from
+The live Result token tamper check (R013/R014) mints a real token from
 ``POST /hplc/api/simulate/`` using a level id harvested from the DB-backed
-``GET /hplc/api/levels/``, submits it to ``POST /hplc/api/scores/`` (status
-recorded verbatim -- 201, or the D006 503), then submits a
-single-character-tampered copy that must be refused with the uniform
-non-disclosing 400. When the levels endpoint 503s under D006 no level id
-exists, so no token can be minted: the check then prints exactly one SKIP
-line -- never a pass, never a failure.
+``GET /hplc/api/levels/``, submits it through ``POST /hplc/api/scores/``
+(Run recording), then submits a single-character-tampered copy that must be
+refused with the uniform non-disclosing 400. A 201 means the Run was
+recorded. Under the retained production signed-cookie sessions the valid
+Result token reaches model validation and is refused with HTTP 400
+``{"errors": {"session_key": ...}}`` without persisting a Run; the probe
+reports that outcome explicitly rather than claiming the Run was recorded.
 """
 
 import http.cookiejar
@@ -44,6 +40,8 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass, field
+from typing import Any
 
 BASE_URL = os.environ.get(
     "CHEMICALLY_PROBE_BASE_URL", "https://chemic-ally.xyz"
@@ -120,9 +118,11 @@ def _post(path, data, origin=ORIGIN):
     """Submit a real urlencoded form POST through the CSRF flow.
 
     ChemicAlly's calculator views render the result directly on a valid POST
-    (no redirect), so a successful submission is asserted as HTTP 200. The
+    (no redirect), so a successful POST is asserted as HTTP 200. The
     CSRF token is read from the form page's hidden input and the matching
     ``csrftoken`` cookie from that GET is replayed by the shared cookie jar.
+    The ``Origin`` header matches the base URL so any deployment origin check
+    sees a browser-shaped request.
     """
     page_status, page = _request(path, origin=origin)
     match = CSRF_TOKEN_RE.search(page)
@@ -139,6 +139,22 @@ def _post(path, data, origin=ORIGIN):
     return _send(request)
 
 
+@dataclass(frozen=True)
+class ValidationResult:
+    """Common outcome returned by probe response validators."""
+
+    ok: bool
+    detail: str
+
+
+
+@dataclass(frozen=True)
+class LevelsValidation(ValidationResult):
+    """Validated levels response with the extracted usable level mappings."""
+
+    usable_levels: list[dict[str, Any]] = field(default_factory=list)
+
+
 def _run(label, fn, validate):
     """Run one probe, print a PASS/FAIL line, and return its verdict."""
     try:
@@ -146,38 +162,96 @@ def _run(label, fn, validate):
     except Exception as exc:  # noqa: BLE001 - probe reports, never raises
         print("FAIL: {} (transport error: {!r})".format(label, exc))
         return False
-    ok, detail = validate(status, body)
-    print("{}: {} ({})".format("PASS" if ok else "FAIL", label, detail))
-    return ok
+    verdict = validate(status, body)
+    print(
+        "{}: {} ({})".format(
+            "PASS" if verdict.ok else "FAIL", label, verdict.detail
+        )
+    )
+    return verdict.ok
 
 
 def _status_is(expected):
     def validate(status, body):
-        return status == expected, "status={}".format(status)
+        return ValidationResult(
+            status == expected, "status={}".format(status)
+        )
 
     return validate
 
 
-def _validate_db_api(status, body):
-    problems = []
-    if status != 503:
-        problems.append("status={} (want 503)".format(status))
-    payload = None
+def _level_objects(payload):
+    """Return the list of level mappings from a levels payload, or None."""
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict):
+        results = payload.get("results")
+        if isinstance(results, list):
+            return results
+    return None
+
+
+def _is_usable_id(value):
+    """Return whether *value* is a positive integer level or score id."""
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _usable_levels(payload):
+    """Return usable level mappings in *payload*, or None if malformed.
+
+    An empty list means the payload is a valid level list but carries no
+    usable active level id.
+    """
+    levels = _level_objects(payload)
+    if levels is None:
+        return None
+    return [
+        level
+        for level in levels
+        if isinstance(level, dict) and _is_usable_id(level.get("id"))
+    ]
+
+
+def _json_or_none(text):
+    """Parse JSON text, returning None on malformed input."""
     try:
-        payload = json.loads(body)
+        return json.loads(text)
     except ValueError:
-        problems.append("body is not JSON")
-    if payload is not None and not (
-        isinstance(payload, dict) and "error" in payload
-    ):
-        problems.append("JSON body has no 'error' key")
+        return None
+
+
+def _leak_problems(body):
+    """Return leak-marker failure messages for *body*."""
     leaked = [marker for marker in LEAK_MARKERS if marker in body]
     if leaked:
-        problems.append("leaked marker(s): " + ", ".join(leaked))
+        return ["leaked marker(s): " + ", ".join(leaked)]
+    return []
+
+
+def _validate_levels_response(status, body) -> LevelsValidation:
+    """Validate a levels response and carry usable level mappings."""
+    problems = []
+    if status != 200:
+        problems.append("status={} (want 200)".format(status))
+    payload = _json_or_none(body)
+    if payload is None:
+        problems.append("body is not JSON")
+    usable_levels = []
+    if payload is not None:
+        levels = _usable_levels(payload)
+        if levels is None:
+            problems.append("JSON body is not a level list")
+        elif not levels:
+            problems.append("no usable active level id in JSON body")
+        else:
+            usable_levels = levels
+    problems.extend(_leak_problems(body))
     detail = "status={}".format(status)
+    if usable_levels:
+        detail += ", usable level id={}".format(usable_levels[0]["id"])
     if problems:
         detail += "; " + "; ".join(problems)
-    return not problems, detail
+    return LevelsValidation(not problems, detail, usable_levels)
 
 
 def _validate_balanced(status, body):
@@ -188,7 +262,9 @@ def _validate_balanced(status, body):
         problems.append("result card LaTeX ('ce{') missing")
     if "Calculation Failed" in body:
         problems.append("'Calculation Failed' shown for a valid reaction")
-    return not problems, "; ".join(problems) or "status=200, result card present"
+    return ValidationResult(
+        not problems, "; ".join(problems) or "status=200, result card present"
+    )
 
 
 def _validate_calculation_failed(status, body):
@@ -197,10 +273,10 @@ def _validate_calculation_failed(status, body):
         problems.append("status={} (want 200)".format(status))
     if "Calculation Failed" not in body:
         problems.append("'Calculation Failed' card missing")
-    leaked = [marker for marker in LEAK_MARKERS if marker in body]
-    if leaked:
-        problems.append("leaked marker(s): " + ", ".join(leaked))
-    return not problems, "; ".join(problems) or "status=200, error card present"
+    problems.extend(_leak_problems(body))
+    return ValidationResult(
+        not problems, "; ".join(problems) or "status=200, error card present"
+    )
 
 
 def _validate_equilibria(status, body):
@@ -211,16 +287,18 @@ def _validate_equilibria(status, body):
         problems.append("solved pH result missing")
     if "Calculation Failed" in body:
         problems.append("'Calculation Failed' shown for a valid system")
-    return not problems, "; ".join(problems) or "status=200, pH solved"
+    return ValidationResult(
+        not problems, "; ".join(problems) or "status=200, pH solved"
+    )
 
 
 # ---------------------------------------------------------------------------
-# Live score-token tamper check (R013/R014, S05-T06)
+# Live Result token tamper check (R013/R014, S05-T06)
 # ---------------------------------------------------------------------------
 
-# The browser client's simulate shape (mirrors the ``valid_simulate_payload``
-# fixture in tests/hplc_simulator/conftest.py): level_id plus mobile_phase,
-# column and operation configs.
+# The browser client's simulate shape mirrors the ``valid_simulate_payload``
+# fixture in tests/hplc_simulator/conftest.py: level_id plus mobile_phase,
+# column, and operation configs.
 SIMULATE_MOBILE_PHASE = {
     "start_b": 5,
     "end_b": 95,
@@ -246,17 +324,6 @@ SIMULATE_OPERATION = {
 # (hplc_simulator.views.SCORE_REJECTION_ERROR).
 UNIFORM_TOKEN_REJECTION = "Invalid or expired result token"
 
-# Printed verbatim (exactly one line) when the DB-backed levels endpoint is
-# the documented D006 503, so no signed token can be obtained. A SKIP is
-# neither a pass nor a failure: the tamper/replay/persistence claims stay
-# unit-proven until an environment with a database exercises them.
-SKIP_TAMPER_LINE = (
-    "SKIP: live score-token tamper check "
-    "(db-backed /hplc/api/levels/ returns 503 under D006; "
-    "no level id available) — replay/persistence claims remain unit-proven"
-)
-
-
 def _csrf_token():
     """Return the csrftoken cookie value from the shared jar, if any.
 
@@ -273,7 +340,7 @@ def _csrf_token():
 
 
 def _post_json(path, payload, csrf_token=None):
-    """POST a JSON body with an Origin header (MEM009/L001).
+    """POST a JSON body with an Origin header.
 
     DRF APIViews are csrf_exempt, so no CSRF header is required; the token is
     sent only when the server actually set the cookie, and the observation
@@ -288,24 +355,6 @@ def _post_json(path, payload, csrf_token=None):
     return _send(request)
 
 
-def _extract_level_id(body):
-    """First active level id from the levels payload, or None."""
-    try:
-        payload = json.loads(body)
-    except ValueError:
-        return None
-    if isinstance(payload, list):
-        levels = payload
-    elif isinstance(payload, dict):
-        levels = payload.get("results") or []
-    else:
-        return None
-    for level in levels:
-        if isinstance(level, dict) and level.get("id") is not None:
-            return level["id"]
-    return None
-
-
 def _tamper_token(token):
     """Flip one character inside the token (index computed, not pasted)."""
     index = len(token) // 2
@@ -313,17 +362,58 @@ def _tamper_token(token):
     return token[:index] + replacement + token[index + 1:]
 
 
+def _validate_valid_recording(status, body):
+    """Assert the valid Result token reached Run recording.
+
+    A deployment with DB-backed sessions records the Run and answers 201
+    ("Run recorded"). The production settings keep signed-cookie sessions: a
+    fresh or persisted signed cookie cannot supply a storable 40-character
+    session key, so Run recording accepts the Result token and reaches model
+    validation, answering 400 with only ``session_key`` errors and no Run
+    persisted. Accept that known validation shape while reporting it
+    truthfully; never accept the uniform token rejection or a 5xx.
+    """
+    if status == 201:
+        payload = _json_or_none(body)
+        if (
+            isinstance(payload, dict)
+            and payload.get("status") == "score recorded"
+            and _is_usable_id(payload.get("score_id"))
+        ):
+            return ValidationResult(True, "Run recorded (201)")
+        return ValidationResult(
+            False,
+            "status=201 body={!r} (want score recorded response)".format(
+                body[:200]
+            ),
+        )
+    if status == 400:
+        payload = _json_or_none(body)
+        if (
+            isinstance(payload, dict)
+            and set(payload) == {"errors"}
+            and isinstance(payload["errors"], dict)
+            and set(payload["errors"]) == {"session_key"}
+        ):
+            return ValidationResult(
+                True,
+                "Result token accepted; Run not persisted under "
+                "signed-cookie sessions (400 session_key validation)",
+            )
+    return ValidationResult(
+        False, "status={} body={!r}".format(status, body[:200])
+    )
+
+
 def _validate_token_rejection(status, body, token):
     """Assert the tampered POST got the uniform non-disclosing 400."""
     problems = []
     if status != 400:
-        problems.append("status={} (want 400, not 503/500)".format(status))
-    try:
-        payload = json.loads(body)
-    except ValueError:
-        payload = None
+        problems.append("status={} (want 400)".format(status))
+    payload = _json_or_none(body)
+    if payload is None:
         problems.append("body is not JSON")
-    if payload is not None:
+    else:
         if set(payload) != {"error"}:
             problems.append(
                 "body keys={} (want exactly ['error'])".format(sorted(payload))
@@ -336,39 +426,36 @@ def _validate_token_rejection(status, body, token):
             )
     if token and token in body:
         problems.append("rejection body echoes the submitted token")
-    leaked = [marker for marker in LEAK_MARKERS if marker in body]
-    if leaked:
-        problems.append("leaked marker(s): " + ", ".join(leaked))
-    return not problems, "; ".join(problems) or "uniform non-disclosing 400"
+    problems.extend(_leak_problems(body))
+    return ValidationResult(
+        not problems, "; ".join(problems) or "uniform non-disclosing 400"
+    )
 
 
-def _live_score_token_tamper_check():
-    """Live proof that the deployed site refuses a forged result_token.
+def _live_result_token_tamper_check():
+    """Live proof of the Result token flow and forgery refusal.
 
-    Returns True (PASS), False (FAIL), or None (SKIP: the DB-backed
-    ``/hplc/api/levels/`` endpoint returns the D006 503, so no level id --
-    and therefore no server-signed token -- can be obtained).
+    Returns True (PASS) or False (FAIL). There is no skip path: a deployment
+    whose DB-backed ``/hplc/api/levels/`` endpoint is not a usable 200 fails.
+    A valid Result token must reach Run recording: HTTP 201 records the Run;
+    the known signed-cookie HTTP 400 with only ``session_key`` errors means
+    the Result token was accepted but the Run was not persisted.
     """
     try:
-        # 1. A level id from the real, DB-backed levels endpoint. Under D006
-        #    this endpoint answers the non-leaking 503 and the check cannot
-        #    run: SKIP with exactly one line. Never invent a level id, and
-        #    never treat the 503 as a pass of the tamper contract.
+        # 1. A level id from the real, DB-backed levels endpoint. Never
+        #    invent a level id, and treat a non-200 or unusable payload as a
+        #    failure rather than skipping.
         levels_status, levels_body = _request(
             "/hplc/api/levels/", origin=ORIGIN
         )
-        if levels_status == 503:
-            print(SKIP_TAMPER_LINE)
-            return None
-        level_id = _extract_level_id(levels_body) if levels_status == 200 else None
-        if level_id is None:
+        levels = _validate_levels_response(levels_status, levels_body)
+        if not levels.ok:
             print(
-                "FAIL: live score-token tamper check (levels endpoint "
-                "returned status={} with no usable level id)".format(
-                    levels_status
-                )
+                "FAIL: live Result token tamper check (levels endpoint "
+                "returned {})".format(levels.detail)
             )
             return False
+        level_id = levels.usable_levels[0]["id"]
 
         # 2. Mint a real token from the live simulate endpoint, using the
         #    browser client's payload shape and the shared-jar CSRF harvest.
@@ -383,25 +470,23 @@ def _live_score_token_tamper_check():
         sim_status, sim_body = _post_json(
             "/hplc/api/simulate/", simulate_payload, csrf_token=csrf
         )
-        try:
-            sim = json.loads(sim_body)
-        except ValueError:
+        sim = _json_or_none(sim_body)
+        if not isinstance(sim, dict):
             sim = {}
-        token = sim.get("result_token") if isinstance(sim, dict) else None
+        token = sim.get("result_token")
         if sim_status != 200 or not isinstance(token, str) or not token:
             print(
-                "FAIL: live score-token tamper check (simulate endpoint "
+                "FAIL: live Result token tamper check (simulate endpoint "
                 "returned status={} body={!r})".format(
                     sim_status, sim_body[:200]
                 )
             )
             return False
 
-        # 3. The legitimate submission: 201 is the goal; the D006 503 is
-        #    tolerated and recorded verbatim, because token verification runs
-        #    before any DB access and the 400 below is the actual contract.
+        # 3. The legitimate Run recording request: submit the server-signed
+        #    Result token through Run recording.
         metrics = sim.get("metrics") or {}
-        submission = {
+        recording_request = {
             "result_token": token,
             "level_id": level_id,
             "total_run_time": metrics.get("total_run_time"),
@@ -414,28 +499,29 @@ def _live_score_token_tamper_check():
         _request("/hplc/api/scores/", origin=ORIGIN)
         csrf = _csrf_token()
         valid_status, valid_body = _post_json(
-            "/hplc/api/scores/", submission, csrf_token=csrf
+            "/hplc/api/scores/", recording_request, csrf_token=csrf
         )
-        if valid_status not in (201, 503):
+        valid = _validate_valid_recording(valid_status, valid_body)
+        if not valid.ok:
             print(
-                "FAIL: live score-token tamper check (valid token POST "
-                "returned status={} body={!r})".format(
-                    valid_status, valid_body[:200]
-                )
+                "FAIL: live Result token tamper check (valid Result token "
+                "POST returned {})".format(valid.detail)
             )
             return False
+        valid_note = valid.detail
 
         # 4. The tamper: one flipped character must be refused with the
-        #    uniform non-disclosing 400 -- before any DB access, so this
-        #    assertion holds even in the D006-degraded production.
+        #    uniform non-disclosing 400.
         tampered = _tamper_token(token)
-        submission["result_token"] = tampered
+        recording_request["result_token"] = tampered
         tampered_status, tampered_body = _post_json(
-            "/hplc/api/scores/", submission, csrf_token=csrf
+            "/hplc/api/scores/", recording_request, csrf_token=csrf
         )
-        ok, rejection_detail = _validate_token_rejection(
+        rejection = _validate_token_rejection(
             tampered_status, tampered_body, tampered
         )
+        ok = rejection.ok
+        rejection_detail = rejection.detail
         if csrf:
             csrf_note = (
                 "csrftoken cookie set by /hplc/api/; sent as X-CSRFToken"
@@ -445,26 +531,22 @@ def _live_score_token_tamper_check():
                 "no csrftoken cookie set by /hplc/api/; no CSRF header sent "
                 "-- CSRF not required, observed empirically"
             )
-        if valid_status == 201:
-            valid_note = "accepted (201)"
-        else:
-            valid_note = "D006 503 recorded verbatim"
         detail = (
-            "valid token POST -> {} ({}); tampered token POST -> {} ({}); "
-            "[{}]".format(
+            "valid Result token POST -> {} ({}); tampered Result token POST "
+            "-> {} ({}); [{}]".format(
                 valid_status, valid_note, tampered_status, rejection_detail,
                 csrf_note,
             )
         )
         print(
-            "{}: live score-token tamper check ({})".format(
+            "{}: live Result token tamper check ({})".format(
                 "PASS" if ok else "FAIL", detail
             )
         )
         return ok
     except Exception as exc:  # noqa: BLE001 - probe reports, never raises
         print(
-            "FAIL: live score-token tamper check (transport error: {!r})".format(
+            "FAIL: live Result token tamper check (transport error: {!r})".format(
                 exc
             )
         )
@@ -484,9 +566,9 @@ def main():
             _status_is(200),
         ),
         (
-            "GET /hplc/api/levels/ (Origin) -> 503 non-leaking JSON",
+            "GET /hplc/api/levels/ (Origin) -> 200 usable active level JSON",
             lambda: _request("/hplc/api/levels/", origin=ORIGIN),
-            _validate_db_api,
+            _validate_levels_response,
         ),
         (
             "POST /calculate/reaction_balancer (H2 O2 -> H2O) -> 200 balanced",
@@ -509,24 +591,14 @@ def main():
     for label, fn, validate in checks:
         all_ok = _run(label, fn, validate) and all_ok
 
-    # The tamper check runs outside ``_run``: it owns its one-line SKIP
-    # output, and a SKIP is neither a pass nor a failure.
-    skipped = False
-    tamper_outcome = _live_score_token_tamper_check()
-    if tamper_outcome is False:
+    # The tamper check runs outside ``_run`` because it owns its multi-step
+    # flow and prints a single PASS/FAIL line like the other targets.
+    if not _live_result_token_tamper_check():
         all_ok = False
-    elif tamper_outcome is None:
-        skipped = True
 
     print("---")
     if all_ok:
-        if skipped:
-            print(
-                "RESULT: ALL PASS "
-                "(1 check skipped: live score-token tamper check)"
-            )
-        else:
-            print("RESULT: ALL PASS")
+        print("RESULT: ALL PASS")
     else:
         print("RESULT: FAILURES PRESENT")
     return 0 if all_ok else 1
