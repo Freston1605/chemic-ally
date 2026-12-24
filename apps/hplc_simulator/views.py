@@ -22,9 +22,9 @@ from .simulation.engine import (
     ColumnConfig,
     MobilePhaseConfig,
     OperationConfig,
-    calculate_score,
     generate_chromatogram,
 )
+from .simulation.scoring import calculate_score
 from .tokens import sign_result_token
 
 logger = logging.getLogger(__name__)

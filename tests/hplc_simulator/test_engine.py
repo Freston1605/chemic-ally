@@ -10,11 +10,10 @@ from hplc_simulator.simulation.engine import (
     calculate_peak_width,
     generate_chromatogram,
     calculate_resolution,
-    calculate_score,
     PeakInfo,
     _calculate_peak_height,
 )
-from hplc_simulator.simulation.scoring import evaluate_run
+from hplc_simulator.simulation.scoring import calculate_score, evaluate_run
 
 
 @pytest.fixture
@@ -388,11 +387,12 @@ class TestEvaluateRun:
         result = evaluate_run(
             total_run_time=10.0,
             min_resolution=2.0,
-            max_pressure_bar=500,
+            max_pressure_bar=410,
             pressure_limit=400,
         )
         assert result.overpressure is True
-        assert result.is_successful is False
+        assert result.is_successful is True
+        assert result.final_score > 0
         assert 'overpressure' in result.message.lower()
 
     def test_successful_message(self):

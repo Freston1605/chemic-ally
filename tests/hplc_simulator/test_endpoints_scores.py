@@ -33,7 +33,7 @@ from django.urls import reverse
 from rest_framework.test import APIClient
 
 from hplc_simulator.models import LevelProgress, UserScore
-from hplc_simulator.simulation.engine import calculate_score
+from hplc_simulator.simulation.scoring import calculate_score
 
 
 def server_score(total_run_time, api_level, min_resolution=1.8,

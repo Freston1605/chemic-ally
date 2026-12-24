@@ -21,7 +21,7 @@ from django.db import IntegrityError
 
 from .models import Level, LevelProgress, UserScore
 from .serializers import ScoreSubmissionSerializer
-from .simulation.engine import calculate_score
+from .simulation.scoring import calculate_score
 from .tokens import hash_result_token, verify_result_token
 
 
