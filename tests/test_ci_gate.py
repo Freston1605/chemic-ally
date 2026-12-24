@@ -85,10 +85,11 @@ BASE_DEPENDENCIES = (
     "numpy>=2.1.0,<3",
     "scipy>=1.14.0,<2",
 )
+DJ_DATABASE_URL_PIN = "dj-database-url==3.2.0"
 PRODUCTION_EXTRA = (
     "gunicorn==22.0.0",
     "psycopg2-binary",
-    "dj-database-url==3.2.0",
+    DJ_DATABASE_URL_PIN,
 )
 DEV_DEPENDENCIES = (
     "pytest==8.4.0",
@@ -100,7 +101,7 @@ DEV_DEPENDENCIES = (
     "django-stubs==6.1.3",
     "pre-commit==4.7.0",
     "psycopg2-binary==2.9.13",
-    "dj-database-url==3.2.0",
+    DJ_DATABASE_URL_PIN,
     "pyyaml>=6.0.1",
 )
 def _requirement_name(requirement):

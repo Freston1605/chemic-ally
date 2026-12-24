@@ -191,8 +191,8 @@ def _level_objects(payload):
     return None
 
 
-def _is_usable_level_id(value):
-    """Return whether *value* is a positive integer level id."""
+def _is_usable_id(value):
+    """Return whether *value* is a positive integer level or score id."""
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
@@ -208,7 +208,7 @@ def _usable_levels(payload):
     return [
         level
         for level in levels
-        if isinstance(level, dict) and _is_usable_level_id(level.get("id"))
+        if isinstance(level, dict) and _is_usable_id(level.get("id"))
     ]
 
 
@@ -378,9 +378,7 @@ def _validate_valid_recording(status, body):
         if (
             isinstance(payload, dict)
             and payload.get("status") == "score recorded"
-            and isinstance(payload.get("score_id"), int)
-            and not isinstance(payload.get("score_id"), bool)
-            and payload["score_id"] > 0
+            and _is_usable_id(payload.get("score_id"))
         ):
             return ValidationResult(True, "Run recorded (201)")
         return ValidationResult(

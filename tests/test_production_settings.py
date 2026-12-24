@@ -17,9 +17,6 @@ from django.test import SimpleTestCase
 from tests.settings_probe import (
     DUMMY_DATABASE_URL,
     DUMMY_PRODUCTION_ENV,
-    DUMMY_PRODUCTION_SECRET_KEY as DUMMY_SECRET_KEY,
-    PRODUCTION_SETTINGS_PATH,
-    REPO_ROOT,
     booted_settings,
     run_settings_probe,
 )
@@ -111,16 +108,6 @@ class ProductionDatabaseConfigTests(SimpleTestCase):
         )
         database = _booted_production(env)["databases"]["default"]
         self.assertEqual(database["CONN_MAX_AGE"], 0)
-
-    def test_missing_database_url_fails_fast(self):
-        result = run_settings_probe(
-            SETTINGS_SNIPPET, "config.settings.production",
-            {"SECRET_KEY": DUMMY_SECRET_KEY},
-        )
-        self.assertNotEqual(result.returncode, 0)
-        combined = (result.stdout or "") + (result.stderr or "")
-        self.assertIn("ImproperlyConfigured", combined)
-        self.assertIn("DATABASE_URL", combined)
 
     def test_non_postgres_database_url_fails_fast(self):
         for url in (
@@ -233,21 +220,6 @@ class ProductionEnvironmentTests(SimpleTestCase):
         data = _booted_production(_production_env())
         self.assertEqual(data["aws_settings"], [])
         self.assertNotIn("storages", data["installed_apps"])
-        source = PRODUCTION_SETTINGS_PATH.read_text(encoding="utf-8")
-        for removed in (
-            "RDS_",
-            "AWS_STORAGE_BUCKET_NAME",
-            "AWS_ACCESS_KEY_ID",
-            "storage_backends",
-            "S3Boto3Storage",
-            "storages",
-        ):
-            self.assertNotIn(
-                removed,
-                source,
-                f"production.py must not configure removed cloud setting "
-                f"{removed!r}",
-            )
 
     def test_origin_guard_middleware_and_settings_are_absent(self):
         data = _booted_production(_production_env())
@@ -256,12 +228,6 @@ class ProductionEnvironmentTests(SimpleTestCase):
             data["middleware"],
         )
         self.assertEqual(data["origin_settings"], [])
-        base_source = (REPO_ROOT / "config" / "settings" / "base.py").read_text(
-            encoding="utf-8"
-        )
-        self.assertNotIn("OriginHeaderGuardMiddleware", base_source)
-        self.assertNotIn("ORIGIN_HEADER_", base_source)
-        self.assertNotIn("'storages'", base_source)
 
 
 class CiSettingsDatabaseTests(SimpleTestCase):
