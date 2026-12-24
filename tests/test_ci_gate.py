@@ -58,6 +58,22 @@ from tests.uv_guard_shared import (
 )
 
 
+class _CIGateMutationAssertions:
+    """Shared mutation-negative assertion for CI workflow guard classes."""
+
+    MUTATION_MESSAGE = "guard missed mutation"
+    DEFAULT_GUARD = None
+
+    def _assert_mutations_rejected(self, mutations, guard=None):
+        assert_mutations_rejected(
+            self,
+            CI_WORKFLOW.read_text(encoding="utf-8"),
+            mutations,
+            guard or self.DEFAULT_GUARD,
+            self.MUTATION_MESSAGE,
+            replace_all=True,
+        )
+
 BASE_DEPENDENCIES = (
     "chempy==0.9.0",
     "Django==5.2.20",
@@ -2102,18 +2118,10 @@ class UVWorkflowWiringTests(SimpleTestCase):
 
 
 
-class UVWorkflowWiringNegativeTests(SimpleTestCase):
+class UVWorkflowWiringNegativeTests(_CIGateMutationAssertions, SimpleTestCase):
     """Mutation negatives prove the #107 uv workflow guards are not vacuous."""
 
-    def _assert_mutations_rejected(self, mutations, guard):
-        assert_mutations_rejected(
-            self,
-            CI_WORKFLOW.read_text(encoding="utf-8"),
-            mutations,
-            guard,
-            "uv workflow guard missed mutation",
-            replace_all=True,
-        )
+    MUTATION_MESSAGE = "uv workflow guard missed mutation"
 
     def test_setup_and_pin_mutations_are_detected(self):
         def guard(text):
@@ -2536,18 +2544,13 @@ class DependencyAuditGateTests(SimpleTestCase):
         )
 
 
-class SecurityScanWorkflowNegativeTests(SimpleTestCase):
+class SecurityScanWorkflowNegativeTests(
+    _CIGateMutationAssertions, SimpleTestCase
+):
     """Mutation negatives prove the #108 security-scan guards are not vacuous."""
 
-    def _assert_mutations_rejected(self, mutations):
-        assert_mutations_rejected(
-            self,
-            CI_WORKFLOW.read_text(encoding="utf-8"),
-            mutations,
-            _security_scan_job_errors,
-            "security-scan guard missed mutation",
-            replace_all=True,
-        )
+    MUTATION_MESSAGE = "security-scan guard missed mutation"
+    DEFAULT_GUARD = staticmethod(_security_scan_job_errors)
 
     def test_export_step_mutations_are_detected(self):
         self._assert_mutations_rejected(
@@ -3149,19 +3152,10 @@ class TyTypecheckDocsGuardTests(SimpleTestCase):
 class TyTypecheckDocsNegativeTests(SimpleTestCase):
     """Mutation negatives prove the ty documentation guards are not vacuous."""
 
-    def _assert_mutations_rejected(self, text, mutations, guard):
-        assert_mutations_rejected(
-            self,
-            text,
-            mutations,
-            guard,
-            "docs guard missed mutation",
-            replace_all=True,
-        )
-
     def test_agents_docs_ty_guards(self):
         text = AGENTS_DOC.read_text(encoding="utf-8")
-        self._assert_mutations_rejected(
+        assert_mutations_rejected(
+            self,
             text,
             (
                 ("missing-ty-command", "ty check", "mypy ."),
@@ -3175,11 +3169,14 @@ class TyTypecheckDocsNegativeTests(SimpleTestCase):
                 ),
             ),
             _agents_doc_errors,
+            "docs guard missed mutation",
+            replace_all=True,
         )
 
     def test_readme_ty_guards(self):
         text = README.read_text(encoding="utf-8")
-        self._assert_mutations_rejected(
+        assert_mutations_rejected(
+            self,
             text,
             (
                 ("missing-ty-command", "ty check", "mypy ."),
@@ -3192,6 +3189,8 @@ class TyTypecheckDocsNegativeTests(SimpleTestCase):
                 ),
             ),
             _readme_doc_errors,
+            "docs guard missed mutation",
+            replace_all=True,
         )
 
     def test_readme_missing_trailing_newline_is_rejected(self):
@@ -3203,7 +3202,8 @@ class TyTypecheckDocsNegativeTests(SimpleTestCase):
 
     def test_ops_playbook_ty_guards(self):
         text = OPS_PLAYBOOK.read_text(encoding="utf-8")
-        self._assert_mutations_rejected(
+        assert_mutations_rejected(
+            self,
             text,
             (
                 ("missing-typecheck-order", "Typecheck (ty), ", ""),
@@ -3215,6 +3215,8 @@ class TyTypecheckDocsNegativeTests(SimpleTestCase):
                 ("missing-parallelism", "parallel jobs", "serial jobs"),
             ),
             _ops_playbook_doc_errors,
+            "docs guard missed mutation",
+            replace_all=True,
         )
 
 
