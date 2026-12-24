@@ -100,7 +100,7 @@ class TestResultTokenHashUniqueness:
                 _score_row(hash_level, 'session-b', 'a' * 64).save()
 
     def test_multiple_null_hashes_coexist(self, db, hash_level):
-        """NULL hashes do not collide: legacy rows and the D006 path stay valid.
+        """NULL hashes do not collide: legacy rows stay valid.
 
         PostgreSQL and SQLite both treat NULLs as distinct under a unique
         index, which is what lets pre-migration rows and any degraded path

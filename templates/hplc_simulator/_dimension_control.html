@@ -1,0 +1,28 @@
+              <div class="ca-slider-group">
+                <div class="ca-slider-header">
+                  <label for="{{ prefix }}-number" data-validation-field="{{ field }}">{{ label }}</label>
+                  <span class="value" x-text="params.{{ field }} + ' {{ unit }}'"></span>
+                </div>
+                <div class="ca-dimension-controls">
+                  <input type="range" class="ca-slider" id="{{ prefix }}-slider"
+                         data-dimension-field="{{ field }}"
+                         data-contract-key="{{ contract_key }}"
+                         min="{{ minimum }}"
+                         max="{{ maximum }}"
+                         step="any"
+                         x-model.number="params.{{ field }}"
+                         @input="onDimensionSlider('{{ field }}', $event)"
+                         @change="updateSliderFill($event)">
+                  <input type="number" class="ca-number-input" id="{{ prefix }}-number"
+                         data-dimension-field="{{ field }}"
+                         data-contract-key="{{ contract_key }}"
+                         min="{{ minimum }}"
+                         max="{{ maximum }}"
+                         step="any"
+                         x-model.number="params.{{ field }}"
+                         @input="syncDimensionSlider('{{ field }}', $event)"
+                         @change="onDimensionNumberCommit('{{ field }}', $event)"
+                         @keydown.enter.prevent="onDimensionNumberCommit('{{ field }}', $event)">
+                </div>
+                <div class="ca-slider-extremes"><span>{{ minimum }}</span><span>{{ maximum }}</span></div>
+              </div>

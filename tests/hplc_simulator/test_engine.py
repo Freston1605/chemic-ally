@@ -13,7 +13,6 @@ from hplc_simulator.simulation.engine import (
     PeakInfo,
     _calculate_peak_height,
 )
-from hplc_simulator.simulation.scoring import calculate_score, evaluate_run
 
 
 @pytest.fixture
@@ -248,7 +247,7 @@ class TestGenerateChromatogram:
         assert result.total_run_time > 0
         assert result.max_pressure_bar >= 0
 
-    def test_overpressure_detected(
+    def test_high_pressure_is_reported_as_raw_metrics_only(
         self, sample_analytes, standard_column, standard_mobile,
     ):
         op = OperationConfig(
@@ -257,9 +256,12 @@ class TestGenerateChromatogram:
             injection_volume_ul=10,
         )
         result = generate_chromatogram(
-            sample_analytes, standard_column, standard_mobile, op, max_pressure_bar=100
+            sample_analytes, standard_column, standard_mobile, op
         )
-        assert result.overpressure
+        assert result.max_pressure_bar > 400
+        assert result.total_run_time > 0
+        assert len(result.time) > 1
+        assert not hasattr(result, 'overpressure')
 
     def test_peaks_generated(
         self, sample_analytes, standard_column, standard_mobile, standard_operation
@@ -312,109 +314,6 @@ class TestResolution:
         ]
         rs, pair = calculate_resolution(peaks)
         assert pair == ('A', 'B')
-
-
-class TestScoring:
-    def test_successful_run(self):
-        score, success = calculate_score(
-            total_run_time=10.0,
-            min_resolution=2.0,
-            max_pressure_bar=150,
-            pressure_limit=400,
-            base_points=10000,
-        )
-        assert success is True
-        assert score > 0
-
-    def test_failed_resolution(self):
-        score, success = calculate_score(
-            total_run_time=10.0,
-            min_resolution=1.0,
-            max_pressure_bar=150,
-            pressure_limit=400,
-            base_points=10000,
-        )
-        assert success is False
-
-    def test_faster_run_scores_higher(self):
-        score_slow, _ = calculate_score(
-            total_run_time=20.0,
-            min_resolution=2.0,
-            max_pressure_bar=150,
-            base_points=10000,
-        )
-        score_fast, _ = calculate_score(
-            total_run_time=10.0,
-            min_resolution=2.0,
-            max_pressure_bar=150,
-            base_points=10000,
-        )
-        assert score_fast > score_slow
-
-    def test_higher_resolution_bonus(self):
-        score_low, _ = calculate_score(
-            total_run_time=10.0,
-            min_resolution=1.5,
-            max_pressure_bar=150,
-            base_points=10000,
-        )
-        score_high, _ = calculate_score(
-            total_run_time=10.0,
-            min_resolution=3.0,
-            max_pressure_bar=150,
-            base_points=10000,
-        )
-        assert score_high > score_low
-
-    def test_pressure_penalty(self):
-        score_low, _ = calculate_score(
-            total_run_time=10.0,
-            min_resolution=2.0,
-            max_pressure_bar=150,
-            base_points=10000,
-        )
-        score_high, _ = calculate_score(
-            total_run_time=10.0,
-            min_resolution=2.0,
-            max_pressure_bar=350,
-            base_points=10000,
-        )
-        assert score_low > score_high
-
-
-class TestEvaluateRun:
-    def test_overpressure_message(self):
-        result = evaluate_run(
-            total_run_time=10.0,
-            min_resolution=2.0,
-            max_pressure_bar=410,
-            pressure_limit=400,
-        )
-        assert result.overpressure is True
-        assert result.is_successful is True
-        assert result.final_score > 0
-        assert 'overpressure' in result.message.lower()
-
-    def test_successful_message(self):
-        result = evaluate_run(
-            total_run_time=10.0,
-            min_resolution=2.5,
-            max_pressure_bar=150,
-        )
-        assert result.is_successful is True
-        assert result.final_score > 0
-
-    def test_score_breakdown_components(self):
-        result = evaluate_run(
-            total_run_time=10.0,
-            min_resolution=2.0,
-            max_pressure_bar=150,
-            base_points=10000,
-        )
-        assert result.base_score > 0
-        assert result.pressure_penalty == 0.0
-        assert result.resolution_bonus > 0
-        assert result.final_score == result.base_score + result.resolution_bonus
 
 
 class TestPeakHeight:

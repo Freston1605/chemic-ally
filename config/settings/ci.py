@@ -4,12 +4,13 @@ This module exists solely for the GitHub Actions ``test`` job. It reuses the
 production security posture (``config.settings.production``) so that
 ``manage.py check --deploy --fail-level WARNING`` genuinely gates on Django's
 deployment checklist, but it swaps the PostgreSQL database for Django's
-``dummy`` backend because the CI job has no RDS instance to connect to (the
-driver itself ships via ``requirements/development.txt`` -- S05-T06's settings
-matrix boots the production module in a subprocess, which imports it).
+``dummy`` backend because the CI job has no database to connect to (the
+driver itself ships via the uv-managed dev dependency group -- S05-T06's
+settings matrix boots the production module in a subprocess, which imports
+it).
 
-**This module is CI-only and is never deployed.** The Lambda container sets
-``DJANGO_SETTINGS_MODULE=config.settings.production`` (see ``template.yaml``);
+**This module is CI-only and is never deployed.** Production runs the
+portable container with ``DJANGO_SETTINGS_MODULE=config.settings.production``;
 only the CI workflow imports this file.
 
 The ``os.environ.setdefault`` calls below MUST run before the production
@@ -32,19 +33,17 @@ os.environ.setdefault(
     "SECRET_KEY",
     "ci-only-insecure-key-0123456789-abcdefghij-ABCDEFGHIJ-xyz",
 )
-os.environ.setdefault("RDS_DB_NAME", "ci")
-os.environ.setdefault("RDS_USERNAME", "ci")
-os.environ.setdefault("RDS_PASSWORD", "ci")
-os.environ.setdefault("RDS_HOSTNAME", "localhost")
-os.environ.setdefault("RDS_PORT", "5432")
-os.environ.setdefault("AWS_STORAGE_BUCKET_NAME", "ci-placeholder-bucket")
+os.environ.setdefault(
+    "DATABASE_URL",
+    "postgres://ci:ci@localhost:5432/ci",
+)
 
 from config.settings.production import *  # noqa: E402,F401,F403
 
-# No database is available in the CI test job (D006 leaves RDS absent in
-# production too), so the dummy backend lets `check --deploy` and
-# `makemigrations --check` run without a connection. The postgres driver is
-# still installed via requirements/development.txt -- S05-T06's settings
-# matrix boots config.settings.production in a subprocess, and importing the
-# models under the postgresql ENGINE requires it.
+# No database is available in the CI test job, so the dummy backend lets
+# `check --deploy` and `makemigrations --check` run without a connection. The
+# postgres driver is still installed via the uv-managed dev dependency group
+# -- S05-T06's settings matrix boots config.settings.production in a
+# subprocess, and importing the models under the postgresql ENGINE requires
+# it.
 DATABASES = {"default": {"ENGINE": "django.db.backends.dummy"}}
