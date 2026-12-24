@@ -2,8 +2,8 @@
 Production settings for ChemicAlly.
 
 Overrides and extends base settings for the production environment.
-Expects all required secrets and credentials to be supplied via
-environment variables (injected by the Lambda runtime or environment).
+Required values and optional deployment knobs are supplied through
+environment variables so the same image can run on any container host.
 """
 
 import os
@@ -11,6 +11,7 @@ import re
 
 from typing import cast
 
+import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
 from config.settings.base import *  # noqa: F403
 from config.settings.base import LOGGING as BASE_LOGGING
@@ -23,12 +24,12 @@ from config.settings.base import REST_FRAMEWORK as BASE_REST_FRAMEWORK
 
 def _required_env(key: str) -> str:
     """Return the value of *key* or raise a descriptive error."""
-    try:
-        return os.environ[key]
-    except KeyError:
+    value = os.environ.get(key)
+    if value is None or not value.strip():
         raise ImproperlyConfigured(
             f"Production setting requires environment variable '{key}' to be set."
-        ) from None
+        )
+    return value
 
 
 # ---------------------------------------------------------------------------
@@ -42,9 +43,14 @@ SECRET_KEY = _required_env("SECRET_KEY")
 _allowed = os.environ.get("ALLOWED_HOSTS", ".chemic-ally.xyz")
 ALLOWED_HOSTS += [h.strip() for h in _allowed.split() if h.strip()]  # noqa: F405
 
+_csrf_trusted_origins = os.environ.get(
+    "CSRF_TRUSTED_ORIGINS",
+    "https://chemic-ally.xyz https://www.chemic-ally.xyz",
+)
 CSRF_TRUSTED_ORIGINS = [
-    "https://chemic-ally.xyz",
-    "https://www.chemic-ally.xyz",
+    origin.strip()
+    for origin in _csrf_trusted_origins.replace(",", " ").split()
+    if origin.strip()
 ]
 
 
@@ -54,19 +60,15 @@ CSRF_TRUSTED_ORIGINS = [
 
 SECURE_SSL_REDIRECT = True
 
-# CloudFront / Function URL passes X-Forwarded-Proto
+# Reverse proxies / hosting platforms pass the original scheme in this header.
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 SESSION_COOKIE_SECURE = True
 CSRF_COOKIE_SECURE = True
 
-# D006: the calculators are intentionally DB-less in production (no RDS
-# instance is provisioned). The default database-backed session engine would
-# make every calculator POST fail with an OperationalError inside
-# SessionMiddleware.process_response, outside the view's try/except, surfacing
-# as an HTTP 500. Sign the session data into the cookie instead so no
-# request ever needs a database. CSRF continues to use its own cookie (the
-# default); CSRF_USE_SESSIONS is deliberately left off.
+# Signed-cookie sessions keep calculator requests free of any session-table
+# round trip. CSRF continues to use its own cookie (the default);
+# CSRF_USE_SESSIONS is deliberately left off.
 SESSION_ENGINE = 'django.contrib.sessions.backends.signed_cookies'
 
 SECURE_HSTS_SECONDS = 31536000  # 1 year — start with a smaller value when testing
@@ -77,33 +79,50 @@ X_FRAME_OPTIONS = "DENY"
 
 
 # ---------------------------------------------------------------------------
-# Database  (PostgreSQL via AWS RDS)
+# Database  (PostgreSQL via generic DATABASE_URL)
 # ---------------------------------------------------------------------------
 
 DATABASES = {
+    "default": dj_database_url.parse(
+        _required_env("DATABASE_URL"),
+        conn_max_age=0,
+    )
+}
+
+
+# ---------------------------------------------------------------------------
+# Static files  (WhiteNoise compressed manifest storage)
+# ---------------------------------------------------------------------------
+
+STATIC_ROOT = BASE_DIR / "staticfiles"  # noqa: F405
+
+MIDDLEWARE = list(MIDDLEWARE)  # noqa: F405
+MIDDLEWARE.insert(
+    MIDDLEWARE.index("django.middleware.security.SecurityMiddleware") + 1,
+    "whitenoise.middleware.WhiteNoiseMiddleware",
+)
+
+STORAGES = {
     "default": {
-        "ENGINE": "django.db.backends.postgresql",
-        "NAME": _required_env("RDS_DB_NAME"),
-        "USER": _required_env("RDS_USERNAME"),
-        "PASSWORD": _required_env("RDS_PASSWORD"),
-        "HOST": _required_env("RDS_HOSTNAME"),
-        "PORT": _required_env("RDS_PORT"),
-        "CONN_MAX_AGE": 0,
-    }
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+    },
+    "staticfiles": {
+        "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",
+    },
 }
 
 
 # ---------------------------------------------------------------------------
 # Cache  (M006/S02 -- DRF scoped throttle backstop)
 # ---------------------------------------------------------------------------
-# The throttle state must be shared by every Lambda container, so production
-# keeps Django's DatabaseCache on the RDS-backed default database inherited
-# from base.py. Django's default LocMemCache is per-process: with N warm
-# containers the effective limit would be N times the configured rate and a
-# burst would never be throttled.
+# Throttle state must be shared by every worker, so production keeps Django's
+# DatabaseCache on the configured default database inherited from base.py.
+# Django's default LocMemCache is per-process: with N workers the effective
+# limit would be N times the configured rate and a burst would never be
+# throttled.
 #
-# The cache table is created by the deploy migrator (config/migrate.py runs
-# ``createcachetable`` right after ``migrate``), and
+# The cache table is created by ``createcachetable`` during startup
+# (config/migrate.py runs it right after ``migrate``), and
 # scripts/run_migrator.py fails the deploy when the migrator does not report
 # that bootstrap -- a fresh environment must never serve traffic with the
 # throttle's table missing.
@@ -146,40 +165,6 @@ REST_FRAMEWORK = {
         ),
     },
 }
-
-
-# ---------------------------------------------------------------------------
-# STORAGES  (S3 via django-storages)
-# ---------------------------------------------------------------------------
-
-STORAGES = {
-    "default": {
-        "BACKEND": "config.storage_backends.MediaStorage",
-    },
-    "staticfiles": {
-        "BACKEND": "config.storage_backends.StaticStorage",
-    },
-}
-
-
-# ---------------------------------------------------------------------------
-# AWS S3 configuration
-# ---------------------------------------------------------------------------
-
-# Use .get() for keys. The Lambda execution role handles S3 access
-# automatically — hardcoded keys should be left unset in production.
-AWS_ACCESS_KEY_ID = os.environ.get("AWS_ACCESS_KEY_ID")
-AWS_SECRET_ACCESS_KEY = os.environ.get("AWS_SECRET_ACCESS_KEY")
-
-AWS_STORAGE_BUCKET_NAME = _required_env("AWS_STORAGE_BUCKET_NAME")
-AWS_S3_REGION_NAME = os.environ.get("AWS_S3_REGION_NAME", "us-east-2")
-AWS_S3_CUSTOM_DOMAIN = os.environ.get("AWS_S3_CUSTOM_DOMAIN", "") or None
-
-AWS_S3_ENDPOINT_URL = f"https://s3.{AWS_S3_REGION_NAME}.amazonaws.com"
-AWS_S3_USE_SSL = True
-AWS_S3_VERIFY = True
-AWS_S3_SIGNATURE_VERSION = "s3v4"
-AWS_S3_ADDRESSING_STYLE = "virtual"
 
 
 # ---------------------------------------------------------------------------

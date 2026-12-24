@@ -10,8 +10,8 @@ request instead of a failed deploy.
 Each case boots the real production settings module in a subprocess with an
 explicitly built, hermetic environment (same pattern as
 ``tests/test_settings_matrix.py``): the parent's environment minus
-``SECRET_KEY``, plus the RDS_*/AWS_STORAGE_BUCKET_NAME variables production
-requires, and ``DOTENV_PATH=""`` so a stray ``.env`` cannot supply a value.
+``SECRET_KEY``, plus the ``DATABASE_URL`` variable production requires, and
+``DOTENV_PATH=""`` so a stray ``.env`` cannot supply a value.
 
 ``SimpleTestCase`` is used deliberately: these checks never touch the
 database.
@@ -33,12 +33,7 @@ DUMMY_PRODUCTION_SECRET_KEY = (
 
 DUMMY_PRODUCTION_ENV = {
     "SECRET_KEY": DUMMY_PRODUCTION_SECRET_KEY,
-    "RDS_DB_NAME": "probe",
-    "RDS_USERNAME": "probe",
-    "RDS_PASSWORD": "probe",
-    "RDS_HOSTNAME": "localhost",
-    "RDS_PORT": "5432",
-    "AWS_STORAGE_BUCKET_NAME": "probe-bucket",
+    "DATABASE_URL": "postgres://probe:probe@localhost:5432/probe",
 }
 
 # Prints the effective throttle rates of the booted production module.

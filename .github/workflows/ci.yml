@@ -159,18 +159,18 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
 
-      # Ephemeral lock-derived export of the Lambda ship set. It lives only
-      # in the runner's temp directory for the life of this job -- never
+      # Ephemeral lock-derived export of the production ship set. It lives
+      # only in the runner's temp directory for the life of this job -- never
       # committed, never in the repo -- so uv.lock remains the sole
       # dependency source of truth for the scan.
-      - name: Export locked Lambda requirements (ephemeral)
-        run: uv export --locked --no-dev --extra lambda --no-hashes --no-emit-project --output-file "${{ runner.temp }}/requirements-lambda.txt"
+      - name: Export locked production requirements (ephemeral)
+        run: uv export --locked --no-dev --extra production --no-hashes --no-emit-project --output-file "${{ runner.temp }}/requirements-production.txt"
 
       # R008: pip-audit is THE dependency gate and must fail the pipeline.
       # It runs through uv tool execution at the exact pin; OSV/PYSEC
       # advisories evolve over time, so a blocking gate can go red without
       # any code change. That fragility is deliberate and documented (R008).
-      # Declaration mode (-r) audits exactly what the Lambda image ships
+      # Declaration mode (-r) audits exactly what production ships
       # (the lock-derived export); env mode would also audit the scan tools'
       # own deps (pip, nltk).
       #
@@ -182,14 +182,14 @@ jobs:
       # applies here: this API is JSON-only, accepts no file uploads, and never
       # renders AdminRenderer.
       - name: pip-audit (blocking dependency gate)
-        run: uv tool run --from pip-audit==2.10.1 pip-audit -r "${{ runner.temp }}/requirements-lambda.txt" --format json --output pip-audit-results.json --ignore-vuln PYSEC-2026-3827 --ignore-vuln PYSEC-2026-3828
+        run: uv tool run --from pip-audit==2.10.1 pip-audit -r "${{ runner.temp }}/requirements-production.txt" --format json --output pip-audit-results.json --ignore-vuln PYSEC-2026-3827 --ignore-vuln PYSEC-2026-3828
 
       # safety check is deprecated and exits 64; it is kept explicitly
       # non-blocking and advisory only. It runs unpinned via uv tool execution
-      # against the same ephemeral Lambda export and writes its JSON report.
+      # against the same ephemeral production export and writes its JSON report.
       # R008 is satisfied by the blocking pip-audit step above.
       - name: Safety check (known vulnerabilities, advisory only)
-        run: uv tool run safety check -r "${{ runner.temp }}/requirements-lambda.txt" --output json > safety-results.json || true
+        run: uv tool run safety check -r "${{ runner.temp }}/requirements-production.txt" --output json > safety-results.json || true
 
       - name: Upload scan results
         uses: actions/upload-artifact@v5

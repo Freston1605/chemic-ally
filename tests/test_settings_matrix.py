@@ -16,10 +16,12 @@ failure rather than an importlib cache artifact:
   breaks, because the production import happens inside the same module load).
 * ``config.settings.production`` with SECRET_KEY scrubbed -> non-zero exit,
   with SECRET_KEY named in the output.
-* ``config.settings.production`` with a long dummy key plus the RDS_* and
-  AWS_STORAGE_BUCKET_NAME variables set -> exit 0 (a correctly configured
-  production environment still boots; the strict base must not have made the
-  module unbootable for real deployments).
+* ``config.settings.production`` with SECRET_KEY but no DATABASE_URL ->
+  non-zero exit, with DATABASE_URL named in the output.
+* ``config.settings.production`` with a long dummy key plus DATABASE_URL set
+  -> exit 0 (a correctly configured production environment still boots; the
+  strict base must not have made the module unbootable for real
+  deployments).
 * ``config.settings.base`` with SECRET_KEY scrubbed -> non-zero exit naming
   ImproperlyConfigured (the settings-level fail-fast proof for R016,
   complementing the manage.py-level test from S05-T01).
@@ -53,12 +55,7 @@ DUMMY_PRODUCTION_SECRET_KEY = (
 # The full set of environment variables production.py requires beyond
 # SECRET_KEY (see config/settings/production.py _required_env).
 DUMMY_PRODUCTION_ENV = {
-    "RDS_DB_NAME": "probe",
-    "RDS_USERNAME": "probe",
-    "RDS_PASSWORD": "probe",
-    "RDS_HOSTNAME": "localhost",
-    "RDS_PORT": "5432",
-    "AWS_STORAGE_BUCKET_NAME": "probe-bucket",
+    "DATABASE_URL": "postgres://probe:probe@localhost:5432/probe",
 }
 
 # Boots Django under the chosen settings module and prints "OK" iff
@@ -172,7 +169,7 @@ class ProductionBootTests(SimpleTestCase):
     """Production refuses to boot unkeyed and boots when properly keyed."""
 
     def test_production_refuses_to_boot_with_secret_key_scrubbed(self):
-        result = _boot_probe("config.settings.production")
+        result = _boot_probe("config.settings.production", DUMMY_PRODUCTION_ENV)
         self.assertNotEqual(
             result.returncode,
             0,
@@ -188,6 +185,48 @@ class ProductionBootTests(SimpleTestCase):
             + combined,
         )
 
+    def test_production_refuses_to_boot_without_database_url(self):
+        result = _boot_probe(
+            "config.settings.production",
+            {"SECRET_KEY": DUMMY_PRODUCTION_SECRET_KEY},
+        )
+        self.assertNotEqual(
+            result.returncode,
+            0,
+            "config.settings.production booted without DATABASE_URL -- the "
+            "generic database configuration must fail fast when it is unset.",
+        )
+        combined = (result.stdout or "") + (result.stderr or "")
+        self.assertIn(
+            "ImproperlyConfigured",
+            combined,
+            "expected ImproperlyConfigured in the failure output; got:\n"
+            + combined,
+        )
+        self.assertIn(
+            "DATABASE_URL",
+            combined,
+            "the production boot failure must name DATABASE_URL; got:\n"
+            + combined,
+        )
+
+    def test_production_refuses_to_boot_with_blank_database_url(self):
+        result = _boot_probe(
+            "config.settings.production",
+            {
+                "SECRET_KEY": DUMMY_PRODUCTION_SECRET_KEY,
+                "DATABASE_URL": "   ",
+            },
+        )
+        self.assertNotEqual(
+            result.returncode,
+            0,
+            "config.settings.production booted with a blank DATABASE_URL.",
+        )
+        combined = (result.stdout or "") + (result.stderr or "")
+        self.assertIn("ImproperlyConfigured", combined)
+        self.assertIn("DATABASE_URL", combined)
+
     def test_production_boots_with_key_and_required_env(self):
         result = _boot_probe(
             "config.settings.production",
@@ -197,9 +236,9 @@ class ProductionBootTests(SimpleTestCase):
             result.returncode,
             0,
             "a correctly configured production environment (SECRET_KEY plus "
-            "the RDS_*/AWS_STORAGE_BUCKET_NAME variables) could not boot; "
-            "the stricter base.py must not have made the deployed module "
-            "unbootable. Output:\n" + (result.stderr or ""),
+            "DATABASE_URL) could not boot; the stricter settings must not "
+            "have made the deployed module unbootable. Output:\n"
+            + (result.stderr or ""),
         )
         self.assertEqual(
             result.stdout.strip(),

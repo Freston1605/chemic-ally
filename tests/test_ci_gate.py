@@ -79,6 +79,7 @@ BASE_DEPENDENCIES = (
     "Pint==0.24.4",
     "pyparsing==3.2.3",
     "python-dotenv==1.2.4",
+    "whitenoise==6.12.0",
     "boto3==1.38.7",
     "django-storages==1.14.5",
     "djangorestframework==3.15.2",
@@ -92,7 +93,7 @@ LAMBDA_EXTRA = (
 PRODUCTION_EXTRA = (
     "gunicorn==22.0.0",
     "psycopg2-binary",
-    "mangum>=0.19",
+    "dj-database-url==3.2.0",
 )
 DEV_DEPENDENCIES = (
     "pytest==8.4.0",
@@ -105,6 +106,7 @@ DEV_DEPENDENCIES = (
     "pre-commit==4.7.0",
     "mangum>=0.19",
     "psycopg2-binary==2.9.13",
+    "dj-database-url==3.2.0",
     "cfn-lint==1.58.0",
     "pyyaml>=6.0.1",
 )
@@ -203,20 +205,20 @@ SAFETY_RUN_RE = re.compile(
 )
 
 # Ticket #108: the security-scan job runs against an ephemeral lock-derived
-# Lambda ship-set requirement export and exact-pinned pip-audit via uv tool.
+# production ship-set requirement export and exact-pinned pip-audit via uv tool.
 PIP_AUDIT_PIN = "pip-audit==2.10.1"
-SECURITY_SCAN_EXPORT_STEP = "Export locked Lambda requirements (ephemeral)"
+SECURITY_SCAN_EXPORT_STEP = "Export locked production requirements (ephemeral)"
 SECURITY_SCAN_PIP_AUDIT_STEP = "pip-audit (blocking dependency gate)"
 SECURITY_SCAN_SAFETY_STEP = (
     "Safety check (known vulnerabilities, advisory only)"
 )
 SECURITY_SCAN_UPLOAD_STEP = "Upload scan results"
-LAMBDA_EXPORT_PATH = "${{ runner.temp }}/requirements-lambda.txt"
-LAMBDA_EXPORT_RUN_RE = re.compile(
-    r"(?m)^[ \t]*run:[ \t]*uv export --locked --no-dev --extra lambda "
+PRODUCTION_EXPORT_PATH = "${{ runner.temp }}/requirements-production.txt"
+PRODUCTION_EXPORT_RUN_RE = re.compile(
+    r"(?m)^[ \t]*run:[ \t]*uv export --locked --no-dev --extra production "
     r"--no-hashes --no-emit-project "
     r'--output-file "'
-    + re.escape(LAMBDA_EXPORT_PATH)
+    + re.escape(PRODUCTION_EXPORT_PATH)
     + r'"[ \t]*$'
 )
 
@@ -1522,12 +1524,12 @@ def _security_scan_job_errors(workflow_text):
             "the security-scan job must keep the ephemeral lock-derived "
             f"'{SECURITY_SCAN_EXPORT_STEP}' step"
         )
-    elif LAMBDA_EXPORT_RUN_RE.search(export_step) is None:
+    elif PRODUCTION_EXPORT_RUN_RE.search(export_step) is None:
         errors.append(
-            "the security-scan job must export the Lambda ship set from the "
-            "committed lockfile with 'uv export --locked --no-dev --extra "
-            "lambda --no-hashes --no-emit-project --output-file "
-            f'"{LAMBDA_EXPORT_PATH}"\''
+            "the security-scan job must export the production ship set from "
+            "the committed lockfile with 'uv export --locked --no-dev "
+            "--extra production --no-hashes --no-emit-project --output-file "
+            f'"{PRODUCTION_EXPORT_PATH}"\''
         )
 
     pip_audit_step = _step_block(
@@ -1558,10 +1560,10 @@ def _security_scan_job_errors(workflow_text):
                     "the pip-audit step must remain blocking (R008): no "
                     "'|| true' or '|| exit 0'"
                 )
-            if f'-r "{LAMBDA_EXPORT_PATH}"' not in run:
+            if f'-r "{PRODUCTION_EXPORT_PATH}"' not in run:
                 errors.append(
-                    "pip-audit must audit the ephemeral Lambda export in "
-                    f'declaration mode (-r "{LAMBDA_EXPORT_PATH}")'
+                    "pip-audit must audit the ephemeral production export "
+                    f'in declaration mode (-r "{PRODUCTION_EXPORT_PATH}")'
                 )
             if "requirements/" in run:
                 errors.append(
@@ -1594,8 +1596,8 @@ def _security_scan_job_errors(workflow_text):
         match = SAFETY_RUN_RE.search(safety_step)
         if match is None:
             errors.append(
-                "safety must run via uv tool execution against the Lambda "
-                "export"
+                "safety must run via uv tool execution against the "
+                "production export"
             )
         else:
             run = match.group(1)
@@ -1605,10 +1607,10 @@ def _security_scan_job_errors(workflow_text):
                 )
             if "safety==" in run or re.search(r"--from[ \t]+safety==", run):
                 errors.append("safety must remain unpinned")
-            if f'-r "{LAMBDA_EXPORT_PATH}"' not in run:
+            if f'-r "{PRODUCTION_EXPORT_PATH}"' not in run:
                 errors.append(
-                    "safety must scan the ephemeral Lambda export with "
-                    f'-r "{LAMBDA_EXPORT_PATH}"'
+                    "safety must scan the ephemeral production export with "
+                    f'-r "{PRODUCTION_EXPORT_PATH}"'
                 )
             if "--output json" not in run:
                 errors.append("safety must keep --output json")
@@ -2344,7 +2346,7 @@ class FinalUVContractTests(SimpleTestCase):
     def test_no_generated_requirements_exports_are_committed(self):
         self.assertEqual(_generated_requirements_exports(REPO_ROOT), [])
         self.assertFalse(
-            (REPO_ROOT / "requirements-lambda.txt").exists(),
+            (REPO_ROOT / "requirements-production.txt").exists(),
             "the generated Lambda requirements export must stay ephemeral.",
         )
 
@@ -2377,7 +2379,7 @@ class FinalUVContractNegativeTests(SimpleTestCase):
             "uv sync --locked\n"
             "uv run --locked pytest -v\n"
             "uv tool run --from pip-audit==2.10.1 pip-audit "
-            '-r "${{ runner.temp }}/requirements-lambda.txt"\n'
+            '-r "${{ runner.temp }}/requirements-production.txt"\n'
         )
         self.assertEqual(_legacy_dependency_reference_errors(clean), [])
         mutations = (
@@ -2424,7 +2426,7 @@ class FinalUVContractNegativeTests(SimpleTestCase):
             self.assertEqual(_requirements_cleanup_errors(root), [])
             (root / "README.txt").write_text("notes\n", encoding="utf-8")
             self.assertEqual(_requirements_cleanup_errors(root), [])
-            generated = root / "requirements-lambda.txt"
+            generated = root / "requirements-production.txt"
             generated.write_text("Django==5.2.18\n", encoding="utf-8")
             self.assertTrue(_requirements_cleanup_errors(root))
             generated.unlink()
@@ -3083,7 +3085,7 @@ class ContainerImageUVNegativeTests(SimpleTestCase):
             "FROM public.ecr.aws/lambda/python:3.14\n\n"
             "COPY requirements/ /tmp/requirements/\n"
             "RUN pip install --no-cache-dir -r "
-            "/tmp/requirements/requirements-lambda.txt\n\n"
+            "/tmp/requirements/requirements-production.txt\n\n"
             "COPY . .\n\n"
             'CMD ["config.asgi.handler"]\n'
         )
@@ -3305,7 +3307,7 @@ class ContainerImageUVNegativeTests(SimpleTestCase):
                     "pip-install-restored",
                     sync,
                     "RUN pip install --no-cache-dir -r "
-                    "/tmp/requirements/requirements-lambda.txt",
+                    "/tmp/requirements/requirements-production.txt",
                 ),
                 (
                     "python-m-pip-restored",
@@ -3431,7 +3433,7 @@ class DependencyPinTests(SimpleTestCase):
 
 
 class DependencyAuditGateTests(SimpleTestCase):
-    """R008: pip-audit is a blocking dependency gate over the Lambda ship set."""
+    """R008: pip-audit is a blocking dependency gate over the production set."""
 
     def _pip_audit_run(self):
         text = CI_WORKFLOW.read_text(encoding="utf-8")
@@ -3454,14 +3456,14 @@ class DependencyAuditGateTests(SimpleTestCase):
             "(R008); a vulnerable dependency has to fail the pipeline.",
         )
 
-    def test_pip_audit_audits_the_lambda_ship_set(self):
-        """Declaration mode audits only what the image ships, not tool deps."""
+    def test_pip_audit_audits_the_production_ship_set(self):
+        """Declaration mode audits only what production ships, not tool deps."""
         run = self._pip_audit_run()
         self.assertIn(
-            f'-r "{LAMBDA_EXPORT_PATH}"',
+            f'-r "{PRODUCTION_EXPORT_PATH}"',
             run,
-            "pip-audit must audit the ephemeral lock-derived Lambda ship set "
-            "in declaration mode (-r), otherwise it also flags the scan "
+            "pip-audit must audit the ephemeral lock-derived production ship "
+            "set in declaration mode (-r), otherwise it also flags the scan "
             "tools' own deps.",
         )
         self.assertNotIn(
@@ -3502,31 +3504,31 @@ class DependencyAuditGateTests(SimpleTestCase):
             "the security-scan job must not install scanners with pip.",
         )
 
-    def test_security_scan_exports_ephemeral_lambda_requirements(self):
+    def test_security_scan_exports_ephemeral_production_requirements(self):
         text = CI_WORKFLOW.read_text(encoding="utf-8")
         step = _step_block(text, SECURITY_SCAN_EXPORT_STEP)
         self.assertIsNotNone(
             step,
-            "the security-scan job must export the Lambda ship set from the "
-            "committed lockfile into a temporary location.",
+            "the security-scan job must export the production ship set from "
+            "the committed lockfile into a temporary location.",
         )
         assert step is not None
-        self.assertRegex(step, LAMBDA_EXPORT_RUN_RE)
+        self.assertRegex(step, PRODUCTION_EXPORT_RUN_RE)
         self.assertNotIn("requirements/", step)
         self.assertFalse(
-            (REPO_ROOT / "requirements-lambda.txt").exists(),
-            "the generated Lambda requirements export must stay ephemeral "
+            (REPO_ROOT / "requirements-production.txt").exists(),
+            "the generated production requirements export must stay ephemeral "
             "and never be committed to the repository.",
         )
 
-    def test_safety_runs_via_uv_against_the_lambda_export(self):
+    def test_safety_runs_via_uv_against_the_production_export(self):
         text = CI_WORKFLOW.read_text(encoding="utf-8")
         step = _step_block(text, SECURITY_SCAN_SAFETY_STEP)
         self.assertIsNotNone(step, "the safety step should remain wired.")
         assert step is not None
         self.assertIn("uv tool run safety check", step)
         self.assertNotIn("safety==", step)
-        self.assertIn(f'-r "{LAMBDA_EXPORT_PATH}"', step)
+        self.assertIn(f'-r "{PRODUCTION_EXPORT_PATH}"', step)
         self.assertIn("--output json", step)
         self.assertIn("> safety-results.json", step)
         self.assertIn("|| true", step)
@@ -3583,34 +3585,34 @@ class SecurityScanWorkflowNegativeTests(SimpleTestCase):
             (
                 (
                     "export-unlocked",
-                    "uv export --locked --no-dev --extra lambda",
-                    "uv export --no-dev --extra lambda",
+                    "uv export --locked --no-dev --extra production",
+                    "uv export --no-dev --extra production",
                 ),
                 (
                     "export-includes-dev",
-                    "uv export --locked --no-dev --extra lambda",
-                    "uv export --locked --extra lambda",
+                    "uv export --locked --no-dev --extra production",
+                    "uv export --locked --extra production",
                 ),
                 (
                     "export-wrong-extra",
-                    "uv export --locked --no-dev --extra lambda",
                     "uv export --locked --no-dev --extra production",
+                    "uv export --locked --no-dev --extra lambda",
                 ),
                 (
                     "export-legacy-path",
-                    f'--output-file "{LAMBDA_EXPORT_PATH}"',
-                    "--output-file requirements/requirements-lambda.txt",
+                    f'--output-file "{PRODUCTION_EXPORT_PATH}"',
+                    "--output-file requirements/requirements-production.txt",
                 ),
                 (
                     "export-repo-root-path",
-                    f'--output-file "{LAMBDA_EXPORT_PATH}"',
-                    "--output-file requirements-lambda.txt",
+                    f'--output-file "{PRODUCTION_EXPORT_PATH}"',
+                    "--output-file requirements-production.txt",
                 ),
                 ("export-hashes-emitted", " --no-hashes", ""),
                 ("export-project-emitted", " --no-emit-project", ""),
                 (
                     "export-step-renamed",
-                    "      - name: Export locked Lambda requirements "
+                    "      - name: Export locked production requirements "
                     "(ephemeral)\n",
                     "      - name: Export requirements\n",
                 ),
@@ -3659,13 +3661,13 @@ class SecurityScanWorkflowNegativeTests(SimpleTestCase):
                 ),
                 (
                     "pip-audit-legacy-path",
-                    f'pip-audit -r "{LAMBDA_EXPORT_PATH}"',
-                    "pip-audit -r requirements/requirements-lambda.txt",
+                    f'pip-audit -r "{PRODUCTION_EXPORT_PATH}"',
+                    "pip-audit -r requirements/requirements-production.txt",
                 ),
                 (
                     "pip-audit-drops-declaration-mode",
-                    f'pip-audit -r "{LAMBDA_EXPORT_PATH}"',
-                    f'pip-audit "{LAMBDA_EXPORT_PATH}"',
+                    f'pip-audit -r "{PRODUCTION_EXPORT_PATH}"',
+                    f'pip-audit "{PRODUCTION_EXPORT_PATH}"',
                 ),
                 (
                     "pip-audit-format-not-json",
@@ -3700,12 +3702,12 @@ class SecurityScanWorkflowNegativeTests(SimpleTestCase):
                 ),
                 (
                     "safety-legacy-path",
-                    f'safety check -r "{LAMBDA_EXPORT_PATH}"',
-                    "safety check -r requirements/requirements-lambda.txt",
+                    f'safety check -r "{PRODUCTION_EXPORT_PATH}"',
+                    "safety check -r requirements/requirements-production.txt",
                 ),
                 (
                     "safety-drops-export",
-                    f'uv tool run safety check -r "{LAMBDA_EXPORT_PATH}"',
+                    f'uv tool run safety check -r "{PRODUCTION_EXPORT_PATH}"',
                     "uv tool run safety check",
                 ),
                 (
@@ -3756,12 +3758,12 @@ class SecurityScanWorkflowNegativeTests(SimpleTestCase):
                 ),
                 (
                     "security-scan-pip-install-restored",
-                    "      - name: Export locked Lambda requirements "
+                    "      - name: Export locked production requirements "
                     "(ephemeral)\n",
                     "      - name: Install legacy requirements\n"
                     "        run: pip install -r "
-                    "requirements/requirements-lambda.txt\n\n"
-                    "      - name: Export locked Lambda requirements "
+                    "requirements/requirements-production.txt\n\n"
+                    "      - name: Export locked production requirements "
                     "(ephemeral)\n",
                 ),
             )

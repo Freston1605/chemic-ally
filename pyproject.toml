@@ -8,6 +8,7 @@ dependencies = [
     "Pint==0.24.4",
     "pyparsing==3.2.3",
     "python-dotenv==1.2.4",
+    "whitenoise==6.12.0",
     "boto3==1.38.7",
     "django-storages==1.14.5",
     "djangorestframework==3.15.2",
@@ -25,7 +26,7 @@ lambda = [
 production = [
     "gunicorn==22.0.0",
     "psycopg2-binary",
-    "mangum>=0.19",
+    "dj-database-url==3.2.0",
 ]
 
 [dependency-groups]
@@ -54,6 +55,10 @@ dev = [
     # (the lambda and production project extras), which already carries
     # psycopg2-binary; pinned here so CI cannot drift.
     "psycopg2-binary==2.9.13",
+    # Production configuration parses DATABASE_URL with dj-database-url.
+    # Mirrored here for the settings matrix subprocess, pinned like
+    # psycopg2-binary above so CI cannot drift.
+    "dj-database-url==3.2.0",
     # M007/S01: cfn-lint validates template.yaml and edge-template.yaml against
     # the published CloudFormation resource schemas. The WAFv2 web ACL could
     # not be deployed from the M006 shape (the singular TextTransformation

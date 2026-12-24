@@ -342,6 +342,7 @@ dependencies = [
     { name = "pyparsing" },
     { name = "python-dotenv" },
     { name = "scipy" },
+    { name = "whitenoise" },
 ]
 
 [package.optional-dependencies]
@@ -350,14 +351,15 @@ lambda = [
     { name = "psycopg2-binary" },
 ]
 production = [
+    { name = "dj-database-url" },
     { name = "gunicorn" },
-    { name = "mangum" },
     { name = "psycopg2-binary" },
 ]
 
 [package.dev-dependencies]
 dev = [
     { name = "cfn-lint" },
+    { name = "dj-database-url" },
     { name = "django-stubs" },
     { name = "mangum" },
     { name = "pre-commit" },
@@ -375,12 +377,12 @@ dev = [
 requires-dist = [
     { name = "boto3", specifier = "==1.38.7" },
     { name = "chempy", specifier = "==0.9.0" },
+    { name = "dj-database-url", marker = "extra == 'production'", specifier = "==3.2.0" },
     { name = "django", specifier = "==5.2.18" },
     { name = "django-storages", specifier = "==1.14.5" },
     { name = "djangorestframework", specifier = "==3.15.2" },
     { name = "gunicorn", marker = "extra == 'production'", specifier = "==22.0.0" },
     { name = "mangum", marker = "extra == 'lambda'", specifier = ">=0.19" },
-    { name = "mangum", marker = "extra == 'production'", specifier = ">=0.19" },
     { name = "numpy", specifier = ">=2.1.0,<3" },
     { name = "pint", specifier = "==0.24.4" },
     { name = "psycopg2-binary", marker = "extra == 'lambda'" },
@@ -388,12 +390,14 @@ requires-dist = [
     { name = "pyparsing", specifier = "==3.2.3" },
     { name = "python-dotenv", specifier = "==1.2.4" },
     { name = "scipy", specifier = ">=1.14.0,<2" },
+    { name = "whitenoise", specifier = "==6.12.0" },
 ]
 provides-extras = ["lambda", "production"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "cfn-lint", specifier = "==1.58.0" },
+    { name = "dj-database-url", specifier = "==3.2.0" },
     { name = "django-stubs", specifier = "==6.1.3" },
     { name = "mangum", specifier = ">=0.19" },
     { name = "pre-commit", specifier = "==4.7.0" },
@@ -571,6 +575,18 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/45/30/f92307340139a1313826cf048b116353d3d188b2df690f4c67cfbcfd23e2/distlib-0.4.5.tar.gz", hash = "sha256:0e40821787eb8831fad1a5a240bc1492f4b206dac47b2f6307576109a6539020", size = 630436, upload-time = "2026-12-10T09:04:48.215Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/1d/d5/c1a09b870fda9602ec8fd697dbf9db64c326221326739df18e40dc3c8e25/distlib-0.4.5-py2.py3-none-any.whl", hash = "sha256:5ecb9de421959c555a9c322614685c4584c5875030047663ae54042ffca80a61", size = 474094, upload-time = "2026-12-10T09:04:46.775Z" },
+]
+
+[[package]]
+name = "dj-database-url"
+version = "3.2.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "django" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/40/69/2f88be7d1ae48b4acbdae21f45c21cfc4ada09cc4aa49a261e3f0baa0d82/dj_database_url-3.2.0.tar.gz", hash = "sha256:d610ee672c4648e2daa404c61e57bc60eb54440da188dfa9959df8516acc321e", size = 15410, upload-time = "2026-12-18T09:12:45.863Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ad/76/7fa70fa6db8265101c5fdcab2ad5f6c24f033b268005a279f6838cdf1d92/dj_database_url-3.2.0-py3-none-any.whl", hash = "sha256:4b8447805ee605ed2bc39fbf98a9d72425817501f5e3e54a5a5ad99323b376cf", size = 11113, upload-time = "2026-12-18T09:12:44.753Z" },
 ]
 
 [[package]]
@@ -2522,4 +2538,13 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/d8/cb/a5abcc2891249f393827c650c6296660ce40374ac22d99ab9aea41f9d2a2/websocket_client-1.9.2.tar.gz", hash = "sha256:0fcb57545848be86992e128218fd96dd87a6769ffdb1a968dff79632b85604d0", size = 84110, upload-time = "2026-08-31T14:08:40.964Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d5/d2/cc4dc1271e464942db7ee278baae2daa99ee77cb2af744025c04da585a3e/websocket_client-1.9.2-py3-none-any.whl", hash = "sha256:e1a673830a9c7bfa47b1cd3d5e4178f4c9651d80a4eab02c9c23a1c3ec6250ce", size = 95786, upload-time = "2026-08-31T14:08:39.899Z" },
+]
+
+[[package]]
+name = "whitenoise"
+version = "6.12.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/cb/2a/55b3f3a4ec326cd077c1c3defeee656b9298372a69229134d930151acd01/whitenoise-6.12.0.tar.gz", hash = "sha256:f723ebb76a112e98816ff80fcea0a6c9b8ecde835f8ddda25df7a30a3c2db6ad", size = 26841, upload-time = "2026-02-27T00:05:42.028Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/db/eb/d5583a11486211f3ebd4b385545ae787f32363d453c19fffd81106c9c138/whitenoise-6.12.0-py3-none-any.whl", hash = "sha256:fc5e8c572e33ebf24795b47b6a7da8da3c00cff2349f5b04c02f28d0cc5a3cc2", size = 20302, upload-time = "2026-02-27T00:05:40.086Z" },
 ]
