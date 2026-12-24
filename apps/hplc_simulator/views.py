@@ -1,59 +1,83 @@
 import logging
+from typing import Optional, cast
 
+from django.http import Http404
 from django.shortcuts import get_object_or_404
 from django.views.generic import TemplateView
 from rest_framework import status
 from rest_framework.permissions import AllowAny
+from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import Level, LevelProgress, UserScore
-from .recording import Invalid, NotFound, Recorded, Rejected, record_verified_run
+from . import parameter_contract as contract
+from .models import Level, UserScore, LevelProgress
+from .run_recording import (
+    InvalidInput,
+    LevelNotFound,
+    Recorded,
+    Rejected,
+    SCORE_REJECTION_ERROR,
+    SessionKeySource,
+    record_run,
+)
 from .serializers import (
-    LevelDetailSerializer,
+    SIMULATION_VALIDATION_CONTEXT_KEY,
     LevelListSerializer,
-    LevelProgressSerializer,
+    LevelDetailSerializer,
     SimulationRequestSerializer,
     SimulationResponseSerializer,
+    SimulationValidationContext,
     UserScoreSerializer,
+    LevelProgressSerializer,
 )
 from .simulation.engine import (
     AnalyteProperties,
     generate_chromatogram,
 )
-from .simulation.parameters import (
-    build_column_config,
-    build_mobile_phase_config,
-    build_operation_config,
-)
-from .simulation.scoring import calculate_score
+from .simulation.scoring import evaluate_run
 from .tokens import sign_result_token
 
 logger = logging.getLogger(__name__)
 
-# One response body for EVERY rejection in ScoreSubmissionView (D022).
-#
-# Tamper, expiry, replay, level mismatch and out-of-range metrics are all
-# indistinguishable to the client: a caller who can tell "bad signature" from
-# "good signature, impossible numbers" learns which part of a forgery to fix
-# next. The real reason is logged server-side instead (see ``_reject_token``),
-# so CloudWatch operators keep full diagnostic detail while the response
-# discloses nothing -- no field name, no expected value, no stack trace.
-SCORE_REJECTION_ERROR = 'Invalid or expired result token'
 
+def _session_key_source_for_write(request: Request) -> SessionKeySource:
+    """Return the existing writing session key or a deferred key provider.
 
-def _reject_token(reason):
-    """Log a structured rejection and return the uniform 400 response.
+    Returning a provider lets the recording module create the session key at
+    the historical persistence point -- after Result token verification,
+    level resolution, validation, and score calculation -- keeping early
+    rejections session-write-free.
 
-    The ``reason`` is for the server log only. The response body is always the
-    same fixed message so the client (and an attacker) cannot distinguish a
-    bad signature from a range failure from a replay.
+    Under the production signed-cookie session engine, ``create()`` only marks
+    the session for cookie writing and leaves ``session_key`` as ``None``.
+    That key cannot be stored in the existing 40-character session key
+    columns, so signed-cookie Run recording keeps its pre-existing
+    validation-error behavior; schema support is outside this change's scope.
+
+    Args:
+        request: DRF request whose Django session should be resolved.
+
+    Returns:
+        The existing session key, or a zero-argument provider that creates a
+        session and returns its key (possibly ``None`` for signed-cookie
+        sessions).
     """
-    logger.warning('score_submission_rejected reason=%s', reason)
-    return Response(
-        {'error': SCORE_REJECTION_ERROR},
-        status=status.HTTP_400_BAD_REQUEST,
-    )
+    session_key = request.session.session_key
+    if session_key:
+        return session_key
+
+    def create_session_key() -> Optional[str]:
+        """Create the writing session and return its key.
+
+        Returns:
+            The created session key, or ``None`` when the session backend
+            cannot mint a key.
+        """
+        request.session.create()
+        return request.session.session_key
+
+    return create_session_key
 
 
 class LevelListView(APIView):
@@ -77,6 +101,11 @@ class LevelDetailView(APIView):
         return Response(serializer.data)
 
 
+def _resolve_active_level(level_id):
+    """Resolve an active Level for a simulate request, raising 404 if absent."""
+    return get_object_or_404(Level, id=level_id, is_active=True)
+
+
 class SimulateView(APIView):
     permission_classes = [AllowAny]
     # M006/S02 (R028): the simulation is the CPU-bound endpoint -- it runs the
@@ -86,16 +115,23 @@ class SimulateView(APIView):
     throttle_scope = 'simulate'
 
     def post(self, request):
-        serializer = SimulationRequestSerializer(data=request.data)
+        validation_context = SimulationValidationContext(
+            resolve_level=_resolve_active_level,
+        )
+        serializer = SimulationRequestSerializer(
+            data=request.data,
+            context={
+                SIMULATION_VALIDATION_CONTEXT_KEY: validation_context,
+            },
+        )
         if not serializer.is_valid():
             return Response(
                 {'errors': serializer.errors},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        level = cast(Level, validation_context.resolved_level)
         data = serializer.validated_data
-        level_id = data['level_id']
-        level = get_object_or_404(Level, id=level_id, is_active=True)
 
         analytes = []
         for analyte in level.analytes.all():
@@ -109,9 +145,13 @@ class SimulateView(APIView):
                 extinction_coefficient=analyte.extinction_coefficient,
             ))
 
-        mobile_config = build_mobile_phase_config(data['mobile_phase'])
-        column_config = build_column_config(data['column'])
-        operation_config = build_operation_config(data['operation'])
+        mobile_config = contract.build_mobile_phase_config(
+            data['mobile_phase']
+        )
+        column_config = contract.build_column_config(data['column'])
+        operation_config = contract.build_operation_config(
+            data['operation']
+        )
 
         try:
             result = generate_chromatogram(
@@ -119,7 +159,6 @@ class SimulateView(APIView):
                 column=column_config,
                 mobile=mobile_config,
                 operation=operation_config,
-                max_pressure_bar=level.max_pressure_bar,
             )
         except Exception:
             logger.exception("Simulation error")
@@ -128,7 +167,7 @@ class SimulateView(APIView):
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
-        score, is_successful = calculate_score(
+        score_result = evaluate_run(
             total_run_time=result.total_run_time,
             min_resolution=result.min_resolution,
             max_pressure_bar=result.max_pressure_bar,
@@ -161,13 +200,10 @@ class SimulateView(APIView):
                 'min_resolution': result.min_resolution,
                 'critical_pair': critical_pair,
             },
-            'score': score,
-            'success': is_successful,
-            'overpressure': result.overpressure,
-            'message': (
-                'Run complete' if not result.overpressure
-                else 'System overpressure!'
-            ),
+            'score': score_result.score,
+            'success': score_result.is_successful,
+            'overpressure': score_result.overpressure,
+            'message': score_result.message,
         }
 
         # R013/D021: hand the client a server-signed summary of the run the
@@ -183,7 +219,7 @@ class SimulateView(APIView):
             'max_pressure_bar': result.max_pressure_bar,
             'min_resolution': result.min_resolution,
             'critical_pair': critical_pair,
-            'overpressure': result.overpressure,
+            'overpressure': score_result.overpressure,
         })
 
         # The serializer validates exactly what it will return, so the token is
@@ -197,50 +233,42 @@ class SimulateView(APIView):
 
 class ScoreSubmissionView(APIView):
     permission_classes = [AllowAny]
-    # M006/S02 (R028): the write-heavy endpoint (one row per accepted
-    # submission) gets its own scope and the tighter of the two limits.
+    # M006/S02 (R028): the write-heavy endpoint (one row per recorded Run)
+    # gets its own scope and the tighter of the two limits.
     throttle_scope = 'scores'
 
     def post(self, request):
-        """Record a run whose numbers came from a server-signed result token.
+        """Record a Run whose numbers came from a server-signed Result token.
 
-        The recording sequence (token verification, range checks, replay guard,
-        score recompute, persistence, progress upsert) lives in the recording
-        module; this view translates its outcome to HTTP.
+        The recording module owns verification, validation, scoring,
+        persistence and progress aggregation. This view supplies the existing
+        writing session key or a deferred key provider, then maps each closed
+        outcome to the existing HTTP response.
         """
-        request_data = request.data if isinstance(request.data, dict) else None
-
-        def get_session_key():
-            session_key = request.session.session_key
-            if not session_key:
-                request.session.create()
-                session_key = request.session.session_key
-            return session_key
-
-        result = record_verified_run(
-            request_data=request_data,
-            get_session_key=get_session_key,
+        outcome = record_run(
+            request.data, _session_key_source_for_write(request)
         )
 
-        if isinstance(result, Rejected):
-            return _reject_token(result.reason)
-        if isinstance(result, NotFound):
+        if isinstance(outcome, Recorded):
             return Response(
-                {'detail': 'Not found.'},
-                status=status.HTTP_404_NOT_FOUND,
-            )
-        if isinstance(result, Invalid):
-            return Response(
-                {'errors': result.errors},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        if isinstance(result, Recorded):
-            return Response(
-                {'status': 'score recorded', 'score_id': result.score_id},
+                {'status': 'score recorded', 'score_id': outcome.score_id},
                 status=status.HTTP_201_CREATED,
             )
-
-        raise TypeError(f'Unhandled recording result: {result!r}')
+        if isinstance(outcome, Rejected):
+            return Response(
+                {'error': SCORE_REJECTION_ERROR},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if isinstance(outcome, InvalidInput):
+            return Response(
+                {'errors': outcome.errors},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if isinstance(outcome, LevelNotFound):
+            raise Http404('No Level matches the given query.')
+        raise AssertionError(
+            f'unexpected run recording outcome: {outcome!r}'
+        )
 
 
 class UserScoresView(APIView):
@@ -285,4 +313,5 @@ class SimulatorDetailView(TemplateView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context['level_slug'] = kwargs.get('slug', '')
+        context['parameter_contract'] = contract.get_browser_contract()
         return context

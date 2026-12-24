@@ -68,7 +68,7 @@ BARE_SCORE_IP = '203.0.113.206'
 def burst_cache(db):
     """Start every burst from an empty throttle budget and leave one behind.
 
-    The cache is the database-backed one shared by all Lambda containers, so
+    The cache is the database-backed one shared by all workers, so
     ``clear()`` is a real DELETE of the counter rows. Clearing before the
     burst makes the boundary deterministic; clearing afterwards keeps the
     consumed budget from leaking into the next test (R015 / legacy TEST-05).

@@ -1,8 +1,8 @@
-# Local-only developer convenience: commit-stage hooks use the tools
-# installed from requirements/development.txt via language: system, so hook
-# versions match the exact pins (and CI) with no remote repos or downloads.
-# CI keeps running the direct pinned `ruff check .` and `ty check` commands
-# and does not execute or validate these hooks.
+# Local-only developer convenience: commit-stage hooks use the tools from
+# the uv-managed dev dependency group (`uv sync`) via language: system, so
+# hook versions match the exact pins (and CI) with no remote repos or
+# downloads. CI keeps running the direct pinned `ruff check .` and `ty check`
+# commands and does not execute or validate these hooks.
 repos:
   - repo: local
     hooks:
