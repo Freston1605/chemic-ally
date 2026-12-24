@@ -19,17 +19,14 @@ from django.contrib.staticfiles.storage import staticfiles_storage
 from django.core.management import call_command
 from django.test import Client, SimpleTestCase
 
+from tests.settings_probe import DUMMY_PRODUCTION_ENV
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PRODUCTION_SETTINGS_PATH = PROJECT_ROOT / "config" / "settings" / "production.py"
 
-_PRODUCTION_ENV = {
-    "SECRET_KEY": "test-secret-key-for-production-static-serving",
-    "DATABASE_URL": "postgres://static:static@db.invalid:5432/static",
-}
-
 
 def _load_production_settings():
-    with patch.dict(os.environ, _PRODUCTION_ENV):
+    with patch.dict(os.environ, DUMMY_PRODUCTION_ENV):
         spec = importlib.util.spec_from_file_location(
             "config.settings.production_static_under_test",
             PRODUCTION_SETTINGS_PATH,

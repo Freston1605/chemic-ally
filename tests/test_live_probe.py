@@ -82,7 +82,7 @@ class LiveProbeLevelsValidationTests(SimpleTestCase):
     """The DB-backed levels endpoint must return a usable 200 JSON payload."""
 
     def test_200_list_with_usable_level_id_passes(self):
-        ok, detail, _usable = live_probe._validate_db_api(
+        ok, detail = live_probe._validate_levels_response(
             200,
             json.dumps(
                 [
@@ -98,25 +98,25 @@ class LiveProbeLevelsValidationTests(SimpleTestCase):
         self.assertIn("status=200", detail)
 
     def test_200_results_mapping_with_usable_level_id_passes(self):
-        ok, detail, _usable = live_probe._validate_db_api(
+        ok, detail = live_probe._validate_levels_response(
             200, json.dumps({"results": [{"id": 3}]})
         )
         self.assertTrue(ok, detail)
 
     def test_503_is_no_longer_success_or_skip(self):
-        ok, detail, _usable = live_probe._validate_db_api(
+        ok, detail = live_probe._validate_levels_response(
             503, json.dumps({"error": "Database unavailable"})
         )
         self.assertFalse(ok)
         self.assertIn("want 200", detail)
 
     def test_200_non_json_fails(self):
-        ok, detail, _usable = live_probe._validate_db_api(200, "<html>not json</html>")
+        ok, detail = live_probe._validate_levels_response(200, "<html>not json</html>")
         self.assertFalse(ok)
         self.assertIn("not JSON", detail)
 
     def test_200_empty_level_list_fails(self):
-        ok, detail, _usable = live_probe._validate_db_api(200, "[]")
+        ok, detail = live_probe._validate_levels_response(200, "[]")
         self.assertFalse(ok)
         self.assertIn("no usable active level id", detail)
 
@@ -129,14 +129,14 @@ class LiveProbeLevelsValidationTests(SimpleTestCase):
             [{"id": True}],
         ):
             with self.subTest(payload=payload):
-                ok, detail, _usable = live_probe._validate_db_api(
+                ok, detail = live_probe._validate_levels_response(
                     200, json.dumps(payload)
                 )
                 self.assertFalse(ok)
                 self.assertIn("no usable active level id", detail)
 
     def test_200_body_with_leak_marker_fails(self):
-        ok, detail, _usable = live_probe._validate_db_api(
+        ok, detail = live_probe._validate_levels_response(
             200,
             json.dumps([{"id": 1, "description": "secret internals"}]),
         )
@@ -153,18 +153,9 @@ class LiveProbeLevelsValidationTests(SimpleTestCase):
         self.assertIsNone(live_probe._usable_levels({"not": "levels"}))
         self.assertIsNone(live_probe._usable_levels("not json"))
 
-    def test_levels_response_helper_shares_validation_across_checks(self):
-        ok, detail, usable = live_probe._validate_db_api(
-            200, json.dumps([{"id": 7}])
-        )
-        self.assertTrue(ok, detail)
-        self.assertEqual([level["id"] for level in usable], [7])
-
-        ok, _detail, usable = live_probe._validate_db_api(
-            503, json.dumps({"error": "Database unavailable"})
-        )
-        self.assertFalse(ok)
-        self.assertEqual(usable, [])
+    def test_json_or_none_parses_valid_and_returns_none_for_invalid(self):
+        self.assertEqual(live_probe._json_or_none('{"id": 7}'), {"id": 7})
+        self.assertIsNone(live_probe._json_or_none("not json"))
 
 
 class LiveProbeRecordingValidationTests(SimpleTestCase):

@@ -15,6 +15,7 @@ from pathlib import Path
 from django.test import SimpleTestCase
 
 from tests.settings_probe import (
+    DUMMY_DATABASE_URL,
     DUMMY_PRODUCTION_ENV,
     DUMMY_PRODUCTION_SECRET_KEY as DUMMY_SECRET_KEY,
     REPO_ROOT,
@@ -23,11 +24,6 @@ from tests.settings_probe import (
 )
 
 PRODUCTION_SETTINGS_PATH = REPO_ROOT / "config" / "settings" / "production.py"
-
-DUMMY_DATABASE_URL = (
-    "postgres://ally:secret@db.example.com:6543/chemically"
-    "?sslmode=require&connect_timeout=5"
-)
 
 SETTINGS_SNIPPET = """
 import json
@@ -92,11 +88,7 @@ def _booted_production(extra_env=None, settings_module="config.settings.producti
 
 
 def _production_env(**overrides):
-    return {
-        **DUMMY_PRODUCTION_ENV,
-        "DATABASE_URL": DUMMY_DATABASE_URL,
-        **overrides,
-    }
+    return {**DUMMY_PRODUCTION_ENV, **overrides}
 
 
 class ProductionDatabaseConfigTests(SimpleTestCase):

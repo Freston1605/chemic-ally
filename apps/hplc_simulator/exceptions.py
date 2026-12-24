@@ -1,11 +1,11 @@
 """DRF exception handling for the HPLC simulator API.
 
-Under D006 the production deployment intentionally runs without a
-database (no RDS instance is provisioned). Any DB-backed endpoint then
-raises a connection-level ``django.db.OperationalError`` (or
-``InterfaceError``) instead of returning a response. Without this
-handler DRF would surface an unhandled 500, and the raw driver text
-would leak internal connection detail to the client.
+Production requires a reachable PostgreSQL database. If the database
+becomes unreachable at request time, DB-backed endpoints can raise a
+connection-level ``django.db.OperationalError`` (or ``InterfaceError``)
+instead of returning a response. Without this handler DRF would surface
+an unhandled 500, and the raw driver text would leak internal connection
+detail to the client.
 
 The handler maps only connection-level failures to an explicit,
 non-leaking 503. Programming/Integrity errors are *not* caught here so

@@ -21,7 +21,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DUMMY_PRODUCTION_SECRET_KEY = (
     "probe-only-insecure-key-0123456789-abcdefghij-ABCDEFGHIJ-xyz"
 )
-DUMMY_DATABASE_URL = "postgres://probe:probe@localhost:5432/probe"
+DUMMY_DATABASE_URL = (
+    "postgres://ally:secret@db.example.com:6543/chemically"
+    "?sslmode=require&connect_timeout=5"
+)
 DUMMY_PRODUCTION_ENV = {
     "SECRET_KEY": DUMMY_PRODUCTION_SECRET_KEY,
     "DATABASE_URL": DUMMY_DATABASE_URL,

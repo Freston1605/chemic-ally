@@ -145,7 +145,7 @@ To run the project on your machine, follow the steps below. All project commands
   - `config/settings/development.py` — local SQLite, `DEBUG=True`, local staticfiles storage.
   - `config/settings/production.py` — production defaults: `DEBUG=False` (overridable via the `DEBUG` env var, which must be a boolean), `DATABASE_URL` PostgreSQL parsing with `CONN_MAX_AGE=0`, WhiteNoise middleware/storage, HTTPS/HSTS/secure cookies, proxy scheme header, environment-configurable hosts, CSRF origins, and throttle rates.
   - `config/settings/ci.py` — CI-only deploy-check/dummy-database settings; never deployed.
-  - The container image defaults to `config.settings.production` (`Dockerfile` sets `ENV DJANGO_SETTINGS_MODULE=config.settings.production`, and `compose.yaml` sets it explicitly), so operators do not need to supply it. `manage.py` and `config/wsgi.py` default to `config.settings.development`; set `DJANGO_SETTINGS_MODULE` only to override the selected module explicitly.
+  - The container image defaults to `config.settings.production` (`Dockerfile` sets `ENV DJANGO_SETTINGS_MODULE=config.settings.production`, and `compose.yaml` sets it explicitly), so operators do not need to supply it. `manage.py` and `config/wsgi.py` default to `config.settings.development`; `config/asgi.py` defaults to `config.settings.production`. Set `DJANGO_SETTINGS_MODULE` only to override the selected module explicitly.
 
 - **Static Files:**
   - In production, WhiteNoise serves compressed manifest static files from the application image. The `Dockerfile` runs `collectstatic --noinput` at build time with production settings and build-only placeholder environment values, so no build-time secrets or external file host are needed.
@@ -163,19 +163,19 @@ ChemicAlly's production contract is provider-neutral and entirely environment-ba
 | Variable | Description |
 |---|---|
 | `SECRET_KEY` | Django's secret key for cryptographic signing (sessions, CSRF, Result tokens). Missing or blank fails fast with `ImproperlyConfigured`. |
-| `DATABASE_URL` | PostgreSQL connection URL, e.g. `postgresql://user:password@host:5432/chemically`. Parsed by `dj-database-url` with `CONN_MAX_AGE=0`; missing or blank fails fast with `ImproperlyConfigured`. A reachable database is required for migrations, cache-table bootstrap, seed data, and HPLC API/Run recording persistence. |
-| `DEBUG` | Boolean production debug flag (`false` by default; fail-fast on malformed values). Keep `False` in production. |
+| `DATABASE_URL` | PostgreSQL connection URL, e.g. `postgresql://user:password@host:5432/chemically`. Parsed by `dj-database-url` with `CONN_MAX_AGE=0`; missing, blank, or non-PostgreSQL URLs fail fast with `ImproperlyConfigured`. A reachable database is required for migrations, cache-table bootstrap, seed data, and HPLC API/Run recording persistence. |
 
 ### Optional Deployment Knobs
 
 | Variable | Default / Behavior |
 |---|---|
+| `DEBUG` | Boolean production debug flag (`false` by default; fail-fast on malformed values). Keep `False` in production. |
 | `ALLOWED_HOSTS` | Space-separated hosts; production default `.chemic-ally.xyz`. |
 | `CSRF_TRUSTED_ORIGINS` | Space/comma-separated HTTPS origins; production default `https://chemic-ally.xyz https://www.chemic-ally.xyz`. |
 | `PORT` | Port gunicorn binds on `0.0.0.0` in the container; default `8000`. Compose maps `${PORT:-8000}` on both sides. |
 | `THROTTLE_RATE_SIMULATE` | DRF simulate throttle rate (requests/period), default `60/min`. Malformed values fail production boot fast. |
 | `THROTTLE_RATE_SCORES` | DRF scores throttle rate (requests/period), default `30/min`. Malformed values fail production boot fast. |
-| `DJANGO_SETTINGS_MODULE` | Container image and `compose.yaml` default to `config.settings.production`; local `manage.py` defaults to `config.settings.development`. Override only when intentionally selecting another settings module. |
+| `DJANGO_SETTINGS_MODULE` | Container image and `compose.yaml` default to `config.settings.production`; local `manage.py`/`config/wsgi.py` default to `config.settings.development`, while `config/asgi.py` defaults to `config.settings.production`. Override only when intentionally selecting another settings module. |
 
 `DEBUG` is a boolean environment flag honored by production settings (defaults `False`, malformed values fail fast); keep it `False` in production. `config.settings.development` still defaults to `DEBUG=True` for local work.
 

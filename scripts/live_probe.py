@@ -144,7 +144,7 @@ def _run(label, fn, validate):
     except Exception as exc:  # noqa: BLE001 - probe reports, never raises
         print("FAIL: {} (transport error: {!r})".format(label, exc))
         return False
-    ok, detail, *_ = validate(status, body)
+    ok, detail = validate(status, body)
     print("{}: {} ({})".format("PASS" if ok else "FAIL", label, detail))
     return ok
 
@@ -188,15 +188,21 @@ def _usable_levels(payload):
     ]
 
 
-def _validate_db_api(status, body):
-    """Validate a levels response, returning (ok, detail, usable_levels)."""
+def _json_or_none(text):
+    """Parse JSON text, returning None on malformed input."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+def _validate_levels_response(status, body):
+    """Validate a levels response, returning (ok, detail)."""
     problems = []
     if status != 200:
         problems.append("status={} (want 200)".format(status))
-    payload = None
-    try:
-        payload = json.loads(body)
-    except ValueError:
+    payload = _json_or_none(body)
+    if payload is None:
         problems.append("body is not JSON")
     usable_levels = []
     if payload is not None:
@@ -215,7 +221,7 @@ def _validate_db_api(status, body):
         detail += ", usable level id={}".format(usable_levels[0]["id"])
     if problems:
         detail += "; " + "; ".join(problems)
-    return not problems, detail, usable_levels
+    return not problems, detail
 
 
 def _validate_balanced(status, body):
@@ -336,10 +342,7 @@ def _validate_valid_recording(status, body):
     if status == 201:
         return True, "Run recorded (201)"
     if status == 400:
-        try:
-            payload = json.loads(body)
-        except ValueError:
-            payload = None
+        payload = _json_or_none(body)
         if (
             isinstance(payload, dict)
             and set(payload) == {"errors"}
@@ -359,12 +362,10 @@ def _validate_token_rejection(status, body, token):
     problems = []
     if status != 400:
         problems.append("status={} (want 400)".format(status))
-    try:
-        payload = json.loads(body)
-    except ValueError:
-        payload = None
+    payload = _json_or_none(body)
+    if payload is None:
         problems.append("body is not JSON")
-    if payload is not None:
+    else:
         if set(payload) != {"error"}:
             problems.append(
                 "body keys={} (want exactly ['error'])".format(sorted(payload))
@@ -399,13 +400,22 @@ def _live_result_token_tamper_check():
         levels_status, levels_body = _request(
             "/hplc/api/levels/", origin=ORIGIN
         )
-        levels_ok, levels_detail, usable_levels = _validate_db_api(
+        levels_ok, levels_detail = _validate_levels_response(
             levels_status, levels_body
         )
         if not levels_ok:
             print(
                 "FAIL: live Result token tamper check (levels endpoint "
                 "returned {})".format(levels_detail)
+            )
+            return False
+        usable_levels = _usable_levels(_json_or_none(levels_body))
+        if not usable_levels:
+            print(
+                "FAIL: live Result token tamper check (levels endpoint "
+                "returned status={} with no usable active level id)".format(
+                    levels_status
+                )
             )
             return False
         level_id = usable_levels[0]["id"]
@@ -423,11 +433,10 @@ def _live_result_token_tamper_check():
         sim_status, sim_body = _post_json(
             "/hplc/api/simulate/", simulate_payload, csrf_token=csrf
         )
-        try:
-            sim = json.loads(sim_body)
-        except ValueError:
+        sim = _json_or_none(sim_body)
+        if not isinstance(sim, dict):
             sim = {}
-        token = sim.get("result_token") if isinstance(sim, dict) else None
+        token = sim.get("result_token")
         if sim_status != 200 or not isinstance(token, str) or not token:
             print(
                 "FAIL: live Result token tamper check (simulate endpoint "
@@ -521,7 +530,7 @@ def main():
         (
             "GET /hplc/api/levels/ (Origin) -> 200 usable active level JSON",
             lambda: _request("/hplc/api/levels/", origin=ORIGIN),
-            _validate_db_api,
+            _validate_levels_response,
         ),
         (
             "POST /calculate/reaction_balancer (H2 O2 -> H2O) -> 200 balanced",
