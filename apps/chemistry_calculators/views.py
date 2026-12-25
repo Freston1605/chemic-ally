@@ -453,14 +453,9 @@ class CalculateEquilibriaView(BaseCalculateView):
             if substances:
                 add_previous_substances(self.request, substances)
             # Also save equations-derived substances
-            eq_substances = set()
-            for eq in equations:
-                parts = eq.split(";")[0]
-                for side in parts.split("="):
-                    for s in side.split("+"):
-                        s = s.strip()
-                        if s:
-                            eq_substances.add(s)
+            from .calculations.equations import extract_species_from_equations
+
+            eq_substances = extract_species_from_equations(equations)
             if eq_substances:
                 add_previous_substances(self.request, eq_substances)
         else:
