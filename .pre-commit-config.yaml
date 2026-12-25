@@ -6,9 +6,9 @@
 repos:
   - repo: local
     hooks:
-      - id: ruff-check-fix
-        name: ruff check --fix (staged files)
-        entry: ruff check --fix
+      - id: ruff-check
+        name: ruff check (staged files)
+        entry: ruff check
         language: system
         types_or: [python, pyi]
         # Explicit staged filenames bypass ruff's own exclude; keep the

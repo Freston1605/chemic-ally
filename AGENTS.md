@@ -126,13 +126,20 @@ tests/                        # chemistry_calculators, hplc_simulator, and contr
 - uv: dependencies are declared in `pyproject.toml` (base project dependencies, the `production` extra, and the `dev` group) and pinned in the committed universal `uv.lock`. Run commands through `uv run ...`; `uv sync` creates and manages `.venv`.
 - Ruff: config in `pyproject.toml`, targets Python 3.14, max line length 88, selects E/W/F, ignores E203/W503 (Black-compatible)
 - ty: config in `pyproject.toml`, targets Python 3.14, checks apps/chemically/config/scripts/tests/manage.py with the same exclusions as ruff; errors block, warnings remain visible but non-blocking
-- pre-commit: root `.pre-commit-config.yaml` holds local `language: system` commit-stage hooks (`ruff check --fix` on staged files, whole-project `ty check` with `pass_filenames: false`); local-only convenience, not run by CI
+- pre-commit: root `.pre-commit-config.yaml` holds local `language: system` commit-stage hooks (`ruff check` on staged Python files, whole-project `ty check` with `pass_filenames: false`); local-only fast guard, not run by CI. Do not bypass with `--no-verify`.
 - Python 3.14 in CI
 - CI is checks-only: `.github/workflows/ci.yml` runs parallel lint (ruff), typecheck (ty), test (deploy checks under `config.settings.ci`, missing-migration check, pytest with a 90% scoped coverage floor), and security-scan (ephemeral lock export, blocking pinned pip-audit, advisory safety). It never builds/pushes images, deploys, runs the live probe, or uses cloud credentials.
 - Tests use `pytest-django` with Django `TestCase` classes (not pytest-style functions)
 - Session stores substance history and calculator form state; production uses signed-cookie sessions and database-backed DRF throttle state.
 - Templates live in `templates/chemistry_calculators/` and `templates/hplc_simulator/` (project-level `TEMPLATES.DIRS`)
 - HPLC simulator has a `SCIENTIFIC_LOGIC.md` documenting physical invariants — any changes to the simulation engine must respect these constraints
+
+## Agent / PR readiness gate
+
+- **Canonical gate:** Before pushing or opening/updating a PR, run `./scripts/pr_readiness_gate.sh` on the exact branch tip. It mirrors blocking CI (ruff, ty, deploy check, missing-migrations check, pytest coverage scope, security scan).
+- **Rerun required:** Run it again after every rebase/conflict resolution and for every stacked PR branch tip you push.
+- **No bypass:** Do not use `--no-verify` to bypass local hooks. Pre-commit is a fast local guard; this script and CI are the blocking gates.
+- **CI backstop:** `.github/workflows/ci.yml` is the authoritative blocker. If CI and local differ, fix the failure and rerun the gate.
 
 ## Agent Conduct
 
