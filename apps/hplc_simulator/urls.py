@@ -17,6 +17,11 @@ urlpatterns = [
         name='api-level-detail',
     ),
     path('api/simulate/', views.SimulateView.as_view(), name='api-simulate'),
+    path(
+        'api/pressure-estimate/',
+        views.PressureEstimateView.as_view(),
+        name='api-pressure-estimate',
+    ),
     path('api/scores/', views.ScoreSubmissionView.as_view(), name='api-scores'),
     path(
         'api/scores/history/',
