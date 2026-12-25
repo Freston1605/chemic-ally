@@ -77,6 +77,9 @@ class BaseCalculateView(FormView, ABC):
     template_name = ""  # Set this in subclasses
     form_class = None  # Set this in subclasses
     success_url = ""  # Set this in subclasses
+    calculation_error_message = (
+        "Could not complete the calculation. Please check your input and try again."
+    )
 
     def form_valid(self, form: form_class) -> HttpResponse:
         """
@@ -88,7 +91,12 @@ class BaseCalculateView(FormView, ABC):
         Returns:
         - HttpResponse: Rendered template with the form and result.
         """
-        result = self.process_calculation(form)
+        try:
+            result = self.process_calculation(form)
+        except Exception:
+            logging.exception("Calculation failed:")
+            messages.error(self.request, self.calculation_error_message)
+            result = None
         return self.render_to_response(self.get_context_data(form=form, result=result))
 
     @abstractmethod
@@ -297,104 +305,95 @@ class CalculateDilutionView(BaseCalculateView):
         ]
         return context
 
+    calculation_error_message = (
+        "Could not complete the dilution calculation. "
+        "Please check your input and try again."
+    )
+
     def process_calculation(self, form: SolutionForm):
         """
         Processes the calculation based on user input from the form to calculate
-        a simple dilution with full error handling and compatibility for
-        Pint-based logic.
+        a simple dilution.
 
         Returns a result dict with the missing property, its value, and its
-        unit label. Handles ValidationError for user input issues and general
-        Exception for all other cases, showing errors via Django's messages
-        framework.
+        unit label. Unexpected failures are handled by BaseCalculateView.
         """
         cd = form.cleaned_data
+        molecular_weight = cd.get("molecular_weight")
+        solute_formula = cd.get("solute")
 
-        try:
-            molecular_weight = cd.get("molecular_weight")
-            solute_formula = cd.get("solute")
+        unit_map = {
+            "c1": cd["c1_unit"],
+            "v1": cd["v1_unit"],
+            "c2": cd["c2_unit"],
+            "v2": cd["v2_unit"],
+        }
 
-            unit_map = {
-                "c1": cd["c1_unit"],
-                "v1": cd["v1_unit"],
-                "c2": cd["c2_unit"],
-                "v2": cd["v2_unit"],
-            }
+        missing_prop = next(
+            k for k in ["c1", "v1", "c2", "v2"] if cd.get(k) is None
+        )
 
-            missing_prop = next(
-                k for k in ["c1", "v1", "c2", "v2"] if cd.get(k) is None
-            )
+        calculator = DilutionCalculator()
+        result = calculator.calculate(
+            c1=cd.get("c1"),
+            c1_unit=unit_map["c1"],
+            v1=cd.get("v1"),
+            v1_unit=unit_map["v1"],
+            c2=cd.get("c2"),
+            c2_unit=unit_map["c2"],
+            v2=cd.get("v2"),
+            v2_unit=unit_map["v2"],
+            molecular_weight=molecular_weight,
+            solute_formula=solute_formula,
+        )
 
-            calculator = DilutionCalculator()
-            result = calculator.calculate(
-                c1=cd.get("c1"),
-                c1_unit=unit_map["c1"],
-                v1=cd.get("v1"),
-                v1_unit=unit_map["v1"],
-                c2=cd.get("c2"),
-                c2_unit=unit_map["c2"],
-                v2=cd.get("v2"),
-                v2_unit=unit_map["v2"],
-                molecular_weight=molecular_weight,
-                solute_formula=solute_formula,
-            )
-
-            if result is None or "missing_value" not in result:
-                messages.error(
-                    self.request,
-                    "Calculation failed. Please check your input.",
-                )
-                return None
-
-            missing_value = result["missing_value"]
-            unit_label_map = {
-                "c1": _field_choices(form.fields["c1_unit"])[unit_map["c1"]],
-                "v1": _field_choices(form.fields["v1_unit"])[unit_map["v1"]],
-                "c2": _field_choices(form.fields["c2_unit"])[unit_map["c2"]],
-                "v2": _field_choices(form.fields["v2_unit"])[unit_map["v2"]],
-            }
-            display_unit = unit_label_map[missing_prop]
-
-            if hasattr(missing_value, "to"):
-                desired_unit = unit_map[missing_prop]
-                try:
-                    missing_value = missing_value.to(desired_unit)
-                except Exception:
-                    missing_value = missing_value.to_compact()
-                    display_unit = str(missing_value.units)
-
-            labels = [
-                "Initial Concentration",
-                "Initial Volume",
-                "Final Concentration",
-                "Final Volume",
-            ]
-            result_dict = {
-                "property": labels[["c1", "v1", "c2", "v2"].index(missing_prop)],
-                "value": (
-                    float(missing_value.magnitude)
-                    if hasattr(missing_value, "magnitude")
-                    else float(missing_value)
-                ),
-                "unit": display_unit,
-            }
-
-            if "mass_g" in result and result["mass_g"] is not None:
-                result_dict["solute_mass_g"] = float(result["mass_g"])
-
-            if solute_formula:
-                add_previous_substances(self.request, [solute_formula])
-
-            return result_dict
-
-        except Exception:
-            logging.exception("Dilution calculation failed:")
+        if result is None or "missing_value" not in result:
             messages.error(
                 self.request,
-                "Could not complete the dilution calculation. "
-                "Please check your input and try again.",
+                "Calculation failed. Please check your input.",
             )
             return None
+
+        missing_value = result["missing_value"]
+        unit_label_map = {
+            "c1": _field_choices(form.fields["c1_unit"])[unit_map["c1"]],
+            "v1": _field_choices(form.fields["v1_unit"])[unit_map["v1"]],
+            "c2": _field_choices(form.fields["c2_unit"])[unit_map["c2"]],
+            "v2": _field_choices(form.fields["v2_unit"])[unit_map["v2"]],
+        }
+        display_unit = unit_label_map[missing_prop]
+
+        if hasattr(missing_value, "to"):
+            desired_unit = unit_map[missing_prop]
+            try:
+                missing_value = missing_value.to(desired_unit)
+            except Exception:
+                missing_value = missing_value.to_compact()
+                display_unit = str(missing_value.units)
+
+        labels = [
+            "Initial Concentration",
+            "Initial Volume",
+            "Final Concentration",
+            "Final Volume",
+        ]
+        result_dict = {
+            "property": labels[["c1", "v1", "c2", "v2"].index(missing_prop)],
+            "value": (
+                float(missing_value.magnitude)
+                if hasattr(missing_value, "magnitude")
+                else float(missing_value)
+            ),
+            "unit": display_unit,
+        }
+
+        if "mass_g" in result and result["mass_g"] is not None:
+            result_dict["solute_mass_g"] = float(result["mass_g"])
+
+        if solute_formula:
+            add_previous_substances(self.request, [solute_formula])
+
+        return result_dict
 
 
 class CalculateEquilibriaView(BaseCalculateView):
