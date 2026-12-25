@@ -1414,26 +1414,26 @@ def _precommit_config_errors(text):
                 )
                 continue
             hooks_by_id[hook_id] = hook
-    expected_ids = {"ruff-check-fix", "ty-check"}
+    expected_ids = {"ruff-check", "ty-check"}
     if set(hooks_by_id) != expected_ids:
         errors.append(
-            "pre-commit hooks must be exactly ruff-check-fix and ty-check "
+            "pre-commit hooks must be exactly ruff-check and ty-check "
             f"(found {sorted(hooks_by_id)})"
         )
-    ruff_hook = hooks_by_id.get("ruff-check-fix")
+    ruff_hook = hooks_by_id.get("ruff-check")
     if ruff_hook is not None:
         entry = str(ruff_hook.get("entry", "")).split()
-        if entry != ["ruff", "check", "--fix"]:
-            errors.append("ruff-check-fix entry must run 'ruff check --fix'")
+        if entry != ["ruff", "check"]:
+            errors.append("ruff-check entry must run 'ruff check'")
         if ruff_hook.get("pass_filenames") is False:
             errors.append(
-                "ruff-check-fix must receive staged filenames "
+                "ruff-check must receive staged filenames "
                 "(pass_filenames cannot be false)"
             )
         ruff_exclude = ruff_hook.get("exclude")
         if not isinstance(ruff_exclude, str) or "migrations" not in ruff_exclude:
             errors.append(
-                "ruff-check-fix must exclude Django migrations to match "
+                "ruff-check must exclude Django migrations to match "
                 "[tool.ruff] for explicitly passed staged filenames"
             )
     ty_hook = hooks_by_id.get("ty-check")
@@ -3482,14 +3482,14 @@ class PreCommitHooksNegativeTests(SimpleTestCase):
                 "stages: [pre-push]",
             ),
             (
-                "ruff-missing-fix",
-                "entry: ruff check --fix",
+                "ruff-autofix-added",
                 "entry: ruff check",
+                "entry: ruff check --fix",
             ),
             (
                 "ruff-extra-args",
-                "entry: ruff check --fix",
-                "entry: ruff check --fix --exit-zero",
+                "entry: ruff check",
+                "entry: ruff check --exit-zero",
             ),
             (
                 "ruff-no-filenames",
