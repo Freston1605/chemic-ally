@@ -2,6 +2,18 @@
 
 ChemicAlly is a web platform designed to facilitate quick and efficient calculations in the field of chemistry and related disciplines. The platform serves chemists and other professionals, providing tools for essential calculations in various chemical procedures. ChemicAlly acts as a client for the ChemPy library, leveraging its capabilities to deliver precise and reliable solutions.
 
+## Table of Contents
+
+- [Features](#features)
+- [Tech Stack](#tech-stack)
+- [Project Structure](#project-structure)
+- [Getting Started](#getting-started)
+- [Environment Variables](#environment-variables)
+- [Portable Container and Docker Compose](#portable-container-and-docker-compose)
+- [Continuous Integration](#continuous-integration)
+- [Live Production Probe (Manual)](#live-production-probe-manual)
+- [Deferred Follow-ups](#deferred-follow-ups)
+
 ## Features
 
 - **Molecular Weight Calculator** — Calculate molecular weights of one or more chemical compounds by entering their formulas (e.g., `NH4+ CO2 H2O`). Results are displayed alongside each formula.
