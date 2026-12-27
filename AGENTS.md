@@ -107,6 +107,7 @@ tests/                        # chemistry_calculators, hplc_simulator, and contr
 - **HPLC simulator is the first app with real database models.** `migrate` creates Analyte, Level, UserScore, LevelProgress tables; `createcachetable` creates the database cache table used by DRF scoped throttles.
 - DRF is used for the HPLC simulator API (`/hplc/api/*`). Webapp remains server-rendered.
 - No Celery, no Redis. App is server-rendered Django with Bootstrap 5.3.
+- When a refactor moves a function or helper out of a module, update callers and imports to the new owner instead of re-exporting the old name from the old module; module-qualified imports (for example `from . import pressure`) avoid re-exposing moved symbols as attributes of the importing module and keep seam-guard tests passing.
 
 ## Key Libraries
 
@@ -129,7 +130,8 @@ tests/                        # chemistry_calculators, hplc_simulator, and contr
 - pre-commit: root `.pre-commit-config.yaml` holds local `language: system` hooks: commit-stage `ruff check` on staged Python files, whole-project `ty check` with `pass_filenames: false`, and a `commit-msg` guard (`scripts/check_commit_message.py`) that rejects Claude/Anthropic attribution trailers; local-only fast guard, not run by CI. Do not bypass with `--no-verify`.
 - Python 3.14 in CI
 - CI is checks-only: `.github/workflows/ci.yml` runs parallel lint (ruff), typecheck (ty), test (deploy checks under `config.settings.ci`, missing-migration check, pytest with a 90% scoped coverage floor), and security-scan (ephemeral lock export, blocking pinned pip-audit, advisory safety). It never builds/pushes images, deploys, runs the live probe, or uses cloud credentials.
-- Tests use `pytest-django` with Django `TestCase` classes (not pytest-style functions)
+- Tests use `pytest-django` with Django `SimpleTestCase` (no database) or `TestCase` (database) classes, including new tests for pure calculation modules; do not add pytest-style test functions or `@pytest.mark.parametrize`. Existing pytest-style tests in a file you expand (for example `tests/chemistry_calculators/test_equations.py`) are legacy: convert them to class-based tests rather than copying their style.
+- Domain terms and avoided synonyms live in `GLOSSARY.md`; use them in module and API names, and update the glossary when a term is resolved. Record hard-to-reverse architectural decisions as short ADRs in `docs/adr/` (create lazily when the first decision qualifies).
 - Session stores substance history and calculator form state; production uses signed-cookie sessions and database-backed DRF throttle state.
 - Templates live in `templates/chemistry_calculators/` and `templates/hplc_simulator/` (project-level `TEMPLATES.DIRS`)
 - HPLC simulator has a `SCIENTIFIC_LOGIC.md` documenting physical invariants — any changes to the simulation engine must respect these constraints
