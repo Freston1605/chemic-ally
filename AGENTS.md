@@ -46,7 +46,7 @@ CHEMICALLY_PROBE_BASE_URL=https://example.com uv run python scripts/live_probe.p
 # CI order: parallel lint (ruff) / typecheck (ty) / test (deploy checks, missing-migration check, pytest) / security scan; checks-only, no build/deploy
 ```
 
-Pre-commit hooks are a local-only developer convenience: `.pre-commit-config.yaml` defines commit-stage `language: system` hooks that run `ruff check --fix` on staged files and whole-project `ty check` using the pinned tools in your development environment. CI runs the direct pinned `ruff check .` and `ty check` commands and does not execute or validate the hooks.
+Pre-commit hooks are a local-only developer convenience: `.pre-commit-config.yaml` defines commit-stage `language: system` hooks that run `ruff check --fix` on staged files and whole-project `ty check` using the pinned tools in your development environment, plus a `commit-msg` hook that rejects Claude/Anthropic authorship attribution. CI runs the direct pinned `ruff check .` and `ty check` commands and does not execute or validate the hooks.
 
 ## Settings
 
@@ -126,7 +126,7 @@ tests/                        # chemistry_calculators, hplc_simulator, and contr
 - uv: dependencies are declared in `pyproject.toml` (base project dependencies, the `production` extra, and the `dev` group) and pinned in the committed universal `uv.lock`. Run commands through `uv run ...`; `uv sync` creates and manages `.venv`.
 - Ruff: config in `pyproject.toml`, targets Python 3.14, max line length 88, selects E/W/F, ignores E203/W503 (Black-compatible)
 - ty: config in `pyproject.toml`, targets Python 3.14, checks apps/chemically/config/scripts/tests/manage.py with the same exclusions as ruff; errors block, warnings remain visible but non-blocking
-- pre-commit: root `.pre-commit-config.yaml` holds local `language: system` commit-stage hooks (`ruff check` on staged Python files, whole-project `ty check` with `pass_filenames: false`); local-only fast guard, not run by CI. Do not bypass with `--no-verify`.
+- pre-commit: root `.pre-commit-config.yaml` holds local `language: system` hooks: commit-stage `ruff check` on staged Python files, whole-project `ty check` with `pass_filenames: false`, and a `commit-msg` guard (`scripts/check_commit_message.py`) that rejects Claude/Anthropic attribution trailers; local-only fast guard, not run by CI. Do not bypass with `--no-verify`.
 - Python 3.14 in CI
 - CI is checks-only: `.github/workflows/ci.yml` runs parallel lint (ruff), typecheck (ty), test (deploy checks under `config.settings.ci`, missing-migration check, pytest with a 90% scoped coverage floor), and security-scan (ephemeral lock export, blocking pinned pip-audit, advisory safety). It never builds/pushes images, deploys, runs the live probe, or uses cloud credentials.
 - Tests use `pytest-django` with Django `TestCase` classes (not pytest-style functions)
@@ -143,4 +143,5 @@ tests/                        # chemistry_calculators, hplc_simulator, and contr
 
 ## Agent Conduct
 
+- **No AI authorship attribution**: Never add Claude Code, Claude, Anthropic, or other AI-agent attribution lines or trailers (for example `Co-authored-by: Claude ... <noreply@anthropic.com>` or "Generated with Claude Code") to commit messages. The `commit-msg` hook enforces this; fix the message, do not bypass with `--no-verify`.
 - **Branch guard**: Before committing to any pre-existing branch (`main`, `eb`, or any branch that already exists before the current session), ask the user to confirm the target branch. Use worktrees (`createworktree`) for new feature branches.

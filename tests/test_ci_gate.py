@@ -1370,6 +1370,11 @@ def _precommit_config_errors(text):
     repos = data.get("repos")
     if not isinstance(repos, list) or not repos:
         return errors + [".pre-commit-config.yaml must define repos"]
+    expected_hook_stages = {
+        "ruff-check": ["pre-commit"],
+        "ty-check": ["pre-commit"],
+        "forbid-claude-attribution": ["commit-msg"],
+    }
     hooks_by_id = {}
     for repo in repos:
         if not isinstance(repo, dict):
@@ -1398,10 +1403,13 @@ def _precommit_config_errors(text):
                 errors.append(
                     f"pre-commit hook {hook_id!r} must use language: system"
                 )
-            if hook.get("stages") != ["pre-commit"]:
+            expected_stage = expected_hook_stages.get(
+                hook_id if isinstance(hook_id, str) else "", ["pre-commit"]
+            )
+            if hook.get("stages") != expected_stage:
                 errors.append(
                     f"pre-commit hook {hook_id!r} must run on the "
-                    "pre-commit (commit) stage only"
+                    f"{expected_stage[0]!r} stage only"
                 )
             if "additional_dependencies" in hook:
                 errors.append(
@@ -1414,10 +1422,11 @@ def _precommit_config_errors(text):
                 )
                 continue
             hooks_by_id[hook_id] = hook
-    expected_ids = {"ruff-check", "ty-check"}
+    expected_ids = set(expected_hook_stages)
     if set(hooks_by_id) != expected_ids:
         errors.append(
-            "pre-commit hooks must be exactly ruff-check and ty-check "
+            "pre-commit hooks must be exactly "
+            f"{', '.join(sorted(expected_ids))} "
             f"(found {sorted(hooks_by_id)})"
         )
     ruff_hook = hooks_by_id.get("ruff-check")
@@ -1446,6 +1455,25 @@ def _precommit_config_errors(text):
                 "ty-check must run whole-project 'ty check' with "
                 "pass_filenames: false"
             )
+    guard_hook = hooks_by_id.get("forbid-claude-attribution")
+    if guard_hook is not None:
+        entry = str(guard_hook.get("entry", "")).split()
+        if entry != ["python3", "scripts/check_commit_message.py"]:
+            errors.append(
+                "forbid-claude-attribution entry must run "
+                "'python3 scripts/check_commit_message.py'"
+            )
+        if guard_hook.get("pass_filenames") is False:
+            errors.append(
+                "forbid-claude-attribution must receive the commit message "
+                "filename (pass_filenames cannot be false)"
+            )
+    if data.get("default_install_hook_types") != ["pre-commit", "commit-msg"]:
+        errors.append(
+            "default_install_hook_types must be "
+            "[pre-commit, commit-msg] so 'pre-commit install' activates "
+            "the commit-msg guard"
+        )
     return errors
 
 
