@@ -1,4 +1,5 @@
 import pytest
+from hplc_simulator.simulation import engine as engine_module
 from hplc_simulator.simulation.engine import (
     AnalyteProperties,
     ColumnConfig,
@@ -6,13 +7,20 @@ from hplc_simulator.simulation.engine import (
     OperationConfig,
     calculate_retention_factor_isocratic,
     calculate_effective_retention_gradient,
-    calculate_column_pressure,
     calculate_peak_width,
     generate_chromatogram,
     calculate_resolution,
     PeakInfo,
     _calculate_peak_height,
 )
+from hplc_simulator.simulation.pressure import estimate_column_pressure
+
+
+def _column_pressure(column, operation):
+    estimate = estimate_column_pressure(column, operation)
+    assert estimate.issues == ()
+    assert estimate.pressure_bar is not None
+    return estimate.pressure_bar
 
 
 @pytest.fixture
@@ -172,8 +180,8 @@ class TestColumnPressure:
             flow_rate_ml_min=2.0, temperature_c=30, injection_volume_ul=10,
         )
 
-        p_low = calculate_column_pressure(standard_column, op_low)
-        p_high = calculate_column_pressure(standard_column, op_high)
+        p_low = _column_pressure(standard_column, op_low)
+        p_high = _column_pressure(standard_column, op_high)
 
         assert p_high > p_low
 
@@ -185,8 +193,8 @@ class TestColumnPressure:
             chemistry='C18', length_mm=150, id_mm=4.6, particle_size_um=1.8,
         )
 
-        p_large = calculate_column_pressure(col_large, standard_operation)
-        p_small = calculate_column_pressure(col_small, standard_operation)
+        p_large = _column_pressure(col_large, standard_operation)
+        p_small = _column_pressure(col_small, standard_operation)
 
         assert p_small > p_large
 
@@ -198,8 +206,8 @@ class TestColumnPressure:
             chemistry='C18', length_mm=250, id_mm=4.6, particle_size_um=5.0,
         )
 
-        p_short = calculate_column_pressure(col_short, standard_operation)
-        p_long = calculate_column_pressure(col_long, standard_operation)
+        p_short = _column_pressure(col_short, standard_operation)
+        p_long = _column_pressure(col_long, standard_operation)
 
         assert p_long > p_short
 
@@ -211,10 +219,14 @@ class TestColumnPressure:
             flow_rate_ml_min=1.0, temperature_c=60, injection_volume_ul=10,
         )
 
-        p_cold = calculate_column_pressure(standard_column, op_cold)
-        p_hot = calculate_column_pressure(standard_column, op_hot)
+        p_cold = _column_pressure(standard_column, op_cold)
+        p_hot = _column_pressure(standard_column, op_hot)
 
         assert p_cold > p_hot
+
+    def test_engine_uses_pressure_module_without_local_adapters(self):
+        assert not hasattr(engine_module, 'calculate_column_pressure')
+        assert not hasattr(engine_module, '_calculate_viscosity')
 
 
 class TestPeakWidth:
