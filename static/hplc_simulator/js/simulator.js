@@ -437,14 +437,22 @@ function hplcSimulator() {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'X-CSRFToken': getCsrfToken(),
+                    'X-CSRFToken': this.getCookie('csrftoken'),
                 },
                 body: JSON.stringify({
-                    column_length_mm: parseFloat(p.column_length_mm),
-                    column_id_mm: parseFloat(p.column_id_mm),
-                    particle_size_um: parseFloat(p.particle_size_um),
-                    flow_rate_ml_min: parseFloat(p.flow_rate_ml_min),
-                    temperature_c: parseFloat(p.temperature_c),
+                    column: {
+                        length_mm: parseFloat(p.column_length_mm),
+                        id_mm: parseFloat(p.column_id_mm),
+                        particle_size_um: parseFloat(
+                            p.particle_size_um,
+                        ),
+                    },
+                    operation: {
+                        flow_rate_ml_min: parseFloat(
+                            p.flow_rate_ml_min,
+                        ),
+                        temperature_c: parseFloat(p.temperature_c),
+                    },
                 }),
             });
             if (!response.ok) {
@@ -497,9 +505,14 @@ function hplcSimulator() {
             );
 
             if (p.particle_size_um < PARTICLE_SIZE_WARNING_THRESHOLD_UM) {
-                const estPressure = this.estimatePressure();
+                let estPressure = null;
+                try {
+                    estPressure = await this.estimatePressure();
+                } catch (error) {
+                    console.error('Pressure estimate unavailable:', error);
+                }
                 const limit = this.level.max_pressure_bar || 400;
-                if (estPressure > limit) {
+                if (estPressure !== null && estPressure > limit) {
                     errors.pressure_warning = 'Estimated pressure '
                         + estPressure.toFixed(0) + ' bar exceeds '
                         + limit + ' bar limit';
@@ -511,7 +524,7 @@ function hplcSimulator() {
 
         async runSimulation() {
             this.fieldErrors = {};
-            const errors = this.validateParams();
+            const errors = await this.validateParams();
             if (Object.keys(errors).length > 0) {
                 this.fieldErrors = errors;
                 this.errorMessage = Object.values(errors).join('; ');

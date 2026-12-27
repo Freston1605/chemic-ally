@@ -521,6 +521,63 @@ def validate_operation(
     return _validate_numeric_group(data, OPERATION_BOUNDS, prefix)
 
 
+PRESSURE_COLUMN_FIELDS: tuple[str, ...] = (
+    'length_mm',
+    'id_mm',
+    'particle_size_um',
+)
+PRESSURE_OPERATION_FIELDS: tuple[str, ...] = (
+    'flow_rate_ml_min',
+    'temperature_c',
+)
+
+
+def _required_numeric_group(
+    data: Mapping[str, Any],
+    field_names: Sequence[str],
+    bounds: Mapping[str, Bounds],
+    prefix: FieldPath,
+) -> list[ValidationIssue]:
+    issues: list[ValidationIssue] = []
+    for name in field_names:
+        path = prefix + (name,)
+        if name not in data:
+            issues.append(ValidationIssue(
+                path,
+                format_message(MessageKey.INVALID_NUMBER),
+                IssueCode.INVALID_NUMBER,
+            ))
+            continue
+        issue = _bound_issue(path, data[name], bounds[name])
+        if issue is not None:
+            issues.append(issue)
+    return issues
+
+
+def validate_pressure_inputs(
+    column: Mapping[str, Any],
+    operation: Mapping[str, Any],
+) -> list[ValidationIssue]:
+    """Validate the column and operation fields used for pressure estimation.
+
+    All five fields are required; missing values are reported with the same
+    canonical invalid-number issue as non-numeric values.
+    """
+    issues = _required_numeric_group(
+        column,
+        PRESSURE_COLUMN_FIELDS,
+        COLUMN_BOUNDS,
+        ('column',),
+    )
+    issues.extend(_required_numeric_group(
+        operation,
+        PRESSURE_OPERATION_FIELDS,
+        OPERATION_BOUNDS,
+        ('operation',),
+    ))
+    return issues
+
+
 def validate_silica_ph(
     mobile_phase: Mapping[str, Any],
     column: Mapping[str, Any],
@@ -851,6 +908,8 @@ __all__ = [
     'ORDERING_RULE',
     'OrderingRule',
     'PARAMETER_BOUNDS',
+    'PRESSURE_COLUMN_FIELDS',
+    'PRESSURE_OPERATION_FIELDS',
     'SILICA_COLUMN_CHEMISTRIES',
     'SILICA_PH_MAX',
     'SILICA_PH_RULE',
@@ -873,6 +932,7 @@ __all__ = [
     'validate_column_chemistry',
     'validate_mobile_phase',
     'validate_operation',
+    'validate_pressure_inputs',
     'validate_silica_ph',
     'validate_stored_metadata',
 ]

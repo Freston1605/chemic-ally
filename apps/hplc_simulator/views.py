@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Mapping
 from typing import Optional, cast
 
 from django.http import Http404
@@ -35,7 +36,7 @@ from .simulation.engine import (
     AnalyteProperties,
     generate_chromatogram,
 )
-from .simulation.pressure import calculate_column_pressure
+from .simulation.pressure import estimate_column_pressure
 from .simulation.scoring import evaluate_run
 from .tokens import sign_result_token
 
@@ -276,21 +277,17 @@ class PressureEstimateView(APIView):
     permission_classes = [AllowAny]
 
     def post(self, request):
-        data = request.data if isinstance(request.data, dict) else {}
-        try:
-            pressure = calculate_column_pressure(
-                length_mm=float(data['column_length_mm']),
-                id_mm=float(data['column_id_mm']),
-                particle_size_um=float(data['particle_size_um']),
-                flow_rate_ml_min=float(data['flow_rate_ml_min']),
-                temperature_c=float(data['temperature_c']),
-            )
-        except Exception:
+        data = request.data if isinstance(request.data, Mapping) else {}
+        estimate = estimate_column_pressure(
+            data.get('column'),
+            data.get('operation'),
+        )
+        if estimate.issues:
             return Response(
-                {'error': 'Invalid pressure estimate input'},
+                {'errors': contract.errors_from_issues(estimate.issues)},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        return Response({'pressure_bar': pressure})
+        return Response({'pressure_bar': estimate.pressure_bar})
 
 
 class UserScoresView(APIView):

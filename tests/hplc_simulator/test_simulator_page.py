@@ -236,3 +236,54 @@ class TestSimulatorPageScriptLockstep(SimpleTestCase):
         )
         assert referenced_message_keys
         assert referenced_message_keys <= set(contract['rules']['messages'])
+
+    def test_pressure_estimate_request_uses_contract_shaped_groups(self):
+        js = _simulator_js()
+        match = re.search(
+            r'async\s+estimatePressure\s*\(\)\s*\{(?P<body>.*?)\n        \},',
+            js,
+            re.DOTALL,
+        )
+        assert match is not None
+        body = match.group('body')
+        assert re.search(r'\bcolumn\s*:\s*\{', body)
+        assert re.search(r'\boperation\s*:\s*\{', body)
+        for field in (
+            'length_mm',
+            'id_mm',
+            'particle_size_um',
+            'flow_rate_ml_min',
+            'temperature_c',
+        ):
+            with self.subTest(field=field):
+                assert re.search(rf'\b{field}\s*:', body)
+        for flat_field in (
+            'column_length_mm',
+            'column_id_mm',
+        ):
+            with self.subTest(flat_field=flat_field):
+                assert not re.search(rf'\b{flat_field}\s*:', body)
+
+    def test_async_validation_path_awaits_pressure_estimate(self):
+        js = _simulator_js()
+        validate_match = re.search(
+            r'async\s+validateParams\s*\(\)\s*\{(?P<body>.*?)\n        \},',
+            js,
+            re.DOTALL,
+        )
+        assert validate_match is not None
+        assert re.search(
+            r'await\s+this\.estimatePressure\s*\(\s*\)',
+            validate_match.group('body'),
+        )
+
+        run_match = re.search(
+            r'async\s+runSimulation\s*\(\)\s*\{(?P<body>.*?)\n        \},',
+            js,
+            re.DOTALL,
+        )
+        assert run_match is not None
+        assert re.search(
+            r'await\s+this\.validateParams\s*\(\s*\)',
+            run_match.group('body'),
+        )

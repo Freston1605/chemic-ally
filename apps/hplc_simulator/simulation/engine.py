@@ -21,6 +21,7 @@ from ..parameter_contract import (
     MOBILE_PHASE_DEFAULTS,
     OPERATION_DEFAULTS,
 )
+from .pressure import calculate_column_pressure
 
 
 @dataclass
@@ -232,49 +233,6 @@ def _calculate_dead_time(column: ColumnConfig, operation: OperationConfig) -> fl
     return volume_ml / flow_rate_ml_min
 
 
-def calculate_column_pressure(
-    column: ColumnConfig,
-    operation: OperationConfig,
-) -> float:
-    """
-    Calculate system backpressure using an empirical HPLC pressure model.
-
-    Based on the Kozeny-Carman equation calibrated to typical HPLC performance.
-    Reference: 150 x 4.6 mm, 5 um column at 1 mL/min, 30C ~ 120 bar.
-
-    Args:
-        column: Column configuration
-        operation: Operational settings
-
-    Returns:
-        Pressure in bar
-    """
-    from .pressure import calculate_column_pressure as _pressure
-
-    return _pressure(
-        length_mm=column.length_mm,
-        id_mm=column.id_mm,
-        particle_size_um=column.particle_size_um,
-        flow_rate_ml_min=operation.flow_rate_ml_min,
-        temperature_c=operation.temperature_c,
-    )
-
-
-def _calculate_viscosity(temperature_c: float) -> float:
-    """
-    Calculate mobile phase viscosity at given temperature.
-
-    Uses empirical correlation for water/acetonitrile mixtures.
-    Viscosity decreases with increasing temperature.
-
-    Returns:
-        Viscosity in Pa*s
-    """
-    from .pressure import calculate_viscosity
-
-    return calculate_viscosity(temperature_c)
-
-
 def calculate_peak_width(
     retention_time: float,
     column: ColumnConfig,
@@ -361,7 +319,13 @@ def generate_chromatogram(
     Returns:
         SimulationResult with chromatogram data and raw Run metrics
     """
-    pressure = calculate_column_pressure(column, operation)
+    pressure = calculate_column_pressure(
+        length_mm=column.length_mm,
+        id_mm=column.id_mm,
+        particle_size_um=column.particle_size_um,
+        flow_rate_ml_min=operation.flow_rate_ml_min,
+        temperature_c=operation.temperature_c,
+    )
 
     total_run_time = mobile.ramp_time + 5.0 if mobile.is_gradient else 30.0
     time_array = np.linspace(0, total_run_time, time_points)
