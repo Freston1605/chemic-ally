@@ -21,7 +21,7 @@ from ..parameter_contract import (
     MOBILE_PHASE_DEFAULTS,
     OPERATION_DEFAULTS,
 )
-from .pressure import calculate_column_pressure
+from . import pressure
 
 
 @dataclass
@@ -319,7 +319,7 @@ def generate_chromatogram(
     Returns:
         SimulationResult with chromatogram data and raw Run metrics
     """
-    pressure = calculate_column_pressure(
+    pressure_result = pressure.calculate_column_pressure(
         length_mm=column.length_mm,
         id_mm=column.id_mm,
         particle_size_um=column.particle_size_um,
@@ -370,7 +370,7 @@ def generate_chromatogram(
         signal=signal,
         peaks=peaks,
         total_run_time=total_run_time,
-        max_pressure_bar=pressure,
+        max_pressure_bar=pressure_result,
         min_resolution=min_resolution,
         critical_pair=critical_pair,
     )
