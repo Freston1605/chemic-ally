@@ -15,6 +15,7 @@ from .calculations.base import (
     ReactionBalanceError,
     ReactionBalancer,
 )
+from .calculations.equations import extract_species_from_equations
 from .calculations.equilibria import EquilibriaCalculator
 from .forms import (
     ChemicalReactionForm,
@@ -452,8 +453,6 @@ class CalculateEquilibriaView(BaseCalculateView):
             if substances:
                 add_previous_substances(self.request, substances)
             # Also save equations-derived substances
-            from .calculations.equations import extract_species_from_equations
-
             eq_substances = extract_species_from_equations(equations)
             if eq_substances:
                 add_previous_substances(self.request, eq_substances)

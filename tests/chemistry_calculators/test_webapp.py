@@ -956,7 +956,8 @@ class EquilibriumFormTests(SimpleTestCase):
         SEC-05 equivalence).
         """
         with patch(
-            "chemistry_calculators.forms.is_safe_equation", return_value=False
+            "chemistry_calculators.calculations.equations.is_safe_equation",
+            return_value=False,
         ):
             form = EquilibriumSystemForm({
                 "reactions": self._valid_reactions_json(),

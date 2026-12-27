@@ -80,25 +80,28 @@ class SharedRegexDriftTests(SimpleTestCase):
     """
 
     def test_forms_and_engine_share_same_regex(self):
+        from chemistry_calculators.calculations.equations import (
+            build_equations,
+            parse_reactions_json,
+        )
         from chemistry_calculators.calculations.equilibria import (
             is_safe_equation as engine_predicate,
         )
-        from chemistry_calculators.forms import EquilibriumSystemForm
 
-        # The form's clean_reactions must resolve SAFE_FORMULA_RE to the exact
-        # object exported by security.py — a local redefinition would KeyError
-        # or reference a different compiled pattern.
+        # The equations/form input layer's clean_reactions parser must resolve
+        # SAFE_FORMULA_RE to the exact object exported by security.py — a local
+        # redefinition would KeyError or reference a different compiled pattern.
         self.assertIs(
             security.SAFE_FORMULA_RE,
-            EquilibriumSystemForm.clean_reactions.__globals__["SAFE_FORMULA_RE"],
+            parse_reactions_json.__globals__["SAFE_FORMULA_RE"],
         )
         # The engine's predicate must be the security.py function object, not
         # a local copy.
         self.assertIs(security.is_safe_equation, engine_predicate)
-        # The form's clean() gate must reference the same security.py
+        # The equations/form equation gate must reference the same security.py
         # predicate object (WR-03 fix c) — a local redefinition or a
         # different import path would KeyError or fail identity here.
         self.assertIs(
             security.is_safe_equation,
-            EquilibriumSystemForm.clean.__globals__["is_safe_equation"],
+            build_equations.__globals__["is_safe_equation"],
         )
