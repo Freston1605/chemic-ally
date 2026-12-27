@@ -1,17 +1,11 @@
-import json
-import math
-
 from django import forms
 
-# Shared chemical-formula charset gate (SEC-05): the form and the engine import
-# the same compiled regex from calculations/security.py so the layers cannot
-# drift apart. Rejects semicolons and any Python syntax that could inject code
-# into chempy's eval-based parser. The predicate + its fixed message are shared
-# too, so clean() gates reconstructed equations with the engine's own rules.
-from .calculations.security import (
-    SAFE_FORMULA_RE,
-    UNSAFE_EQUATION_MESSAGE,
-    is_safe_equation,
+from .calculations.equations import (
+    EquilibriumInputError,
+    build_equations,
+    extract_species_from_equations,
+    parse_concentrations_json,
+    parse_reactions_json,
 )
 
 
@@ -174,86 +168,14 @@ class EquilibriumSystemForm(forms.Form):
         notation in e.g. ``H+``), and returns the set of all unique,
         non-empty, trimmed tokens.
         """
-        from .calculations.equations import extract_species_from_equations
-
         return extract_species_from_equations(equations_text.split("\n"))
 
     def clean_reactions(self):
         raw = self.cleaned_data.get("reactions", "")
-        if not raw or not raw.strip():
-            raise forms.ValidationError("At least one reaction is required.")
         try:
-            reactions = json.loads(raw)
-        except json.JSONDecodeError:
-            # Generic fixed copy (D-06 / CWE-209): never echo the parser's
-            # attacker-controlled parse-position text.
-            raise forms.ValidationError("Reactions data could not be read.")
-        if not isinstance(reactions, list) or len(reactions) == 0:
-            raise forms.ValidationError("Reactions must be a non-empty array.")
-        for i, rxn in enumerate(reactions, 1):
-            if not isinstance(rxn, dict):
-                raise forms.ValidationError(f"Reaction {i}: Expected an object.")
-            for key in ("reactants", "products", "k_mode", "k_value"):
-                if key not in rxn:
-                    raise forms.ValidationError(
-                        f"Reaction {i}: Missing '{key}' field."
-                    )
-            # Reject non-string types before any str() coercion: JSON numbers
-            # would otherwise be coerced into validity here only to fail (or
-            # mislabel) at the engine boundary (WR-03 behavioral equivalence).
-            if not isinstance(rxn["reactants"], str):
-                raise forms.ValidationError(
-                    f"Reaction {i}: Reactants must be a string."
-                )
-            if not isinstance(rxn["products"], str):
-                raise forms.ValidationError(
-                    f"Reaction {i}: Products must be a string."
-                )
-            if rxn["k_mode"] not in ("pKa", "Ka"):
-                raise forms.ValidationError(
-                    f"Reaction {i}: k_mode must be 'pKa' or 'Ka'."
-                )
-            if not rxn["reactants"] or not str(rxn["reactants"]).strip():
-                raise forms.ValidationError(
-                    f"Reaction {i}: Reactants cannot be empty."
-                )
-            if not rxn["products"] or not str(rxn["products"]).strip():
-                raise forms.ValidationError(
-                    f"Reaction {i}: Products cannot be empty."
-                )
-            if not rxn["k_value"] or not str(rxn["k_value"]).strip():
-                raise forms.ValidationError(
-                    f"Reaction {i}: K value cannot be empty."
-                )
-            # Normalize once: float() tolerates surrounding whitespace but the
-            # reconstructed "10**-{k_value}" expression must match
-            # SAFE_K_VALUE_RE, which does not; stripping here makes form and
-            # engine accept the same value (WR-03).
-            rxn["k_value"] = str(rxn["k_value"]).strip()
-            # Reject anything that is not a finite number. The K value is
-            # interpolated into a string that chempy evals, so it must never
-            # carry Python code (e.g. `__import__('os').system(...)`).
-            try:
-                k_float = float(rxn["k_value"])
-            except (TypeError, ValueError):
-                raise forms.ValidationError(
-                    f"Reaction {i}: K value must be a number."
-                )
-            if not math.isfinite(k_float):
-                raise forms.ValidationError(
-                    f"Reaction {i}: K value must be a finite number."
-                )
-            # Restrict reactants/products to a chemical-formula charset so a
-            # stray ";" can never inject extra segments into chempy's parser.
-            if not SAFE_FORMULA_RE.match(str(rxn["reactants"])):
-                raise forms.ValidationError(
-                    f"Reaction {i}: Reactants contain invalid characters."
-                )
-            if not SAFE_FORMULA_RE.match(str(rxn["products"])):
-                raise forms.ValidationError(
-                    f"Reaction {i}: Products contain invalid characters."
-                )
-        return reactions
+            return parse_reactions_json(raw)
+        except EquilibriumInputError as exc:
+            raise forms.ValidationError(str(exc))
 
     def clean(self):
         cleaned_data = super().clean()
@@ -263,64 +185,23 @@ class EquilibriumSystemForm(forms.Form):
 
         if reactions:
             # Reconstruct the old equations format for the backend calculator
-            from .calculations.equations import reconstruct_equation
-
-            equations_list = [reconstruct_equation(rxn) for rxn in reactions]
-            cleaned_data["equations"] = equations_list
-            # Gate every reconstructed equation with the same predicate the
-            # engine applies: the form can never emit an equation the engine
-            # rejects, making the SEC-05 guarantee behavioral, not just
-            # pointer-identical (WR-03, D-06 fixed copy — UNSAFE_EQUATION_MESSAGE
-            # is the exact constant the engine returns for the same equation).
-            # Early return after add_error is intentional: the form is invalid.
-            for eq_str in equations_list:
-                if not is_safe_equation(eq_str):
-                    self.add_error("reactions", UNSAFE_EQUATION_MESSAGE)
-                    return cleaned_data
+            # and gate every equation with the same predicate the engine
+            # applies: the form can never emit an equation the engine rejects
+            # (SEC-05 / WR-03). Early return after add_error is intentional:
+            # the form is invalid, matching prior field-error ordering.
+            try:
+                cleaned_data["equations"] = build_equations(reactions)
+            except EquilibriumInputError as exc:
+                self.add_error("reactions", str(exc))
+                return cleaned_data
 
         # Parse concentrations JSON — each entry is {value: float, unit: str}
-        from .calculations.units import Q_
-
-        concentrations_raw = cleaned_data.get("concentrations")
-        if concentrations_raw:
-            try:
-                parsed = json.loads(concentrations_raw)
-                if not isinstance(parsed, dict):
-                    self.add_error("concentrations", "Must be a JSON object.")
-                else:
-                    result = {}
-                    for substance, entry in parsed.items():
-                        if (
-                            isinstance(entry, dict)
-                            and "value" in entry
-                            and "unit" in entry
-                        ):
-                            q = Q_(float(entry["value"]), entry["unit"])
-                            result[substance] = float(q.to("mol/L").magnitude)
-                        elif isinstance(entry, (int, float)):
-                            # Backward compatibility: plain number treated as mol/L
-                            result[substance] = float(entry)
-                        elif isinstance(entry, str):
-                            try:
-                                result[substance] = float(entry)
-                            except (ValueError, TypeError):
-                                pass
-                    cleaned_data["concentrations"] = result
-            except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
-                # Generic fixed copy (D-06 / CWE-209): never echo the parser's
-                # attacker-controlled parse-position text.
-                #
-                # AttributeError is here because pint 0.24.4 raises
-                # UndefinedUnitError — MRO UndefinedUnitError -> AttributeError
-                # -> PintError -> Exception — when the Q_ conversion above
-                # meets an attacker-controlled unit string the registry does
-                # not know. Without it that conversion failure escapes clean()
-                # as an HTTP 500 on the public endpoint (CR-01).
-                self.add_error(
-                    "concentrations", "Concentrations data could not be read."
-                )
-        else:
-            cleaned_data["concentrations"] = {}
+        try:
+            cleaned_data["concentrations"] = parse_concentrations_json(
+                cleaned_data.get("concentrations")
+            )
+        except EquilibriumInputError as exc:
+            self.add_error("concentrations", str(exc))
 
         return cleaned_data
 
