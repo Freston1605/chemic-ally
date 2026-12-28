@@ -31,3 +31,15 @@ _Avoid_: parameter schema, validation layer
 **Standard column size**:
 A common commercial value for a numeric column property, used as a snap target in the simulator controls.
 _Avoid_: fixed column enum, allowed column list
+
+**Run simulation**:
+The act of turning validated simulation inputs for a **Level** into a **Run** response and its **Result token**.
+_Avoid_: simulate flow, simulation endpoint
+
+**Pressure estimate**:
+A contract-validated prediction of column backpressure for a **Run**, returned as either a pressure value or contract issues.
+_Avoid_: pressure preview, backpressure calculation
+
+**Equilibrium input**:
+The validated reactions and concentrations accepted by an equilibrium calculation.
+_Avoid_: equations JSON, equilibrium form data
