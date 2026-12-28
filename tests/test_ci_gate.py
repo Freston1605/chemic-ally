@@ -75,13 +75,13 @@ class _CIGateMutationAssertions:
         )
 
 BASE_DEPENDENCIES = (
-    "chempy==0.9.0",
+    "chempy==0.10.2",
     "Django==5.2.20",
     "Pint==0.24.4",
-    "pyparsing==3.2.3",
+    "pyparsing==3.3.4",
     "python-dotenv==1.2.4",
     "whitenoise==6.12.0",
-    "djangorestframework==3.18.2",
+    "djangorestframework==3.18.3",
     "numpy>=2.1.0,<3",
     "scipy>=1.14.0,<2",
 )
@@ -93,7 +93,7 @@ PRODUCTION_EXTRA = (
 )
 DEV_DEPENDENCIES = (
     "pytest==9.2.0",
-    "pytest-django==4.11.1",
+    "pytest-django==4.14.0",
     "pytest-cov==6.1.1",
     "pytest-env==1.1.5",
     "ruff==0.17.8",
@@ -2434,9 +2434,9 @@ class DependencyPinTests(SimpleTestCase):
     def test_djangorestframework_stays_pinned(self):
         data = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
         self.assertIn(
-            "djangorestframework==3.18.2",
+            "djangorestframework==3.18.3",
             data["project"]["dependencies"],
-            "pyproject.toml must keep djangorestframework==3.18.2 "
+            "pyproject.toml must keep djangorestframework==3.18.3 "
             "(security-upgraded pin guard).",
         )
 
