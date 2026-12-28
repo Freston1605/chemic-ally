@@ -92,7 +92,7 @@ PRODUCTION_EXTRA = (
     DJ_DATABASE_URL_PIN,
 )
 DEV_DEPENDENCIES = (
-    "pytest==8.4.0",
+    "pytest==9.2.0",
     "pytest-django==4.11.1",
     "pytest-cov==6.1.1",
     "pytest-env==1.1.5",
@@ -1741,8 +1741,8 @@ class ProjectManifestNegativeTests(SimpleTestCase):
             ),
             (
                 "dev-cloud-dependency",
-                '    "pytest==8.4.0",\n',
-                '    "pytest==8.4.0",\n    "mangum>=0.19",\n',
+                '    "pytest==9.2.0",\n',
+                '    "pytest==9.2.0",\n    "mangum>=0.19",\n',
             ),
             (
                 "production-extra",
@@ -1751,8 +1751,8 @@ class ProjectManifestNegativeTests(SimpleTestCase):
             ),
             (
                 "dev-duplicates-base",
-                '    "pytest==8.4.0",\n',
-                '    "pytest==8.4.0",\n    "Django==5.2.20",\n',
+                '    "pytest==9.2.0",\n',
+                '    "pytest==9.2.0",\n    "Django==5.2.20",\n',
             ),
             (
                 "build-system-added",
@@ -3267,7 +3267,7 @@ class RuffLintGateNegativeTests(SimpleTestCase):
 
     def test_reintroduced_flake8_pin_is_rejected(self):
         text = PYPROJECT.read_text(encoding="utf-8")
-        anchor = '    "pytest==8.4.0",\n'
+        anchor = '    "pytest==9.2.0",\n'
         self.assertIn(anchor, text)
         mutated = text.replace(
             anchor, anchor + '    "flake8==7.0.0",\n', 1

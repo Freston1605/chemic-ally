@@ -24,7 +24,7 @@ production = [
 
 [dependency-groups]
 dev = [
-    "pytest==8.4.0",
+    "pytest==9.2.0",
     "pytest-django==4.11.1",
     "pytest-cov==6.1.1",
     # R016: base.py requires SECRET_KEY (no hard-coded fallback); pytest-env
