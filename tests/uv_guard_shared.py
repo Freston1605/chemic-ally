@@ -22,6 +22,7 @@ def canonical_workflow_uv_version(workflow_text):
     return match.group(1) if match else None
 
 
+CHECKOUT_ACTION = "actions/checkout@v7"
 SETUP_UV_ACTION = "astral-sh/setup-uv@v10.4.2"
 LOCKED_SYNC_COMMAND = "uv sync --locked"
 PIP_INSTALL_RE = re.compile(
@@ -48,7 +49,7 @@ def pinned_uv_step_indices(steps):
         uses = step.get("uses")
         with_block = step.get("with")
         run = step.get("run")
-        if uses == "actions/checkout@v5" and indices["checkout"] is None:
+        if uses == CHECKOUT_ACTION and indices["checkout"] is None:
             indices["checkout"] = index
         if (
             uses == "actions/setup-python@v6"
