@@ -9,10 +9,12 @@ from chempy import Substance
 
 from chemistry_calculators.calculations import security
 from chemistry_calculators.calculations.base import (
+    DilutionCalculator,
+    DilutionInput,
+    DilutionResult,
     MolecularWeightCalculator,
     ReactionBalanceError,
     ReactionBalancer,
-    DilutionCalculator,
 )
 from chemistry_calculators.calculations.equilibria import EquilibriaCalculator
 from chemistry_calculators.forms import (
@@ -59,51 +61,99 @@ class CalculatorTests(SimpleTestCase):
     def test_dilution_missing_v1(self):
         calc = DilutionCalculator()
         result = calc.calculate(
-            c1=1.0,
-            c1_unit="mol/L",
-            v1=None,
-            v1_unit="L",
-            c2=0.5,
-            c2_unit="mol/L",
-            v2=2.0,
-            v2_unit="L",
+            DilutionInput(
+                c1=1.0,
+                c1_unit="mol/L",
+                v1=None,
+                v1_unit="L",
+                c2=0.5,
+                c2_unit="mol/L",
+                v2=2.0,
+                v2_unit="L",
+            )
         )
-        self.assertEqual(result["missing_property"], "v1")
-        self.assertAlmostEqual(result["missing_value"].to("L").magnitude, 1.0)
+        self.assertIsInstance(result, DilutionResult)
+        self.assertEqual(result.missing_property, "v1")
+        self.assertEqual(result.property_label, "Initial Volume")
+        self.assertEqual(result.unit, "L")
+        self.assertAlmostEqual(result.missing_value.magnitude, 1.0)
+
+    def test_dilution_result_shapes_requested_display_unit(self):
+        calc = DilutionCalculator()
+        result = calc.calculate(
+            DilutionInput(
+                c1=1.0,
+                c1_unit="mmol/L",
+                v1=1.0,
+                v1_unit="L",
+                c2=None,
+                c2_unit="mmol/L",
+                v2=2.0,
+                v2_unit="L",
+            )
+        )
+        self.assertEqual(result.missing_property, "c2")
+        self.assertEqual(result.property_label, "Final Concentration")
+        self.assertEqual(result.unit, "mmol/L")
+        self.assertAlmostEqual(result.missing_value.magnitude, 0.5)
+
+    def test_dilution_result_falls_back_to_compact_unit(self):
+        calc = DilutionCalculator()
+        result = calc.calculate(
+            DilutionInput(
+                c1=None,
+                c1_unit="L",
+                v1=1.0,
+                v1_unit="L",
+                c2=0.5,
+                c2_unit="mol/L",
+                v2=2.0,
+                v2_unit="L",
+            )
+        )
+        self.assertEqual(result.missing_property, "c1")
+        self.assertEqual(result.property_label, "Initial Concentration")
+        self.assertEqual(result.unit, "mole / liter")
+        self.assertAlmostEqual(result.missing_value.magnitude, 1.0)
 
     def test_dilution_mass_calculation(self):
         calc = DilutionCalculator()
         res = calc.calculate(
-            c1=None,
-            c1_unit="mol/L",
-            v1=1.0,
-            v1_unit="L",
-            c2=0.5,
-            c2_unit="mol/L",
-            v2=2.0,
-            v2_unit="L",
-            molecular_weight=58.44,
+            DilutionInput(
+                c1=None,
+                c1_unit="mol/L",
+                v1=1.0,
+                v1_unit="L",
+                c2=0.5,
+                c2_unit="mol/L",
+                v2=2.0,
+                v2_unit="L",
+                molecular_weight=58.44,
+            )
         )
-        self.assertEqual(res["missing_property"], "c1")
-        self.assertIn("mass_g", res)
-        self.assertAlmostEqual(res["mass_g"], 58.44, places=2)
+        self.assertEqual(res.missing_property, "c1")
+        assert res.mass_g is not None
+        self.assertAlmostEqual(res.mass_g, 58.44, places=2)
 
     def test_dilution_mass_from_formula(self):
         calc = DilutionCalculator()
         res = calc.calculate(
-            c1=None,
-            c1_unit="mol/L",
-            v1=1.0,
-            v1_unit="L",
-            c2=0.5,
-            c2_unit="mol/L",
-            v2=2.0,
-            v2_unit="L",
-            molecular_weight=None,
-            solute_formula="NaCl",
+            DilutionInput(
+                c1=None,
+                c1_unit="mol/L",
+                v1=1.0,
+                v1_unit="L",
+                c2=0.5,
+                c2_unit="mol/L",
+                v2=2.0,
+                v2_unit="L",
+                molecular_weight=None,
+                solute_formula="NaCl",
+            )
         )
-        self.assertEqual(res["missing_property"], "c1")
-        self.assertIn("mass_g", res)
+        self.assertEqual(res.missing_property, "c1")
+        assert res.mass_g is not None
+        self.assertAlmostEqual(res.mass_g, 58.44, places=1)
 
     def test_molecular_weight_with_substance(self):
         calc = MolecularWeightCalculator()

@@ -1,9 +1,8 @@
 import logging
 
 from abc import ABC, abstractmethod
-from typing import Any, Iterable, cast
+from typing import Any
 
-from django import forms
 from django.contrib import messages
 from django.http import HttpResponse
 from django.views.generic import TemplateView
@@ -11,6 +10,7 @@ from django.views.generic.edit import FormView
 
 from .calculations.base import (
     DilutionCalculator,
+    DilutionInput,
     MolecularWeightCalculator,
     ReactionBalanceError,
     ReactionBalancer,
@@ -24,12 +24,6 @@ from .forms import (
     SolutionForm,
 )
 from .utils import add_previous_substances
-
-
-def _field_choices(field: forms.Field) -> dict[Any, str]:
-    """Return a ChoiceField's choices as a value-to-label mapping."""
-    choices = cast(forms.ChoiceField, field).choices
-    return dict(cast(Iterable[tuple[Any, str]], choices))
 
 
 class LandingPage(TemplateView):
@@ -320,79 +314,35 @@ class CalculateDilutionView(BaseCalculateView):
         unit label. Unexpected failures are handled by BaseCalculateView.
         """
         cd = form.cleaned_data
-        molecular_weight = cd.get("molecular_weight")
-        solute_formula = cd.get("solute")
-
-        unit_map = {
-            "c1": cd["c1_unit"],
-            "v1": cd["v1_unit"],
-            "c2": cd["c2_unit"],
-            "v2": cd["v2_unit"],
-        }
-
-        missing_prop = next(
-            k for k in ["c1", "v1", "c2", "v2"] if cd.get(k) is None
-        )
-
-        calculator = DilutionCalculator()
-        result = calculator.calculate(
+        dilution = DilutionInput(
             c1=cd.get("c1"),
-            c1_unit=unit_map["c1"],
+            c1_unit=cd["c1_unit"],
             v1=cd.get("v1"),
-            v1_unit=unit_map["v1"],
+            v1_unit=cd["v1_unit"],
             c2=cd.get("c2"),
-            c2_unit=unit_map["c2"],
+            c2_unit=cd["c2_unit"],
             v2=cd.get("v2"),
-            v2_unit=unit_map["v2"],
-            molecular_weight=molecular_weight,
-            solute_formula=solute_formula,
+            v2_unit=cd["v2_unit"],
+            molecular_weight=cd.get("molecular_weight"),
+            solute_formula=cd.get("solute"),
         )
 
-        if result is None or "missing_value" not in result:
-            messages.error(
-                self.request,
-                "Calculation failed. Please check your input.",
-            )
-            return None
-
-        missing_value = result["missing_value"]
-        unit_label_map = {
-            "c1": _field_choices(form.fields["c1_unit"])[unit_map["c1"]],
-            "v1": _field_choices(form.fields["v1_unit"])[unit_map["v1"]],
-            "c2": _field_choices(form.fields["c2_unit"])[unit_map["c2"]],
-            "v2": _field_choices(form.fields["v2_unit"])[unit_map["v2"]],
-        }
-        display_unit = unit_label_map[missing_prop]
-
-        if hasattr(missing_value, "to"):
-            desired_unit = unit_map[missing_prop]
-            try:
-                missing_value = missing_value.to(desired_unit)
-            except Exception:
-                missing_value = missing_value.to_compact()
-                display_unit = str(missing_value.units)
-
-        labels = [
-            "Initial Concentration",
-            "Initial Volume",
-            "Final Concentration",
-            "Final Volume",
-        ]
+        result = DilutionCalculator().calculate(dilution)
         result_dict = {
-            "property": labels[["c1", "v1", "c2", "v2"].index(missing_prop)],
+            "property": result.property_label,
             "value": (
-                float(missing_value.magnitude)
-                if hasattr(missing_value, "magnitude")
-                else float(missing_value)
+                float(result.missing_value.magnitude)
+                if hasattr(result.missing_value, "magnitude")
+                else float(result.missing_value)
             ),
-            "unit": display_unit,
+            "unit": result.unit,
         }
 
-        if "mass_g" in result and result["mass_g"] is not None:
-            result_dict["solute_mass_g"] = float(result["mass_g"])
+        if result.mass_g is not None:
+            result_dict["solute_mass_g"] = float(result.mass_g)
 
-        if solute_formula:
-            add_previous_substances(self.request, [solute_formula])
+        if dilution.solute_formula:
+            add_previous_substances(self.request, [dilution.solute_formula])
 
         return result_dict
 
