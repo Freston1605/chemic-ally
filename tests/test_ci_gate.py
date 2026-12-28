@@ -1226,12 +1226,12 @@ def _security_scan_job_errors(workflow_text):
         )
     else:
         if not re.search(
-            r"(?m)^[ \t]*uses:[ \t]*actions/upload-artifact@v5[ \t]*$",
+            r"(?m)^[ \t]*uses:[ \t]*actions/upload-artifact@v7[ \t]*$",
             upload_step,
         ):
             errors.append(
                 "security scan results must upload via "
-                "actions/upload-artifact@v5"
+                "actions/upload-artifact@v7"
             )
         if not re.search(
             r"(?m)^[ \t]*name:[ \t]*security-scan-results[ \t]*$",
@@ -2554,7 +2554,7 @@ class DependencyAuditGateTests(SimpleTestCase):
             "the security-scan job must keep the 'Upload scan results' step.",
         )
         assert step is not None
-        self.assertIn("uses: actions/upload-artifact@v5", step)
+        self.assertIn("uses: actions/upload-artifact@v7", step)
         self.assertIn("name: security-scan-results", step)
         self.assertIn("pip-audit-results.json", step)
         self.assertIn("safety-results.json", step)
@@ -2755,7 +2755,7 @@ class SecurityScanWorkflowNegativeTests(
                 ),
                 (
                     "artifact-action-drift",
-                    "uses: actions/upload-artifact@v5",
+                    "uses: actions/upload-artifact@v7",
                     "uses: actions/upload-artifact@v4",
                 ),
                 (
