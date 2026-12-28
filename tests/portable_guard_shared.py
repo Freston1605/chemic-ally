@@ -37,7 +37,7 @@ ACTIVE_DEPENDENCY_FILES = (
     PRECOMMIT_CONFIG,
 )
 
-PORTABLE_BASE_IMAGE = "python:3.14-slim"
+PORTABLE_BASE_IMAGE = "python:3.15-slim"
 UV_SOURCE_IMAGE_REPO = "ghcr.io/astral-sh/uv"
 MIGRATED_UV_JOBS = (
     "lint",

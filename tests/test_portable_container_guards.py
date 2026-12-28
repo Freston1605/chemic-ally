@@ -91,7 +91,7 @@ def _dockerfile_stage_errors(dockerfile_text, instructions, canonical_uv):
     if final_image != PORTABLE_BASE_IMAGE:
         errors.append(
             "Dockerfile final runtime image must be the portable Python "
-            f"3.14 slim base image {PORTABLE_BASE_IMAGE!r} (found "
+            f"3.15 slim base image {PORTABLE_BASE_IMAGE!r} (found "
             f"{final_image!r})"
         )
 
@@ -714,7 +714,7 @@ class PortableContainerContractNegativeTests(SimpleTestCase):
 
     def test_legacy_pip_requirements_dockerfile_is_rejected(self):
         legacy = (
-            "FROM public.ecr.aws/lambda/python:3.14\n\n"
+            "FROM public.ecr.aws/lambda/python:3.15\n\n"
             "COPY requirements/ /tmp/requirements/\n"
             "RUN pip install --no-cache-dir -r "
             "/tmp/requirements/requirements-production.txt\n\n"
@@ -734,17 +734,17 @@ class PortableContainerContractNegativeTests(SimpleTestCase):
             (
                 (
                     "final-base-python-drift",
-                    "FROM python:3.14-slim",
-                    "FROM python:3.14",
+                    "FROM python:3.15-slim",
+                    "FROM python:3.15",
                 ),
                 (
                     "final-base-image-swapped-to-lambda",
-                    "FROM python:3.14-slim",
-                    "FROM public.ecr.aws/lambda/python:3.14",
+                    "FROM python:3.15-slim",
+                    "FROM public.ecr.aws/lambda/python:3.15",
                 ),
                 (
                     "final-base-stage-missing",
-                    "FROM python:3.14-slim",
+                    "FROM python:3.15-slim",
                     "# final stage removed",
                 ),
             )
