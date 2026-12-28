@@ -79,7 +79,7 @@ uv run pytest -v
 
 ### Checks-only CI Gates
 
-The single workflow `.github/workflows/ci.yml` triggers on pull requests and pushes to `main` with concurrency cancellation. Its independent jobs run in parallel with pinned Python 3.14 and pinned uv: lint, typecheck, and test use locked sync (`uv sync --locked` / `uv run --locked`); Security Scan uses `uv export --locked` and `uv tool run`.
+The checks-only workflow `.github/workflows/ci.yml` triggers on pull requests and pushes to `main` with concurrency cancellation. Allowlisted read-only security workflows (CodeQL, dependency review, gitleaks, OpenSSF Scorecard) may run alongside it and never build, deploy, or use cloud credentials. Its independent jobs run in parallel with pinned Python 3.14 and pinned uv: lint, typecheck, and test use locked sync (`uv sync --locked` / `uv run --locked`); Security Scan uses `uv export --locked` and `uv tool run`.
 
 CI pipeline order (parallel jobs): Lint (ruff), Typecheck (ty), Test (deploy checks, missing-migration check, pytest with scoped coverage), Security Scan (ephemeral production export, blocking pip-audit, advisory safety).
 
