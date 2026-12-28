@@ -50,6 +50,12 @@ REMOVED_WORKFLOWS = (
     "diagnose-guard.yml",
     "edge_canary_observe.yml",
 )
+SECURITY_WORKFLOW_FILES = (
+    "security-codeql.yml",
+    "security-dependency-review.yml",
+    "security-gitleaks.yml",
+    "security-scorecard.yml",
+)
 REMOVED_AWS_EDGE_ARTIFACTS = (
     "template.yaml",
     "edge-template.yaml",

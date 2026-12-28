@@ -26,6 +26,7 @@ from tests.portable_guard_shared import (
     REMOVED_JOBS,
     REMOVED_RUNTIME_MODULES,
     REMOVED_WORKFLOWS,
+    SECURITY_WORKFLOW_FILES,
     REPO_ROOT,
     UV_LOCK,
     WORKFLOWS_DIR,
@@ -199,8 +200,139 @@ def _ci_workflow_contract_errors(workflow_text):
     return errors
 
 
+SECURITY_WORKFLOW_EVENTS = {
+    "push",
+    "pull_request",
+    "schedule",
+    "workflow_dispatch",
+    "branch_protection_rule",
+}
+SECURITY_WORKFLOW_PERMISSIONS = {
+    "contents": {"read"},
+    "pull-requests": {"read", "write"},
+    "security-events": {"read", "write"},
+    "id-token": {"write"},
+    "actions": {"read"},
+    "packages": {"read"},
+    "checks": {"read"},
+}
+PINNED_ACTION_RE = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+
+
+def _security_permissions_errors(permissions, where):
+    errors = []
+    if isinstance(permissions, str):
+        if permissions != "read-all":
+            errors.append(
+                f"{where} permissions must be read-all or a mapping of "
+                f"allowed scopes (found {permissions!r})"
+            )
+        return errors
+    if not isinstance(permissions, dict):
+        return [f"{where} permissions must be a mapping or read-all"]
+    for scope, level in permissions.items():
+        allowed = SECURITY_WORKFLOW_PERMISSIONS.get(scope)
+        if allowed is None:
+            errors.append(
+                f"{where} permission {scope!r} is not on the security "
+                "workflow allowlist"
+            )
+        elif level not in allowed:
+            errors.append(
+                f"{where} permission {scope}: {level} is not allowed "
+                f"(allowed: {sorted(allowed)})"
+            )
+    return errors
+
+
+def _security_workflow_errors(workflow_text, workflow_name):
+    """Allowlisted security workflows stay read-only and never deploy."""
+    try:
+        document = yaml.safe_load(workflow_text)
+    except yaml.YAMLError as exc:
+        return [f"{workflow_name} is not valid YAML: {exc}"]
+    if not isinstance(document, dict):
+        return [f"{workflow_name} must parse to a mapping"]
+    errors = []
+    triggers = _workflow_triggers(document)
+    if isinstance(triggers, str):
+        events = {triggers}
+    elif isinstance(triggers, list):
+        events = {str(event) for event in triggers}
+    elif isinstance(triggers, dict):
+        events = set(triggers)
+    else:
+        events = set()
+    if not events:
+        errors.append(f"{workflow_name} must declare workflow triggers")
+    unexpected_events = sorted(events - SECURITY_WORKFLOW_EVENTS)
+    if unexpected_events:
+        errors.append(
+            f"{workflow_name} uses disallowed trigger(s): {unexpected_events}"
+        )
+    if "permissions" in document:
+        errors.extend(
+            _security_permissions_errors(
+                document.get("permissions"), f"{workflow_name} workflow"
+            )
+        )
+    jobs = document.get("jobs")
+    if not isinstance(jobs, dict) or not jobs:
+        errors.append(f"{workflow_name} must define jobs")
+    else:
+        for job_name, job in jobs.items():
+            if not isinstance(job, dict):
+                errors.append(
+                    f"{workflow_name} job {job_name!r} must be a mapping"
+                )
+                continue
+            if "permissions" not in document and "permissions" not in job:
+                errors.append(
+                    f"{workflow_name} job {job_name!r} must declare "
+                    "permissions explicitly"
+                )
+            if "permissions" in job:
+                errors.extend(
+                    _security_permissions_errors(
+                        job.get("permissions"),
+                        f"{workflow_name} job {job_name!r}",
+                    )
+                )
+            steps = job.get("steps")
+            if steps is not None:
+                if not isinstance(steps, list):
+                    errors.append(
+                        f"{workflow_name} job {job_name!r} steps must be a list"
+                    )
+                else:
+                    for step in steps:
+                        if not isinstance(step, dict):
+                            continue
+                        uses = step.get("uses")
+                        if isinstance(uses, str) and not uses.startswith("./"):
+                            if not PINNED_ACTION_RE.match(uses):
+                                errors.append(
+                                    f"{workflow_name} uses unpinned action "
+                                    f"{uses!r}; pin to a full commit SHA"
+                                )
+            uses = job.get("uses")
+            if isinstance(uses, str) and not uses.startswith("./"):
+                if not PINNED_ACTION_RE.match(uses):
+                    errors.append(
+                        f"{workflow_name} reusable workflow {uses!r} is not "
+                        "pinned to a full commit SHA"
+                    )
+    for pattern, label in WORKFLOW_FORBIDDEN_PATTERNS:
+        if re.search(pattern, workflow_text):
+            errors.append(
+                f"{workflow_name} must not reference {label} "
+                f"(matched {pattern!r})"
+            )
+    return errors
+
+
 def _workflow_inventory_errors(workflows_dir):
-    """Return violations of the single-workflow checks-only inventory."""
+    """Return violations of the checks-only CI + allowlisted security inventory."""
     workflows_dir = Path(workflows_dir)
     names = sorted(
         {
@@ -210,12 +342,30 @@ def _workflow_inventory_errors(workflows_dir):
             if path.is_file()
         }
     )
-    if names != ["ci.yml"]:
-        return [
-            "the repository must have exactly one CI workflow, "
+    errors = []
+    if "ci.yml" not in names:
+        errors.append(
+            "the repository must keep the checks-only CI workflow, "
             f".github/workflows/ci.yml (found {names!r})"
-        ]
-    return []
+        )
+    allowed = {"ci.yml", *SECURITY_WORKFLOW_FILES}
+    unexpected = sorted(set(names) - allowed)
+    if unexpected:
+        errors.append(
+            "unexpected workflow file(s) "
+            f"{unexpected}; only ci.yml and allowlisted read-only security "
+            f"workflows {sorted(SECURITY_WORKFLOW_FILES)} are permitted"
+        )
+    for workflow_name in SECURITY_WORKFLOW_FILES:
+        path = workflows_dir / workflow_name
+        if not path.is_file():
+            continue
+        errors.extend(
+            _security_workflow_errors(
+                path.read_text(encoding="utf-8"), workflow_name
+            )
+        )
+    return errors
 
 
 
@@ -451,11 +601,11 @@ class ProviderNeutralDocumentationNegativeTests(SimpleTestCase):
 class ChecksOnlyCIWorkflowTests(SimpleTestCase):
     """Ticket #119: PR/main CI runs checks only, never build/push/deploy."""
 
-    def test_single_checks_only_workflow_is_configured(self):
+    def test_checks_only_workflow_and_security_allowlist_are_configured(self):
         self.assertEqual(_workflow_inventory_errors(WORKFLOWS_DIR), [])
         self.assertTrue(
             CI_WORKFLOW.is_file(),
-            ".github/workflows/ci.yml must be the single CI workflow.",
+            ".github/workflows/ci.yml must remain the checks-only CI workflow.",
         )
         text = CI_WORKFLOW.read_text(encoding="utf-8")
         self.assertEqual(_ci_workflow_contract_errors(text), [])
@@ -647,10 +797,28 @@ class ChecksOnlyCIWorkflowNegativeTests(SimpleTestCase):
         )
 
     def test_workflow_inventory_mutations_are_detected(self):
+        valid_security = (
+            "name: Security\n"
+            "on: [pull_request]\n"
+            "permissions:\n"
+            "  contents: read\n"
+            "jobs:\n"
+            "  scan:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps:\n"
+            "      - uses: actions/checkout@"
+            f"{'a' * 40}\n"
+        )
         with tempfile.TemporaryDirectory() as tmp:
             workflows_dir = Path(tmp)
             (workflows_dir / "ci.yml").write_text(
                 "name: CI\n", encoding="utf-8"
+            )
+            self.assertEqual(
+                _workflow_inventory_errors(workflows_dir), []
+            )
+            (workflows_dir / "security-gitleaks.yml").write_text(
+                valid_security, encoding="utf-8"
             )
             self.assertEqual(
                 _workflow_inventory_errors(workflows_dir), []
@@ -660,6 +828,40 @@ class ChecksOnlyCIWorkflowNegativeTests(SimpleTestCase):
             )
             self.assertTrue(_workflow_inventory_errors(workflows_dir))
             (workflows_dir / "diagnose-guard.yml").unlink()
+            (workflows_dir / "deploy.yml").write_text(
+                "name: Deploy\n", encoding="utf-8"
+            )
+            self.assertTrue(_workflow_inventory_errors(workflows_dir))
+            (workflows_dir / "deploy.yml").unlink()
+            (workflows_dir / "security-gitleaks.yml").write_text(
+                valid_security.replace("contents: read", "contents: write"),
+                encoding="utf-8",
+            )
+            self.assertTrue(_workflow_inventory_errors(workflows_dir))
+            (workflows_dir / "security-gitleaks.yml").write_text(
+                valid_security.replace(
+                    "actions/checkout@" + "a" * 40,
+                    "actions/checkout@v7",
+                ),
+                encoding="utf-8",
+            )
+            self.assertTrue(_workflow_inventory_errors(workflows_dir))
+            (workflows_dir / "security-gitleaks.yml").write_text(
+                valid_security.replace(
+                    "on: [pull_request]", "on: [pull_request_target]"
+                ),
+                encoding="utf-8",
+            )
+            self.assertTrue(_workflow_inventory_errors(workflows_dir))
+            (workflows_dir / "security-gitleaks.yml").write_text(
+                valid_security.replace(
+                    "      - uses: actions/checkout@" + "a" * 40,
+                    "      - name: Deploy\n        run: sam deploy --stack-name x",
+                ),
+                encoding="utf-8",
+            )
+            self.assertTrue(_workflow_inventory_errors(workflows_dir))
+            (workflows_dir / "security-gitleaks.yml").unlink()
             (workflows_dir / "ci.yml").unlink()
             self.assertTrue(_workflow_inventory_errors(workflows_dir))
 
