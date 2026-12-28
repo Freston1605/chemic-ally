@@ -1,7 +1,7 @@
 [project]
 name = "chemic-ally"
 version = "0.1.0"
-requires-python = ">=3.14,<3.15"
+requires-python = ">=3.15,<3.16"
 dependencies = [
     "chempy==0.9.0",
     "Django==5.2.20",
@@ -83,7 +83,7 @@ select = ["E", "W", "F"]
 ignore = ["E203", "W503"]
 
 [tool.ty.environment]
-python-version = "3.14"
+python-version = "3.15"
 # Mirror Django's sys.path entries (config/settings/base.py adds apps/ and
 # chemically/) so first-party imports resolve for app, config, script, and
 # test modules.

@@ -409,10 +409,10 @@ def _manifest_contract_errors(pyproject_text):
         errors.append("pyproject.toml [project] name must be 'chemic-ally'")
     if project.get("version") != "0.1.0":
         errors.append("pyproject.toml [project] version must be '0.1.0'")
-    if project.get("requires-python") != ">=3.14,<3.15":
+    if project.get("requires-python") != ">=3.15,<3.16":
         errors.append(
             "pyproject.toml [project] requires-python must be "
-            "'>=3.14,<3.15'"
+            "'>=3.15,<3.16'"
         )
     dependencies = project.get("dependencies")
     if not isinstance(dependencies, list) or tuple(dependencies) != (
@@ -532,9 +532,9 @@ def _lockfile_errors(lock_text):
     if not isinstance(data.get("revision"), int):
         errors.append("uv.lock must declare a numeric revision")
     requires_python = data.get("requires-python")
-    if not isinstance(requires_python, str) or "3.14" not in requires_python:
+    if not isinstance(requires_python, str) or "3.15" not in requires_python:
         errors.append(
-            "uv.lock must record a requires-python bound for Python 3.14"
+            "uv.lock must record a requires-python bound for Python 3.15"
         )
     package_entries = data.get("package")
     if not isinstance(package_entries, list):
@@ -781,17 +781,17 @@ def _ruff_config_errors(pyproject_text):
 
 
 def _uv_wiring_errors(workflow_text, job_name):
-    """Return violations of the pinned Python 3.14 + uv setup in a job."""
+    """Return violations of the pinned Python 3.15 + uv setup in a job."""
     job = _job_block(workflow_text, job_name)
     if not job:
         return [f".github/workflows/ci.yml must define a {job_name} job"]
     errors = []
     if not re.search(
-        r'(?m)^  PYTHON_VERSION:[ \t]*["\']3\.14["\'][ \t]*$',
+        r'(?m)^  PYTHON_VERSION:[ \t]*["\']3\.15["\'][ \t]*$',
         workflow_text,
     ):
         errors.append(
-            'ci.yml workflow env must keep PYTHON_VERSION: "3.14"'
+            'ci.yml workflow env must keep PYTHON_VERSION: "3.15"'
         )
     if not re.search(
         r'(?m)^  UV_VERSION:[ \t]*["\']'
@@ -1309,8 +1309,8 @@ def _ty_config_errors(pyproject_text):
             "pyproject.toml must define [tool.ty.environment] settings"
         )
     else:
-        if environment.get("python-version") != "3.14":
-            errors.append("[tool.ty.environment] python-version must be '3.14'")
+        if environment.get("python-version") != "3.15":
+            errors.append("[tool.ty.environment] python-version must be '3.15'")
         root = environment.get("root")
         if not isinstance(root, list) or not {".", "apps", "chemically"}.issubset(
             set(root)
@@ -1518,10 +1518,10 @@ def _precommit_workflow_errors(workflow_text):
 
 
 def _agents_doc_errors(text):
-    """Return violations of the developer-doc ruff/Python 3.14 contract."""
+    """Return violations of the developer-doc ruff/Python 3.15 contract."""
     errors = _common_gate_doc_errors(text)
-    if "Python 3.14" not in text:
-        errors.append("AGENTS.md must state Python 3.14")
+    if "Python 3.15" not in text:
+        errors.append("AGENTS.md must state Python 3.15")
     if re.search(r"\b3\.1[12]\b", text):
         errors.append("AGENTS.md must not claim Python 3.11/3.12")
     if "pytest" not in text:
@@ -1613,7 +1613,7 @@ class ProjectManifestTests(SimpleTestCase):
         project = data["project"]
         self.assertEqual(project["name"], "chemic-ally")
         self.assertEqual(project["version"], "0.1.0")
-        self.assertEqual(project["requires-python"], ">=3.14,<3.15")
+        self.assertEqual(project["requires-python"], ">=3.15,<3.16")
         self.assertEqual(data["tool"]["uv"]["package"], False)
         self.assertNotIn(
             "build-system",
@@ -1691,7 +1691,7 @@ class ProjectManifestTests(SimpleTestCase):
     def test_no_python_version_file_or_managed_interpreter_config(self):
         self.assertFalse(
             (REPO_ROOT / ".python-version").exists(),
-            "do not commit a .python-version file; CI keeps Python 3.14",
+            "do not commit a .python-version file; CI keeps Python 3.15",
         )
         uv_config = self._data()["tool"]["uv"]
         self.assertNotIn(
@@ -1714,7 +1714,7 @@ class ProjectManifestNegativeTests(SimpleTestCase):
             ),
             (
                 "requires-python",
-                'requires-python = ">=3.14,<3.15"',
+                'requires-python = ">=3.15,<3.16"',
                 'requires-python = ">=3.12"',
             ),
             ("package-true", "package = false", "package = true"),
@@ -1784,8 +1784,8 @@ class UVLockfileTests(SimpleTestCase):
 
     def test_uv_lock_requires_python_matches_manifest_baseline(self):
         lock = tomllib.loads(UV_LOCK.read_text(encoding="utf-8"))
-        self.assertIn("3.14", lock["requires-python"])
-        self.assertNotIn("3.15", lock["requires-python"])
+        self.assertIn("3.15", lock["requires-python"])
+        self.assertNotIn("3.14", lock["requires-python"])
 
     def test_uv_lock_pins_key_dependencies_to_manifest_constraints(self):
         lock = tomllib.loads(UV_LOCK.read_text(encoding="utf-8"))
@@ -1915,9 +1915,9 @@ class UVLocalWorkflowDocsTests(SimpleTestCase):
                 with self.subTest(doc=doc.name, command=command):
                     self.assertIn(command, text)
 
-    def test_readme_documents_python_314_baseline(self):
+    def test_readme_documents_python_315_baseline(self):
         text = README.read_text(encoding="utf-8")
-        self.assertIn("Python 3.14", text)
+        self.assertIn("Python 3.15", text)
 
     def test_ops_runbook_script_commands_use_locked_uv(self):
         text = OPS_PLAYBOOK.read_text(encoding="utf-8")
@@ -2102,12 +2102,12 @@ class FinalUVContractNegativeTests(SimpleTestCase):
 class UVWorkflowWiringTests(SimpleTestCase):
     """Ticket #107: migrated CI jobs run in locked uv environments."""
 
-    def test_workflow_pins_python_314_and_canonical_uv_version(self):
+    def test_workflow_pins_python_315_and_canonical_uv_version(self):
         text = CI_WORKFLOW.read_text(encoding="utf-8")
         self.assertRegex(
             text,
-            r'(?m)^  PYTHON_VERSION:[ \t]*"3\.14"[ \t]*$',
-            'ci.yml workflow env must keep PYTHON_VERSION: "3.14".',
+            r'(?m)^  PYTHON_VERSION:[ \t]*"3\.15"[ \t]*$',
+            'ci.yml workflow env must keep PYTHON_VERSION: "3.15".',
         )
         self.assertRegex(
             text,
@@ -2129,7 +2129,7 @@ class UVWorkflowWiringTests(SimpleTestCase):
                 self.assertEqual(
                     _uv_wiring_errors(text, job_name),
                     [],
-                    f"the {job_name} job must retain setup-python 3.14 and "
+                    f"the {job_name} job must retain setup-python 3.15 and "
                     "use pinned setup-uv with uv.lock-keyed cache",
                 )
 
@@ -2163,7 +2163,7 @@ class UVWorkflowWiringNegativeTests(_CIGateMutationAssertions, SimpleTestCase):
             (
                 (
                     "python-version-drift",
-                    '  PYTHON_VERSION: "3.14"',
+                    '  PYTHON_VERSION: "3.15"',
                     '  PYTHON_VERSION: "3.12"',
                 ),
                 (
@@ -2205,7 +2205,7 @@ class UVWorkflowWiringNegativeTests(_CIGateMutationAssertions, SimpleTestCase):
                     "uv-managed-interpreter-added",
                     "        run: uv sync --locked\n",
                     "        run: |\n"
-                    "          uv python install 3.14\n"
+                    "          uv python install 3.15\n"
                     "          uv sync --locked\n",
                 ),
             ),
@@ -2966,7 +2966,7 @@ class RuffLintGateTests(SimpleTestCase):
         text = CI_WORKFLOW.read_text(encoding="utf-8")
         self.assertEqual(_lint_job_errors(text), [])
 
-    def test_agents_docs_reflect_ruff_and_python_314(self):
+    def test_agents_docs_reflect_ruff_and_python_315(self):
         text = AGENTS_DOC.read_text(encoding="utf-8")
         self.assertEqual(_agents_doc_errors(text), [])
 
@@ -3057,7 +3057,7 @@ class TyTypecheckGateNegativeTests(SimpleTestCase):
         mutations = (
             (
                 "python-version",
-                'python-version = "3.14"',
+                'python-version = "3.15"',
                 'python-version = "3.12"',
             ),
             (
@@ -3399,7 +3399,7 @@ class RuffLintGateNegativeTests(SimpleTestCase):
             ),
             (
                 "stale-python-version",
-                "- Python 3.14 in CI",
+                "- Python 3.15 in CI",
                 "- Python 3.11/3.12 in CI",
             ),
         )

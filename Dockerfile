@@ -1,7 +1,7 @@
 # Multi-stage source for the exact pinned uv binary used by CI.
 FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
 
-FROM python:3.14-slim
+FROM python:3.15-slim
 
 # Keep the locked runtime environment outside the application tree and put
 # its python/gunicorn entrypoints on PATH for the container entrypoint.

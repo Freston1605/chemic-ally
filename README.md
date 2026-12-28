@@ -38,7 +38,7 @@ ChemicAlly is a web platform designed to facilitate quick and efficient calculat
 
 | Technology     | Role                                    |
 | -------------- | --------------------------------------- |
-| Python 3.14 / Django 5.2 | Web framework                  |
+| Python 3.15 / Django 5.2 | Web framework                  |
 | Bootstrap 5.3  | Front-end UI / responsive design        |
 | ChemPy         | Chemical formula parsing & balancing    |
 | Pint           | Unit-safe arithmetic (concentration/volume) |
@@ -57,7 +57,7 @@ ChemicAlly is packaged as one **provider-neutral portable container**. Productio
 chemic-ally/
 ├── pyproject.toml          # uv project manifest (deps, production extra, dev group, ruff/ty config)
 ├── uv.lock                 # Committed universal lockfile
-├── Dockerfile              # Portable multi-stage image (python:3.14-slim + pinned uv)
+├── Dockerfile              # Portable multi-stage image (python:3.15-slim + pinned uv)
 ├── compose.yaml            # Single-service Docker Compose definition
 ├── entrypoint.sh           # Container startup: migrate, createcachetable, exec gunicorn
 ├── .env.example            # Generic environment variable template
@@ -89,8 +89,8 @@ To run the project on your machine, follow the steps below. All project commands
 
 ### Prerequisites
 
-1. **Python 3.14:**
-   - ChemicAlly targets Python 3.14 (`>=3.14,<3.15`). You can download it from [Python's official website](https://www.python.org/downloads/).
+1. **Python 3.15:**
+   - ChemicAlly targets Python 3.15 (`>=3.15,<3.16`). You can download it from [Python's official website](https://www.python.org/downloads/).
 
 2. **uv:**
    - Install [uv](https://docs.astral.sh/uv/). `uv sync` creates and manages the project's `.venv` from `pyproject.toml` and `uv.lock`; no manual virtual environment setup is needed.
@@ -196,7 +196,7 @@ Local development uses SQLite via `config.settings.development`; the portable co
 
 The container contract is deliberately host-agnostic:
 
-- **Build:** `Dockerfile` uses `python:3.14-slim` with a pinned multi-stage uv binary, copies `pyproject.toml`/`uv.lock` before app source for layer caching, installs only the locked production extra with `uv sync --locked --no-dev --extra production`, then runs `collectstatic --noinput` under `config.settings.production` with build-only placeholder values.
+- **Build:** `Dockerfile` uses `python:3.15-slim` with a pinned multi-stage uv binary, copies `pyproject.toml`/`uv.lock` before app source for layer caching, installs only the locked production extra with `uv sync --locked --no-dev --extra production`, then runs `collectstatic --noinput` under `config.settings.production` with build-only placeholder values.
 - **Startup:** `entrypoint.sh` runs `python manage.py migrate --noinput` then `python manage.py createcachetable` idempotently before `exec gunicorn config.wsgi:application --bind 0.0.0.0:${PORT:-8000}`. If a bootstrap command fails, the container exits non-zero before gunicorn starts. `seed_hplc_data` is never automatic.
 - **Static assets:** WhiteNoise serves collected, compressed, manifest-versioned assets from the image; no CDN or sidecar web server is required.
 - **Scaling caveat:** startup migrations and cache-table creation assume a single container instance. Multi-replica migration races are a documented caveat for future scaling work.

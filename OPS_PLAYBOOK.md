@@ -8,7 +8,7 @@
 
 ## 1. Scope and Runtime Architecture
 
-ChemicAlly is one portable container built from the repository `Dockerfile` using `python:3.14-slim` plus a pinned multi-stage uv source. Production configuration is provider-neutral: required `SECRET_KEY` and PostgreSQL `DATABASE_URL` plus optional deployment knobs (`ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`, `PORT`, and throttle-rate overrides).
+ChemicAlly is one portable container built from the repository `Dockerfile` using `python:3.15-slim` plus a pinned multi-stage uv source. Production configuration is provider-neutral: required `SECRET_KEY` and PostgreSQL `DATABASE_URL` plus optional deployment knobs (`ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`, `PORT`, and throttle-rate overrides).
 
 **Pipeline flow:** pull request or push to `main` → checks-only GitHub Actions CI. CI has no image build, no registry push, no deploy job, no live-probe job, and no cloud credentials.
 
@@ -79,7 +79,7 @@ uv run pytest -v
 
 ### Checks-only CI Gates
 
-The checks-only workflow `.github/workflows/ci.yml` triggers on pull requests and pushes to `main` with concurrency cancellation. Allowlisted read-only security workflows (CodeQL, dependency review, gitleaks, OpenSSF Scorecard) may run alongside it and never build, deploy, or use cloud credentials. Its independent jobs run in parallel with pinned Python 3.14 and pinned uv: lint, typecheck, and test use locked sync (`uv sync --locked` / `uv run --locked`); Security Scan uses `uv export --locked` and `uv tool run`.
+The checks-only workflow `.github/workflows/ci.yml` triggers on pull requests and pushes to `main` with concurrency cancellation. Allowlisted read-only security workflows (CodeQL, dependency review, gitleaks, OpenSSF Scorecard) may run alongside it and never build, deploy, or use cloud credentials. Its independent jobs run in parallel with pinned Python 3.15 and pinned uv: lint, typecheck, and test use locked sync (`uv sync --locked` / `uv run --locked`); Security Scan uses `uv export --locked` and `uv tool run`.
 
 CI pipeline order (parallel jobs): Lint (ruff), Typecheck (ty), Test (deploy checks, missing-migration check, pytest with scoped coverage), Security Scan (ephemeral production export, blocking pip-audit, advisory safety).
 
