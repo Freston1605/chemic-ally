@@ -17,7 +17,7 @@ dependencies = [
 [project.optional-dependencies]
 # Production/gunicorn dependency set, layered on the base runtime deps.
 production = [
-    "gunicorn==22.0.0",
+    "gunicorn==27.0.1",
     "psycopg2-binary",
     "dj-database-url==3.2.0",
 ]
