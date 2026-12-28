@@ -787,7 +787,7 @@ def _uv_wiring_errors(workflow_text, job_name):
         return [f".github/workflows/ci.yml must define a {job_name} job"]
     errors = []
     if not re.search(
-        r'(?m)^  PYTHON_VERSION:[ \t]*["\']3\.14["\'][ \t]*$',
+        r'(?m)^  PYTHON_VERSION:[ \t]*["\']3\.15["\'][ \t]*$',
         workflow_text,
     ):
         errors.append(
@@ -1785,7 +1785,7 @@ class UVLockfileTests(SimpleTestCase):
     def test_uv_lock_requires_python_matches_manifest_baseline(self):
         lock = tomllib.loads(UV_LOCK.read_text(encoding="utf-8"))
         self.assertIn("3.15", lock["requires-python"])
-        self.assertNotIn("3.15", lock["requires-python"])
+        self.assertNotIn("3.14", lock["requires-python"])
 
     def test_uv_lock_pins_key_dependencies_to_manifest_constraints(self):
         lock = tomllib.loads(UV_LOCK.read_text(encoding="utf-8"))
@@ -1915,7 +1915,7 @@ class UVLocalWorkflowDocsTests(SimpleTestCase):
                 with self.subTest(doc=doc.name, command=command):
                     self.assertIn(command, text)
 
-    def test_readme_documents_python_314_baseline(self):
+    def test_readme_documents_python_315_baseline(self):
         text = README.read_text(encoding="utf-8")
         self.assertIn("Python 3.15", text)
 
@@ -2102,11 +2102,11 @@ class FinalUVContractNegativeTests(SimpleTestCase):
 class UVWorkflowWiringTests(SimpleTestCase):
     """Ticket #107: migrated CI jobs run in locked uv environments."""
 
-    def test_workflow_pins_python_314_and_canonical_uv_version(self):
+    def test_workflow_pins_python_315_and_canonical_uv_version(self):
         text = CI_WORKFLOW.read_text(encoding="utf-8")
         self.assertRegex(
             text,
-            r'(?m)^  PYTHON_VERSION:[ \t]*"3\.14"[ \t]*$',
+            r'(?m)^  PYTHON_VERSION:[ \t]*"3\.15"[ \t]*$',
             'ci.yml workflow env must keep PYTHON_VERSION: "3.15".',
         )
         self.assertRegex(
@@ -2966,7 +2966,7 @@ class RuffLintGateTests(SimpleTestCase):
         text = CI_WORKFLOW.read_text(encoding="utf-8")
         self.assertEqual(_lint_job_errors(text), [])
 
-    def test_agents_docs_reflect_ruff_and_python_314(self):
+    def test_agents_docs_reflect_ruff_and_python_315(self):
         text = AGENTS_DOC.read_text(encoding="utf-8")
         self.assertEqual(_agents_doc_errors(text), [])
 
