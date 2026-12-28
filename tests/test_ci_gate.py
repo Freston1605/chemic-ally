@@ -87,7 +87,7 @@ BASE_DEPENDENCIES = (
 )
 DJ_DATABASE_URL_PIN = "dj-database-url==3.2.0"
 PRODUCTION_EXTRA = (
-    "gunicorn==22.0.0",
+    "gunicorn==27.0.1",
     "psycopg2-binary",
     DJ_DATABASE_URL_PIN,
 )
@@ -1746,8 +1746,8 @@ class ProjectManifestNegativeTests(SimpleTestCase):
             ),
             (
                 "production-extra",
-                '"gunicorn==22.0.0"',
-                '"gunicorn==22.0.1"',
+                '"gunicorn==27.0.1"',
+                '"gunicorn==27.0.2"',
             ),
             (
                 "dev-duplicates-base",
