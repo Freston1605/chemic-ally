@@ -3,6 +3,7 @@
 # Each calculation type implements a ``calculate`` method with unified handling
 # of chempy objects.
 
+from dataclasses import dataclass
 from typing import Any, Dict, Iterable, Optional, Tuple, Union
 
 from chempy import Substance, balance_stoichiometry
@@ -106,55 +107,85 @@ class ReactionBalancer(CalculationBase):
 
 
 # --- Dilution Calculator ---
+CONCENTRATION_CHOICES = [
+    ("mol/L", "mol/L"),
+    ("mmol/L", "mmol/L"),
+    ("μmol/L", "μmol/L"),
+    ("nmol/L", "nmol/L"),
+    ("pmol/L", "pmol/L"),
+]
+
+VOLUME_CHOICES = [
+    ("L", "L"),
+    ("mL", "mL"),
+    ("μL", "μL"),
+    ("nL", "nL"),
+    ("pL", "pL"),
+]
+
+DILUTION_PROPERTY_LABELS = {
+    "c1": "Initial Concentration",
+    "v1": "Initial Volume",
+    "c2": "Final Concentration",
+    "v2": "Final Volume",
+}
+
+_DILUTION_PROPERTY_ORDER = ("c1", "v1", "c2", "v2")
+
+
+@dataclass(frozen=True)
+class DilutionInput:
+    """Typed input for a single dilution calculation."""
+
+    c1: Optional[float]
+    c1_unit: str
+    v1: Optional[float]
+    v1_unit: str
+    c2: Optional[float]
+    c2_unit: str
+    v2: Optional[float]
+    v2_unit: str
+    molecular_weight: Optional[float] = None
+    solute_formula: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class DilutionResult:
+    """Typed dilution outcome, already shaped for display."""
+
+    missing_property: str
+    missing_value: Any
+    property_label: str
+    unit: str
+    mass_g: Optional[float] = None
+
+
 class DilutionCalculator(CalculationBase):
     description = (
         "Performs dilution calculations (C1V1 = C2V2). "
         "Given three values, computes the fourth. Unit-safe with Pint."
     )
-    input_spec = {
-        "c1": float,
-        "c1_unit": str,
-        "v1": float,
-        "v1_unit": str,
-        "c2": float,
-        "c2_unit": str,
-        "v2": float,
-        "v2_unit": str,
-        "molecular_weight": float,
-        "molecular_weight_unit": str,
-        "solute_formula": str,
-    }
-    output_spec = {"missing_property": str, "missing_value": object, "mass_g": float}
+    input_spec = {"dilution": DilutionInput}
+    output_spec = {"result": DilutionResult}
 
-    def calculate(
-        self,
-        c1: Optional[float],
-        c1_unit: str,
-        v1: Optional[float],
-        v1_unit: str,
-        c2: Optional[float],
-        c2_unit: str,
-        v2: Optional[float],
-        v2_unit: str,
-        molecular_weight: Optional[float] = None,
-        molecular_weight_unit: str = "g/mol",
-        solute_formula: Optional[str] = None,
-    ) -> dict:
+    def calculate(self, dilution: DilutionInput) -> DilutionResult:
         """
         Calculate the missing value in a dilution. Mass is computed if
         possible, all handled safely with Pint. All inputs must provide both
-        value and unit string (e.g., ``10`` and ``"mmol/L"``).
+        value and unit string (e.g., ``10`` and ``"mmol/L"``). The returned
+        quantity is converted to the requested display unit, falling back to
+        a compact Pint unit when that conversion is not possible.
         """
         values = {
-            "c1": (c1, c1_unit),
-            "v1": (v1, v1_unit),
-            "c2": (c2, c2_unit),
-            "v2": (v2, v2_unit),
+            "c1": (dilution.c1, dilution.c1_unit),
+            "v1": (dilution.v1, dilution.v1_unit),
+            "c2": (dilution.c2, dilution.c2_unit),
+            "v2": (dilution.v2, dilution.v2_unit),
         }
         provided = {
             k: Q_(v, u) for k, (v, u) in values.items() if v is not None
         }
-        missing_key = [k for k in values if values[k][0] is None]
+        missing_key = [k for k in _DILUTION_PROPERTY_ORDER if values[k][0] is None]
         if len(missing_key) != 1:
             raise ValueError("Exactly one value among c1, v1, c2, v2 must be missing")
         miss = missing_key[0]
@@ -173,14 +204,22 @@ class DilutionCalculator(CalculationBase):
             v2q = (provided["c1"] * provided["v1"]) / provided["c2"]
             missing = v2q
 
-        result = {"missing_property": miss, "missing_value": missing.to_compact()}
+        missing_value = missing.to_compact()
+        desired_unit = values[miss][1]
+        display_unit = desired_unit
+        try:
+            missing_value = missing_value.to(desired_unit)
+        except Exception:
+            missing_value = missing_value.to_compact()
+            display_unit = str(missing_value.units)
 
         # Mass calculation if possible
         # Derive molecular weight from formula if not provided
-        mw = molecular_weight
-        if not mw and solute_formula:
+        mass_g: Optional[float] = None
+        mw = dilution.molecular_weight
+        if not mw and dilution.solute_formula:
             try:
-                mw = Substance.from_formula(solute_formula).mass
+                mw = Substance.from_formula(dilution.solute_formula).mass
             except Exception:
                 mw = None
         if mw and all(x in provided for x in ["c2", "v2"]):
@@ -188,10 +227,15 @@ class DilutionCalculator(CalculationBase):
             c2_mol_L = provided["c2"].to("mol/l")
             v2_L = provided["v2"].to("l")
             moles = c2_mol_L.magnitude * v2_L.magnitude
-            mass = moles * mw  # g
-            result["mass_g"] = mass
+            mass_g = moles * mw  # g
 
-        return result
+        return DilutionResult(
+            missing_property=miss,
+            missing_value=missing_value,
+            property_label=DILUTION_PROPERTY_LABELS[miss],
+            unit=display_unit,
+            mass_g=mass_g,
+        )
 
 
 # --- (Optional) Registry for Dynamic Discovery ---

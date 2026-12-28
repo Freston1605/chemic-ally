@@ -1,5 +1,6 @@
 from django import forms
 
+from .calculations.base import CONCENTRATION_CHOICES, VOLUME_CHOICES
 from .calculations.equations import (
     EquilibriumInputError,
     build_equations,
@@ -234,8 +235,6 @@ class SolutionForm(forms.Form):
         >>>     cleaned_data = form.cleaned_data
 
     Attributes:
-        CONCENTRATION_CHOICES (tuple): Choices for concentration units.
-        VOLUME_CHOICES (tuple): Choices for volume units.
         solute(CharField):
             Field for the chemical formula of the solute. Optional.
         solvent(CharFiled):
@@ -254,22 +253,6 @@ class SolutionForm(forms.Form):
             initial and final concentrations.
 
     """
-
-    CONCENTRATION_CHOICES = [
-        ("mol/L", "mol/L"),
-        ("mmol/L", "mmol/L"),
-        ("μmol/L", "μmol/L"),
-        ("nmol/L", "nmol/L"),
-        ("pmol/L", "pmol/L"),
-    ]
-
-    VOLUME_CHOICES = [
-        ("L", "L"),
-        ("mL", "mL"),
-        ("μL", "μL"),
-        ("nL", "nL"),
-        ("pL", "pL"),
-    ]
 
     solute = forms.CharField(
         max_length=100,
