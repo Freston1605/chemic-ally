@@ -32,13 +32,8 @@ from .serializers import (
     UserScoreSerializer,
     LevelProgressSerializer,
 )
-from .simulation.engine import (
-    AnalyteProperties,
-    generate_chromatogram,
-)
 from .simulation.pressure import estimate_column_pressure
-from .simulation.scoring import evaluate_run
-from .tokens import sign_result_token
+from .simulation.run import simulate_run
 
 logger = logging.getLogger(__name__)
 
@@ -135,33 +130,8 @@ class SimulateView(APIView):
         level = cast(Level, validation_context.resolved_level)
         data = serializer.validated_data
 
-        analytes = []
-        for analyte in level.analytes.all():
-            analytes.append(AnalyteProperties(
-                name=analyte.name,
-                log_kw=analyte.log_kw,
-                s_parameter=analyte.s_parameter,
-                pka=analyte.pka,
-                neutral_charge=analyte.neutral_charge,
-                concentration_mm=analyte.concentration_mm,
-                extinction_coefficient=analyte.extinction_coefficient,
-            ))
-
-        mobile_config = contract.build_mobile_phase_config(
-            data['mobile_phase']
-        )
-        column_config = contract.build_column_config(data['column'])
-        operation_config = contract.build_operation_config(
-            data['operation']
-        )
-
         try:
-            result = generate_chromatogram(
-                analytes=analytes,
-                column=column_config,
-                mobile=mobile_config,
-                operation=operation_config,
-            )
+            outcome = simulate_run(level, data)
         except Exception:
             logger.exception("Simulation error")
             return Response(
@@ -169,65 +139,12 @@ class SimulateView(APIView):
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
-        score_result = evaluate_run(
-            total_run_time=result.total_run_time,
-            min_resolution=result.min_resolution,
-            max_pressure_bar=result.max_pressure_bar,
-            pressure_limit=level.max_pressure_bar,
-            base_points=level.base_points,
-        )
-
-        critical_pair = None
-        if result.critical_pair:
-            critical_pair = list(result.critical_pair)
-
-        response_data = {
-            'chromatogram': {
-                'time': result.time.tolist(),
-                'signal': result.signal.tolist(),
-            },
-            'peaks': [
-                {
-                    'analyte': p.analyte,
-                    'retention_time': p.retention_time,
-                    'width': p.width,
-                    'height': p.height,
-                    'area': p.area,
-                }
-                for p in result.peaks
-            ],
-            'metrics': {
-                'total_run_time': result.total_run_time,
-                'max_pressure_bar': result.max_pressure_bar,
-                'min_resolution': result.min_resolution,
-                'critical_pair': critical_pair,
-            },
-            'score': score_result.score,
-            'success': score_result.is_successful,
-            'overpressure': score_result.overpressure,
-            'message': score_result.message,
-        }
-
-        # R013/D021: hand the client a server-signed summary of the run the
-        # server just computed. The token is built from the values this view
-        # produced -- notably ``level.id`` (the resolved, active level) rather
-        # than the raw request input -- so the scores endpoint later verifies
-        # numbers it can trust. The score is deliberately NOT signed: the
-        # server recomputes it from these metrics, and signing it would create
-        # a second source of truth.
-        response_data['result_token'] = sign_result_token({
-            'level_id': level.id,
-            'total_run_time': result.total_run_time,
-            'max_pressure_bar': result.max_pressure_bar,
-            'min_resolution': result.min_resolution,
-            'critical_pair': critical_pair,
-            'overpressure': score_result.overpressure,
-        })
-
         # The serializer validates exactly what it will return, so the token is
         # passed through it (and therefore appears in ``.data`` in declared
         # field order) rather than bolted onto the response afterwards.
-        response_serializer = SimulationResponseSerializer(data=response_data)
+        response_serializer = SimulationResponseSerializer(
+            data=outcome.response_data
+        )
         response_serializer.is_valid(raise_exception=True)
 
         return Response(response_serializer.data)

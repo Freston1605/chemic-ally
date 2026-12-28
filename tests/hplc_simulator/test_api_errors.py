@@ -100,7 +100,7 @@ class TestSimulateViewDoesNotLeak:
         with patch(
             "hplc_simulator.views.get_object_or_404", return_value=level
         ), patch(
-            "hplc_simulator.views.generate_chromatogram",
+            "hplc_simulator.simulation.run.generate_chromatogram",
             side_effect=RuntimeError("secret-detail"),
         ):
             response = client.post(

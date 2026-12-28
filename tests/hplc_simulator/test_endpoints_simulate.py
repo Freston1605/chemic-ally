@@ -11,9 +11,9 @@ request shape stays identical to what
 ``static/hplc_simulator/js/simulator.js`` sends.
 
 The happy path exercises the real LSS engine end to end
-(``SimulateView.post`` -> ``generate_chromatogram`` -> ``evaluate_run`` ->
-``SimulationResponseSerializer``). Nothing here is mocked: the response shape
-is asserted exactly as the browser client consumes it.
+(``SimulateView.post`` -> ``simulate_run`` -> ``generate_chromatogram`` ->
+``evaluate_run`` -> ``SimulationResponseSerializer``). Nothing here is mocked:
+the response shape is asserted exactly as the browser client consumes it.
 """
 
 import copy
@@ -57,7 +57,7 @@ def _expected_score_result(metrics, level):
 
 
 class TestSimulateEndpointHappyPath(SimulateEndpointTestCase):
-    """The full real-engine response-build branch (views.py:116-161)."""
+    """The full real-engine response-build branch through simulate_run."""
 
     def test_valid_payload_returns_full_simulated_response(self):
         response = self.client.post(
