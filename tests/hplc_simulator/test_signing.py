@@ -250,21 +250,26 @@ class TestSingleSourceOfTruth:
     """No duplicated signing code (plan item 4)."""
 
     def test_signature_is_produced_only_by_the_shared_module(self):
-        """The view must not build a signature itself; it imports the shared
-        helper. Asserted structurally so a future copy-paste fails loudly.
+        """The Run simulation module must not build a signature itself; it
+        imports the shared helper. Asserted structurally so a future
+        copy-paste fails loudly.
 
-        The check is on the IMPORT TARGET rather than one exact import line:
-        ``views.py`` legitimately imports several names from ``.tokens``
-        (S05-T03 added ``verify_result_token`` and ``hash_result_token``), and
-        pinning the literal single-name form would fail on that refactor
-        without any signing logic actually being duplicated.
+        The check is on the IMPORT TARGET in ``simulation/run.py`` where Run
+        response assembly lives, and confirms the HTTP view delegates signing
+        rather than reproducing it.
         """
         import inspect
 
         from hplc_simulator import views
+        from hplc_simulator.simulation import run
 
-        source = inspect.getsource(views)
-        assert 'from .tokens import' in source
+        source = inspect.getsource(run)
+        assert 'from ..tokens import' in source
         assert 'sign_result_token' in source
         assert 'TimestampSigner' not in source
         assert 'hmac' not in source
+
+        views_source = inspect.getsource(views)
+        assert 'sign_result_token' not in views_source
+        assert 'TimestampSigner' not in views_source
+        assert 'hmac' not in views_source

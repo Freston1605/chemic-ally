@@ -276,6 +276,10 @@ class MetricsSerializer(serializers.Serializer):
 class SimulationResponseSerializer(serializers.Serializer):
     """Response body of ``POST /hplc/api/simulate/``.
 
+    ``simulate_run`` assembles the raw payload and the view validates it
+    through this serializer, so the returned key order is the declared field
+    order below.
+
     ``result_token`` (R013, D021) is the server-signed summary of the run the
     server itself computed. Clients MUST echo this value verbatim as the
     ``result_token`` field of ``POST /hplc/api/scores/``: it is the only
