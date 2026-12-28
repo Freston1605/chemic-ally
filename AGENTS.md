@@ -107,7 +107,7 @@ tests/                        # chemistry_calculators, hplc_simulator, and contr
 - **HPLC simulator is the first app with real database models.** `migrate` creates Analyte, Level, UserScore, LevelProgress tables; `createcachetable` creates the database cache table used by DRF scoped throttles.
 - DRF is used for the HPLC simulator API (`/hplc/api/*`). Webapp remains server-rendered.
 - No Celery, no Redis. App is server-rendered Django with Bootstrap 5.3.
-- When a refactor moves a function or helper out of a module, update callers and imports to the new owner instead of re-exporting the old name from the old module; module-qualified imports (for example `from . import pressure`) avoid re-exposing moved symbols as attributes of the importing module and keep seam-guard tests passing.
+- When a refactor moves a function or helper out of a module, update callers and imports to the new owner instead of re-exporting the old name from the old module; module-qualified imports (for example `from . import pressure`) avoid re-exposing moved symbols as attributes of the importing module and keep seam-guard tests passing. See `docs/adr/0001-framework-free-seams.md`.
 
 ## Key Libraries
 
