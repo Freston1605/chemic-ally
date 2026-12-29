@@ -94,7 +94,7 @@ PRODUCTION_EXTRA = (
 DEV_DEPENDENCIES = (
     "pytest==9.2.0",
     "pytest-django==4.14.0",
-    "pytest-cov==6.1.1",
+    "pytest-cov==7.1.0",
     "pytest-env==1.1.5",
     "ruff==0.17.8",
     "ty==1.5.0",
