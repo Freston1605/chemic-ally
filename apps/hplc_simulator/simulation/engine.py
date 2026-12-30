@@ -304,6 +304,7 @@ def generate_chromatogram(
     operation: OperationConfig,
     time_points: int = 5000,
     noise_level: float = 0.5,
+    rng: np.random.Generator | None = None,
 ) -> SimulationResult:
     """
     Generate a complete chromatogram for the given parameters.
@@ -315,10 +316,15 @@ def generate_chromatogram(
         operation: Operational settings
         time_points: Number of data points in the chromatogram
         noise_level: Baseline noise amplitude (mAU)
+        rng: Random generator for baseline noise; defaults to a fresh
+            module-local generator when omitted
 
     Returns:
         SimulationResult with chromatogram data and raw Run metrics
     """
+    if rng is None:
+        rng = np.random.default_rng()
+
     pressure_result = pressure.calculate_column_pressure(
         length_mm=column.length_mm,
         id_mm=column.id_mm,
@@ -359,7 +365,7 @@ def generate_chromatogram(
             area=area,
         ))
 
-    noise = np.random.normal(0, noise_level, time_points)
+    noise = rng.normal(0, noise_level, time_points)
     signal += noise
     signal = np.maximum(signal, 0)
 
