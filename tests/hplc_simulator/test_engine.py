@@ -1,4 +1,6 @@
+import numpy as np
 import pytest
+from django.test import SimpleTestCase
 from hplc_simulator.simulation import engine as engine_module
 from hplc_simulator.simulation.engine import (
     AnalyteProperties,
@@ -291,6 +293,101 @@ class TestGenerateChromatogram:
         )
         retention_times = [p.retention_time for p in result.peaks]
         assert retention_times == sorted(retention_times)
+
+
+class TestChromatogramRandomness(SimpleTestCase):
+    """Chromatogram noise is controllable through an injected RNG."""
+
+    def _inputs(self):
+        analytes = [
+            AnalyteProperties(
+                name='Caffeine',
+                log_kw=0.5,
+                s_parameter=3.5,
+                pka=0.6,
+                neutral_charge=False,
+            ),
+            AnalyteProperties(
+                name='Acetaminophen',
+                log_kw=1.2,
+                s_parameter=4.0,
+                pka=9.38,
+                neutral_charge=False,
+            ),
+            AnalyteProperties(
+                name='Ibuprofen',
+                log_kw=3.5,
+                s_parameter=4.5,
+                pka=4.91,
+                neutral_charge=False,
+            ),
+        ]
+        column = ColumnConfig(
+            chemistry='C18',
+            length_mm=150,
+            id_mm=4.6,
+            particle_size_um=5.0,
+        )
+        mobile = MobilePhaseConfig(
+            start_b=10,
+            end_b=90,
+            ramp_time=15,
+            ph=3.0,
+            buffer_concentration_mm=10,
+            is_gradient=True,
+        )
+        operation = OperationConfig(
+            flow_rate_ml_min=1.0,
+            temperature_c=30,
+            injection_volume_ul=10,
+        )
+        return analytes, column, mobile, operation
+
+    def test_same_seed_produces_identical_signals(self):
+        analytes, column, mobile, operation = self._inputs()
+
+        first = generate_chromatogram(
+            analytes, column, mobile, operation,
+            rng=np.random.default_rng(2024),
+        )
+        second = generate_chromatogram(
+            analytes, column, mobile, operation,
+            rng=np.random.default_rng(2024),
+        )
+
+        np.testing.assert_array_equal(first.signal, second.signal)
+        np.testing.assert_array_equal(first.time, second.time)
+
+    def test_different_seeds_produce_different_noise(self):
+        analytes, column, mobile, operation = self._inputs()
+
+        first = generate_chromatogram(
+            analytes, column, mobile, operation,
+            rng=np.random.default_rng(1),
+        )
+        second = generate_chromatogram(
+            analytes, column, mobile, operation,
+            rng=np.random.default_rng(2),
+        )
+
+        np.testing.assert_array_equal(first.time, second.time)
+        assert not np.array_equal(first.signal, second.signal)
+
+    def test_noiseless_envelope_preserves_physical_invariants(self):
+        analytes, column, mobile, operation = self._inputs()
+
+        result = generate_chromatogram(
+            analytes, column, mobile, operation,
+            noise_level=0.0,
+            rng=np.random.default_rng(7),
+        )
+
+        assert np.all(result.signal >= 0)
+        assert np.any(result.signal > 0)
+        assert result.peaks
+        retention_times = [peak.retention_time for peak in result.peaks]
+        assert retention_times == sorted(retention_times)
+        assert result.max_pressure_bar > 0
 
 
 class TestResolution:
