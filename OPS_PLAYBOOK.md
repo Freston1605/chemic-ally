@@ -2,7 +2,7 @@
 
 > **Purpose:** Operate ChemicAlly as a provider-neutral portable container with environment-based configuration and checks-only CI.
 >
-> **Last updated:** 2026-12-24
+> **Last updated:** 2026-12-31
 
 ---
 
@@ -193,6 +193,10 @@ CHEMICALLY_PROBE_BASE_URL=https://your-host.example uv run python scripts/live_p
 
 The probe verifies the apex and `/hplc/` pages return 200, the DB-backed `/hplc/api/levels/` returns 200 JSON with a usable active level id (503 or unseeded data fails, never skips), calculator forms round-trip with CSRF and origin headers, and the Result-token flow: simulate returns a server-signed Result token; submitting it through Run recording reports HTTP 201 (Run recorded; API response status "score recorded") when the Run is persisted, while under the production signed-cookie sessions HTTP 400 with only `session_key` validation errors is reported truthfully as "Result token accepted; Run not persisted under signed-cookie sessions"; a tampered Result token is refused with the uniform non-disclosing 400. Run it against a seeded PostgreSQL deployment; each check prints PASS/FAIL with the observed outcome and the process exits non-zero on failure.
 
+### Edge budget-review outcome (retired)
+
+The edge request ceiling, its observation window, and the deployment spanning two stacks were retired by the provider-neutral container migration (#126); the complete outcome and historical record are in `docs/edge-budget-review.md`. There is no observation record in the repository, so the budget review outcome is structural only: verdict `keep`, with observed traffic recorded as `null` (absence of an observation, not zero traffic). The shipped in-app throttle budgets remain unchanged at `60/min` for `simulate` (`THROTTLE_RATE_SIMULATE`) and `30/min` for `scores` (`THROTTLE_RATE_SCORES`). Do not run or restore the retired edge tooling; current production is the single provider-neutral container with the in-app scoped throttles documented above.
+
 ### Troubleshooting Checklist
 
 | Symptom | Check |
@@ -218,4 +222,4 @@ The following are deliberately out of scope until a host is chosen, and this rep
 
 ---
 
-*Last updated: 2026-12-24 | Maintained by: Engineering Team*
+*Last updated: 2026-12-31 | Maintained by: Engineering Team*
