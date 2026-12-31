@@ -1,15 +1,18 @@
 """Section-scoped guards for the edge budget-review outcome record.
 
-The edge request ceiling, its observation window, and the two-stack deployment
-were retired by the provider-neutral container migration (#126). The budget
-review therefore has no observation record to consume: the outcome must say so
-honestly (null with a reason, never zero traffic), keep the shipped in-app
-throttle budgets unchanged, and document the retired two-stack operation as a
-record rather than an active procedure.
+The edge request ceiling, its observation window, and the deployment-spanning
+edge/app operation were retired by the provider-neutral container migration
+(#126). The budget review therefore has no observation record to consume: the
+outcome must say so honestly (null with a reason, never zero traffic), keep the
+shipped in-app throttle budgets unchanged, and document the retired operation
+as a historical record rather than an active procedure.
 
-These guards read ``OPS_PLAYBOOK.md`` and the record in ``docs/`` as plain
-text. Every positive match and every mutation is scoped to the dedicated
-runbook section, and mutation-negative tests prove the guards bite.
+The OPS_PLAYBOOK section is a concise provider-neutral outcome summary that
+points at the complete historical record in ``docs/``; the full retired
+two-stack details live in that record (not in the active runbook) so the
+active-docs guard stays satisfied. These guards read both as plain text.
+Every positive match and every mutation is scoped to the dedicated runbook
+section, and mutation-negative tests prove the guards bite.
 """
 
 import re
@@ -75,7 +78,7 @@ def _runbook_budget_review_errors(text):
     if not section:
         return [f"OPS_PLAYBOOK.md must keep the section {RUNBOOK_HEADING!r}"]
     errors = []
-    if len(section) < 400:
+    if len(section) < 250:
         errors.append(
             "the edge budget-review outcome section must be a real record, "
             "not a stub"
@@ -92,26 +95,7 @@ def _runbook_budget_review_errors(text):
         "THROTTLE_RATE_SIMULATE",
         "THROTTLE_RATE_SCORES",
         "retired",
-        "two stacks",
-        "chemically-edge",
-        "us-east-1",
-        "us-east-2",
-        "EdgeWebACLArn",
-        "DistributionArn",
-        "WebACLArn",
-        "WebACLId",
-        "deploy order",
-        "distribution identity",
-        "Count mode",
-        "Block",
-        "single parameter",
-        "CI run",
-        "WAFv2",
-        "CloudFormation",
-        "origin header check",
-        "header first, enforcement second",
-        "CI run URL",
-        "live probe",
+        "not an active runbook",
         "3b82855",
     )
     for phrase in required:
@@ -157,12 +141,21 @@ def _record_errors(text):
         "THROTTLE_RATE_SIMULATE",
         "THROTTLE_RATE_SCORES",
         "retired",
+        "two stacks",
         "chemically-edge",
         "us-east-1",
         "us-east-2",
+        "EdgeWebACLArn",
+        "DistributionArn",
+        "WebACLArn",
         "WebACLId",
+        "distribution identity",
         "Count",
         "Block",
+        "single parameter",
+        "WAFv2",
+        "CloudFormation",
+        "origin header check",
         "header first, enforcement second",
         "CI run URL",
         "live probe",
@@ -209,25 +202,15 @@ class EdgeBudgetReviewRecordNegativeTests(SimpleTestCase):
         mutations = (
             ("zero-traffic-claim", "not zero traffic", "zero traffic"),
             ("missing-record-link", "docs/edge-budget-review.md", "docs/x.md"),
-            (
-                "missing-in-app-budget",
-                "60/min",
-                "unbounded",
-            ),
+            ("missing-in-app-budget", "60/min", "unbounded"),
             ("missing-retirement", "retired", "active"),
-            ("missing-two-stacks", "two stacks", "one stack"),
-            ("missing-edge-stack", "chemically-edge", "chemically-ui"),
-            ("missing-edge-region", "us-east-1", "eu-west-1"),
-            ("missing-app-region", "us-east-2", "eu-west-2"),
-            ("missing-attachment", "WebACLId", "Association"),
-            ("missing-count-mode", "Count mode", "Block mode"),
-            ("missing-rollback", "single parameter", "manual rebuild"),
+            ("missing-keep-verdict", "keep", "drop"),
+            ("missing-null-observation", "null", "zero"),
             (
-                "missing-origin-rollout",
-                "header first, enforcement second",
-                "all at once",
+                "missing-active-procedure-guard",
+                "not an active runbook",
+                "follow these steps",
             ),
-            ("missing-evidence", "CI run URL", "no evidence"),
             ("missing-commit", "3b82855", "unknown"),
         )
         for label, old, new in mutations:
@@ -280,6 +263,8 @@ class EdgeBudgetReviewRecordNegativeTests(SimpleTestCase):
                 "observed traffic",
             ),
             ("missing-budget", "30/min", "unbounded"),
+            ("missing-two-stacks", "two stacks", "one stack"),
+            ("missing-edge-region", "us-east-1", "eu-west-1"),
             ("missing-attachment", "WebACLId", "Association"),
             ("missing-retirement", "retired", "active"),
             ("missing-evidence", "CI run URL", "no evidence"),
