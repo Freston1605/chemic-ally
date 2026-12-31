@@ -197,6 +197,21 @@ The probe verifies the apex and `/hplc/` pages return 200, the DB-backed `/hplc/
 
 The edge request ceiling, its observation window, and the deployment spanning two stacks were retired by the provider-neutral container migration (#126); the complete outcome and historical record are in `docs/edge-budget-review.md`. There is no observation record in the repository, so the budget review outcome is structural only: verdict `keep`, with observed traffic recorded as `null` (absence of an observation, not zero traffic). The shipped in-app throttle budgets remain unchanged at `60/min` for `simulate` (`THROTTLE_RATE_SIMULATE`) and `30/min` for `scores` (`THROTTLE_RATE_SCORES`). Do not run or restore the retired edge tooling; current production is the single provider-neutral container with the in-app scoped throttles documented above.
 
+**Retired two-stack operation (historical record, not an active procedure).** Before the provider-neutral migration, the AWS deployment ran as two stacks in two regions:
+
+- **App stack** `chemically` in `us-east-2`: application runtime, database, and the distribution (taking `EdgeWebACLArn`, exporting `DistributionArn`).
+- **Edge stack** `chemically-edge` in `us-east-1`: the web ACL and its rate-based rule (exporting `WebACLArn`).
+
+The retired deploy order was:
+
+1. Deploy the edge stack `chemically-edge` in `us-east-1`, which creates the web ACL and exports `WebACLArn`.
+2. Deploy the app stack `chemically` in `us-east-2` with that ARN; the distribution attaches the rule through its `WebACLId` (the association API rejects a distribution ARN directly).
+3. Verify the attachment and the distribution identity after the deploy: the distribution identity was captured before the app-stack deploy and compared after it, so an in-place update that changed the distribution ID or ARN failed the run instead of silently detaching the rule.
+
+The observation window used `Count mode` first (measure without refusing traffic), then switched to `Block` once the counters were reviewed; the switch and its rollback were a single parameter change, and no data was never treated as zero traffic. The deploy job owned the action parameter on every run, so a manual change was reverted by the next CI run unless the workflow setting was changed with it. Deploy credentials required WAFv2 and CloudFormation access in both `us-east-1` and `us-east-2`; the two stacks were otherwise independent, so an edge-stack failure left the app serving under the in-app throttles and could be retried without touching the app stack. The origin header check was rolled out header first, enforcement second. Evidence kept for each run: the CI run URL, the observer and block-probe output, the count/block records, the counter readings, and the green live probe.
+
+All of that tooling — templates, edge scripts, deploy and observation workflows, runtime middleware/metrics, and their tests — was removed in commit `3b82855` (#126). No active two-stack, edge-rule, or origin-header procedure remains; only this historical record and the git history at `3b82855^` are kept.
+
 ### Troubleshooting Checklist
 
 | Symptom | Check |

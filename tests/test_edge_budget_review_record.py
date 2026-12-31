@@ -93,6 +93,26 @@ def _runbook_budget_review_errors(text):
         "THROTTLE_RATE_SCORES",
         "retired",
         "two stacks",
+        "chemically-edge",
+        "us-east-1",
+        "us-east-2",
+        "EdgeWebACLArn",
+        "DistributionArn",
+        "WebACLArn",
+        "WebACLId",
+        "deploy order",
+        "distribution identity",
+        "Count mode",
+        "Block",
+        "single parameter",
+        "CI run",
+        "WAFv2",
+        "CloudFormation",
+        "origin header check",
+        "header first, enforcement second",
+        "CI run URL",
+        "live probe",
+        "3b82855",
     )
     for phrase in required:
         if phrase not in section:
@@ -196,6 +216,19 @@ class EdgeBudgetReviewRecordNegativeTests(SimpleTestCase):
             ),
             ("missing-retirement", "retired", "active"),
             ("missing-two-stacks", "two stacks", "one stack"),
+            ("missing-edge-stack", "chemically-edge", "chemically-ui"),
+            ("missing-edge-region", "us-east-1", "eu-west-1"),
+            ("missing-app-region", "us-east-2", "eu-west-2"),
+            ("missing-attachment", "WebACLId", "Association"),
+            ("missing-count-mode", "Count mode", "Block mode"),
+            ("missing-rollback", "single parameter", "manual rebuild"),
+            (
+                "missing-origin-rollout",
+                "header first, enforcement second",
+                "all at once",
+            ),
+            ("missing-evidence", "CI run URL", "no evidence"),
+            ("missing-commit", "3b82855", "unknown"),
         )
         for label, old, new in mutations:
             with self.subTest(mutation=label):
