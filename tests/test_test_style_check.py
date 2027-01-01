@@ -18,7 +18,7 @@ from tests.portable_guard_shared import REPO_ROOT
 from tests.settings_probe import load_module_from_path
 
 SCRIPT = REPO_ROOT / "scripts" / "check_test_style.py"
-test_style = load_module_from_path("check_test_style", SCRIPT)
+test_style = load_module_from_path(SCRIPT, "check_test_style")
 
 GOOD_TEST_SOURCE = """\
 from django.test import SimpleTestCase
