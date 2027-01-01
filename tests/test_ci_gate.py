@@ -1592,6 +1592,19 @@ def _ops_playbook_doc_errors(text):
     return errors
 
 
+class TestStyleGateTests(SimpleTestCase):
+    """#158: PR readiness gate enforces class-based Django test style."""
+
+    def test_pr_readiness_gate_runs_test_style_check(self):
+        gate = (REPO_ROOT / "scripts" / "pr_readiness_gate.sh").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            "uv run --locked python scripts/check_test_style.py",
+            gate,
+        )
+
+
 class ProjectManifestTests(SimpleTestCase):
     """Ticket #106: uv project manifest preserves dependency declarations."""
 
