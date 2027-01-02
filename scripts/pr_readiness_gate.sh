@@ -10,21 +10,24 @@ cd "$ROOT_DIR"
 
 CI_SECRET_KEY="${CI_SECRET_KEY:-ci-only-insecure-key-0123456789-abcdefghij-ABCDEFGHIJ-xyz}"
 
-echo "==> [1/6] Ruff lint"
+echo "==> [1/7] Ruff lint"
 uv run --locked ruff check .
 
-echo "==> [2/6] Typecheck"
+echo "==> [2/7] Test style check (class-based Django tests)"
+uv run --locked python scripts/check_test_style.py
+
+echo "==> [3/7] Typecheck"
 uv run --locked ty check
 
-echo "==> [3/6] Django deploy checks (production posture, fail on warning)"
+echo "==> [4/7] Django deploy checks (production posture, fail on warning)"
 DJANGO_SETTINGS_MODULE=config.settings.ci SECRET_KEY="$CI_SECRET_KEY" \
   uv run --locked python manage.py check --deploy --fail-level WARNING
 
-echo "==> [4/6] Missing migrations check"
+echo "==> [5/7] Missing migrations check"
 DJANGO_SETTINGS_MODULE=config.settings.ci SECRET_KEY="$CI_SECRET_KEY" \
   uv run --locked python manage.py makemigrations --check --dry-run
 
-echo "==> [5/6] Tests (pytest, CI coverage scope)"
+echo "==> [6/7] Tests (pytest, CI coverage scope)"
 uv run --locked pytest -v \
   --cov=hplc_simulator.views \
   --cov=hplc_simulator.serializers \
@@ -33,9 +36,9 @@ uv run --locked pytest -v \
   --cov-fail-under=90
 
 if [[ "${SKIP_SECURITY_SCAN:-0}" == "1" ]]; then
-  echo "==> [6/6] Security scan skipped (SKIP_SECURITY_SCAN=1; CI still enforces it)"
+  echo "==> [7/7] Security scan skipped (SKIP_SECURITY_SCAN=1; CI still enforces it)"
 else
-  echo "==> [6/6] Security scan (pip-audit + safety)"
+  echo "==> [7/7] Security scan (pip-audit + safety)"
   TMP_REQ="$(mktemp)"
   trap 'rm -f "$TMP_REQ"' EXIT
   uv export --locked --format requirements-txt --no-editable --no-emit-project --no-hashes -o "$TMP_REQ"

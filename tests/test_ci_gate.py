@@ -57,6 +57,20 @@ from tests.uv_guard_shared import (
     requirements_cleanup_errors as _requirements_cleanup_errors,
 )
 
+PR_READINESS_GATE = REPO_ROOT / "scripts" / "pr_readiness_gate.sh"
+TEST_STYLE_TEST_MODULE = REPO_ROOT / "tests" / "test_test_style_check.py"
+GATE_CI_SHARED_CHECKS = (
+    "ruff",
+    "typecheck",
+    "deploy-check",
+    "missing-migrations",
+    "pytest-coverage",
+    "security-export",
+    "pip-audit",
+    "safety",
+)
+GATE_ONLY_TEST_STYLE_CHECK = "test-style"
+
 
 class _CIGateMutationAssertions:
     """Shared mutation-negative assertion for CI workflow guard classes."""
@@ -1590,6 +1604,237 @@ def _ops_playbook_doc_errors(text):
                 "lint/typecheck/test jobs as parallel."
             )
     return errors
+
+
+def _check_command_lines(text):
+    """Return normalized check commands from the gate or CI workflow."""
+    commands = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("run:"):
+            stripped = stripped[len("run:") :].strip()
+        if not stripped.startswith("uv "):
+            continue
+        if stripped.startswith("uv sync"):
+            continue
+        commands.append(stripped.rstrip("\\").strip())
+    return commands
+
+
+def _check_command_id(command):
+    """Map a uv check command to its canonical readiness check id."""
+    if "ruff check" in command:
+        return "ruff"
+    if "scripts/check_test_style.py" in command:
+        return "test-style"
+    if "manage.py check --deploy" in command:
+        return "deploy-check"
+    if "manage.py makemigrations --check" in command:
+        return "missing-migrations"
+    if "pytest" in command:
+        return "pytest-coverage"
+    if "uv export" in command:
+        return "security-export"
+    if "pip-audit" in command:
+        return "pip-audit"
+    if "safety check" in command:
+        return "safety"
+    if re.search(r"\bty check\b", command):
+        return "typecheck"
+    return None
+
+
+def _gate_ci_check_errors(gate_text, ci_text, style_test_text):
+    """Return errors when the readiness gate and CI check lists diverge."""
+    errors = []
+    gate_commands = _check_command_lines(gate_text)
+    ci_commands = _check_command_lines(ci_text)
+    for source, commands in (
+        ("pr_readiness_gate.sh", gate_commands),
+        ("ci.yml", ci_commands),
+    ):
+        for command in commands:
+            if _check_command_id(command) is None:
+                errors.append(
+                    f"{source} runs an unclassified check command: {command}"
+                )
+    gate_ids = {_check_command_id(command) for command in gate_commands}
+    ci_ids = {_check_command_id(command) for command in ci_commands}
+    expected_gate = set(GATE_CI_SHARED_CHECKS) | {GATE_ONLY_TEST_STYLE_CHECK}
+    expected_ci = set(GATE_CI_SHARED_CHECKS)
+    if gate_ids != expected_gate:
+        errors.append(
+            "pr_readiness_gate.sh check list must be "
+            f"{sorted(expected_gate)} (found "
+            f"{sorted(str(check) for check in gate_ids)})"
+        )
+    if ci_ids != expected_ci:
+        errors.append(
+            "ci.yml check list must be "
+            f"{sorted(expected_ci)} (found "
+            f"{sorted(str(check) for check in ci_ids)})"
+        )
+    shared_gate = gate_ids - {GATE_ONLY_TEST_STYLE_CHECK}
+    if shared_gate != ci_ids:
+        errors.append(
+            "pr_readiness_gate.sh and ci.yml must run the same blocking "
+            f"check list (gate={sorted(str(check) for check in shared_gate)}, "
+            f"ci={sorted(str(check) for check in ci_ids)})"
+        )
+    if "find_violations(REPO_ROOT)" not in style_test_text:
+        errors.append(
+            "CI must enforce the test-style check through pytest by calling "
+            "check_test_style.find_violations(REPO_ROOT)"
+        )
+    return errors
+
+
+class TestStyleGateTests(SimpleTestCase):
+    """#157: the readiness gate and CI enforce the same check list."""
+
+    def test_pr_readiness_gate_runs_test_style_check(self):
+        gate = PR_READINESS_GATE.read_text(encoding="utf-8")
+        self.assertIn(
+            "uv run --locked python scripts/check_test_style.py",
+            gate,
+        )
+
+    def test_gate_and_ci_invoke_same_check_list(self):
+        self.assertEqual(
+            _gate_ci_check_errors(
+                PR_READINESS_GATE.read_text(encoding="utf-8"),
+                CI_WORKFLOW.read_text(encoding="utf-8"),
+                TEST_STYLE_TEST_MODULE.read_text(encoding="utf-8"),
+            ),
+            [],
+        )
+
+
+class TestStyleGateNegativeTests(SimpleTestCase):
+    """Mutation negatives prove the gate/CI consistency guard is not vacuous."""
+
+    def _texts(self):
+        return (
+            PR_READINESS_GATE.read_text(encoding="utf-8"),
+            CI_WORKFLOW.read_text(encoding="utf-8"),
+            TEST_STYLE_TEST_MODULE.read_text(encoding="utf-8"),
+        )
+
+    def test_gate_check_mutations_are_detected(self):
+        gate, ci, style_test = self._texts()
+        mutations = (
+            ("ruff-dropped", "uv run --locked ruff check .", ""),
+            (
+                "test-style-dropped",
+                "uv run --locked python scripts/check_test_style.py",
+                "",
+            ),
+            ("typecheck-dropped", "uv run --locked ty check", ""),
+            (
+                "deploy-dropped",
+                "uv run --locked python manage.py check --deploy "
+                "--fail-level WARNING",
+                "",
+            ),
+            (
+                "migrations-dropped",
+                "uv run --locked python manage.py makemigrations "
+                "--check --dry-run",
+                "",
+            ),
+            ("pytest-dropped", "uv run --locked pytest -v", ""),
+            (
+                "pip-audit-dropped",
+                'uv run --locked --with pip-audit pip-audit -r "$TMP_REQ"',
+                "",
+            ),
+            ("safety-dropped", "safety check", ""),
+            (
+                "extra-unmapped-check",
+                "uv run --locked ty check",
+                "uv run --locked ty check\nuv run --locked mypy .",
+            ),
+        )
+        for label, old, new in mutations:
+            with self.subTest(mutation=label):
+                self.assertIn(old, gate)
+                mutated = gate.replace(old, new, 1)
+                self.assertNotEqual(mutated, gate)
+                self.assertTrue(
+                    _gate_ci_check_errors(mutated, ci, style_test),
+                    f"gate/CI guard missed mutation: {label}",
+                )
+
+    def test_ci_check_mutations_are_detected(self):
+        gate, ci, style_test = self._texts()
+        mutations = (
+            (
+                "ruff-dropped",
+                "run: uv run --locked ruff check .",
+                "run: true",
+            ),
+            (
+                "typecheck-dropped",
+                "run: uv run --locked ty check",
+                "run: true",
+            ),
+            (
+                "deploy-dropped",
+                "run: uv run --locked python manage.py check --deploy "
+                "--fail-level WARNING",
+                "run: true",
+            ),
+            (
+                "migrations-dropped",
+                "run: uv run --locked python manage.py makemigrations "
+                "--check --dry-run",
+                "run: true",
+            ),
+            (
+                "pytest-dropped",
+                "uv run --locked pytest -v \\",
+                "pytest -v \\",
+            ),
+            (
+                "security-export-dropped",
+                "run: uv export --locked",
+                "run: echo export --locked",
+            ),
+            (
+                "pip-audit-dropped",
+                "run: uv tool run --from pip-audit==2.10.1 pip-audit",
+                "run: echo pip-audit tool",
+            ),
+            (
+                "safety-dropped",
+                "run: uv tool run safety check",
+                "run: echo safety tool",
+            ),
+            (
+                "extra-unmapped-check",
+                "run: uv run --locked ty check",
+                "run: uv run --locked ty check\n"
+                "        run: uv run --locked mypy .",
+            ),
+        )
+        for label, old, new in mutations:
+            with self.subTest(mutation=label):
+                self.assertIn(old, ci)
+                mutated = ci.replace(old, new, 1)
+                self.assertNotEqual(mutated, ci)
+                self.assertTrue(
+                    _gate_ci_check_errors(gate, mutated, style_test),
+                    f"gate/CI guard missed mutation: {label}",
+                )
+
+    def test_ci_style_enforcement_mutations_are_detected(self):
+        gate, ci, style_test = self._texts()
+        self.assertIn("find_violations(REPO_ROOT)", style_test)
+        mutated = style_test.replace(
+            "find_violations(REPO_ROOT)", "find_violations()", 1
+        )
+        self.assertNotEqual(mutated, style_test)
+        self.assertTrue(_gate_ci_check_errors(gate, ci, mutated))
 
 
 class ProjectManifestTests(SimpleTestCase):

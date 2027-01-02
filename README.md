@@ -260,6 +260,8 @@ uv run ty check                      # direct type-check command (same as CI)
 uv run pytest -v                     # run the test suite in the uv-managed environment
 ```
 
+Before pushing or opening/updating a pull request, run the canonical readiness gate on the exact branch tip: `./scripts/pr_readiness_gate.sh`. It mirrors the blocking CI checks and additionally runs `scripts/check_test_style.py`, which rejects module-level pytest test functions and `pytest.mark.parametrize` decorators outside the frozen legacy allowlist.
+
 ## Live Production Probe (Manual)
 
 `scripts/live_probe.py` is a stdlib-only smoke test for any deployed URL. It is not wired into CI and should be run manually after a deployment to a real, seeded PostgreSQL database. Point it at any host with `CHEMICALLY_PROBE_BASE_URL` (defaults to `https://chemic-ally.xyz`):
