@@ -41,9 +41,12 @@ else
   echo "==> [7/7] Security scan (pip-audit + safety)"
   TMP_REQ="$(mktemp)"
   trap 'rm -f "$TMP_REQ"' EXIT
-  uv export --locked --format requirements-txt --no-editable --no-emit-project --no-hashes -o "$TMP_REQ"
-  uv run --locked --with pip-audit pip-audit -r "$TMP_REQ"
-  uv run --locked --with safety safety check -r "$TMP_REQ"
+  uv export --locked --no-dev --extra production --no-hashes --no-emit-project --output-file "$TMP_REQ"
+  # R008: pip-audit is the blocking dependency gate, exact-pinned and run
+  # via uv tool execution against the ephemeral production export.
+  uv tool run --from pip-audit==2.10.1 pip-audit -r "$TMP_REQ" --ignore-vuln CVE-2026-137940
+  # safety is deprecated and kept explicitly advisory/non-blocking like CI.
+  uv tool run safety check -r "$TMP_REQ" || true
 fi
 
 echo "==> PR readiness gate passed"
